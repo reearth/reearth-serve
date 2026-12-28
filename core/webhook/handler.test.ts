@@ -228,8 +228,23 @@ test("deleting a webhook deletes its deliveries and no others", async () => {
   expect(rows).toEqual([{ endpoint_id: other.webhook.id }]);
 });
 
+test.each(["asset.access.changed", "asset.active_version.changed", "asset.access.*", "asset.active_version.*"])(
+  "creating and updating a webhook reject %s as an unknown filter", async (filter) => {
+    const { webhook } = await create();
+    const events = ["asset.created", filter];
+    const made = await call("POST", "p1/webhooks", { url: HOOK, events });
+    const changed = await call("PATCH", `p1/webhooks/${webhook.id}`, { events });
+    expect([made.status, changed.status]).toEqual([400, 400]);
+    for (const result of [made, changed]) {
+      expect(result.body).toMatchObject({
+        code: "invalid_request", errors: [{ field: "events.1", detail: expect.stringContaining("not an event type") }],
+      });
+    }
+  },
+);
+
 test("subscription filters round-trip as written and test events use current types", async () => {
-  const events = ["asset.access.changed", "asset.active_version.changed", "asset.access.*", "asset.active_version.*", "asset.access_changed"];
+  const events = ["asset.access_changed", "asset.active_version_changed"];
   const { webhook } = await create("p1", { url: HOOK, events });
   const path = `p1/webhooks/${webhook.id}`;
   expect((await call("GET", path)).body.webhook.events).toEqual(events);
@@ -280,14 +295,13 @@ describe("deliveries", () => {
 });
 
 describe("replay", () => {
-  test.each(["access", "active_version"])("an older %s event keeps its ID and uses the current name on delivery and replay", async (field) => {
-    const old = `asset.${field}.changed`;
+  test.each(["access", "active_version"])("a %s change keeps its ID and type on delivery and replay", async (field) => {
     const current = `asset.${field}_changed`;
     const { webhook } = await create();
     const path = `p1/webhooks/${webhook.id}`;
     const [id] = await w.addEvents("p1");
-    await w.db.execute("UPDATE events SET type = ?1 WHERE id = ?2", [old, id]);
-    await w.db.execute("UPDATE webhook_deliveries SET event_type = ?1", [old]);
+    await w.db.execute("UPDATE events SET type = ?1 WHERE id = ?2", [current, id]);
+    await w.db.execute("UPDATE webhook_deliveries SET event_type = ?1", [current]);
     const replay = await call("POST", path + "/replay", { eventIds: [id] });
     expect(replay.body.deliveries).toMatchObject([{ eventType: current, kind: "replay" }]);
     expect((await call("GET", path + "/deliveries")).body.deliveries.map((d: Json) => d.eventType))

@@ -124,8 +124,8 @@ describe("EventRecorder", () => {
 
 test("each matching subscription gets one delivery even when several filters match", async () => {
   await addEndpoint("all", "p1", ["*", "asset.*"]);
-  await addEndpoint("access", "p1", ["asset.access.changed", "asset.access.*", "asset.access_changed"]);
-  await addEndpoint("active", "p1", ["asset.active_version.*"]);
+  await addEndpoint("access", "p1", ["asset.access_changed"]);
+  await addEndpoint("active", "p1", ["asset.active_version_changed"]);
   const recorder = new EventRecorder(db, { webhooks: true });
   await recorder.batch([insertAsset("a1", "p1"), assetAccessChanged("a1", "restricted"), activeVersionChanged("a1", "v1")]);
   expect((await all("SELECT endpoint_id, event_type FROM webhook_deliveries ORDER BY endpoint_id, event_type"))
@@ -135,33 +135,23 @@ test("each matching subscription gets one delivery even when several filters mat
   ]);
 });
 
-test.each(["access", "active_version"])("SQL and local filters match both %s names", async (field) => {
-  const old = `asset.${field}.changed`;
-  const current = `asset.${field}_changed`;
-  for (const filter of [old, current, `asset.${field}.*`]) {
-    expect(isEventFilter(filter)).toBe(true);
-    for (const type of [old, current, "asset.created"]) {
-      const { rows } = await db.execute(
-        `SELECT ${ENDPOINT_WANTS_EVENT_SQL} AS wants FROM (SELECT ?1 AS type) e, (SELECT ?2 AS events) w`, [type, JSON.stringify([filter])],
-      );
-      expect(matchesFilter(filter, type)).toBe(type !== "asset.created");
-      expect(Boolean(rows[0].wants)).toBe(type !== "asset.created");
-    }
-  }
-});
-
 test("the SQL filter and the TypeScript filter agree on every type", async () => {
-  const filters = ["*", "asset.*", "asset.version.*", "site_host.*", "webhook.*", "asset.created", "webhook.deleted"];
-  for (const filter of filters) {
-    expect(isEventFilter(filter), filter).toBe(true);
+  const valid = ["*", "asset.*", "asset.version.*", "site_host.*", "webhook.*", ...EVENT_TYPES];
+  const invalid = [
+    "", "asset", "asset.", ".*", "asset*", "nope.*", "asset.ver.*", "asset.*.*",
+    "asset.access.changed", "asset.active_version.changed", "asset.access.*", "asset.active_version.*",
+  ];
+  for (const filter of [...valid, ...invalid]) {
+    expect(isEventFilter(filter), filter).toBe(valid.includes(filter));
     for (const type of EVENT_TYPES) {
       const { rows } = await db.execute(
         `SELECT ${ENDPOINT_WANTS_EVENT_SQL} AS wants FROM (SELECT ?1 AS type) e, (SELECT ?2 AS events) w`, [type, JSON.stringify([filter])],
       );
-      expect(Boolean(rows[0].wants), `${filter} ${type}`).toBe(matchesFilter(filter, type));
+      const matches = matchesFilter(filter, type);
+      if (invalid.includes(filter)) expect(matches, `${filter} ${type}`).toBe(false);
+      expect(Boolean(rows[0].wants), `${filter} ${type}`).toBe(matches);
     }
   }
-  for (const bad of ["", "asset", "asset.", ".*", "asset*", "nope.*", "asset.ver.*", "asset.*.*"]) expect(isEventFilter(bad), bad).toBe(false);
 });
 
 test("a name taken from a project is released in that project's log only", async () => {

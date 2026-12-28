@@ -48,13 +48,15 @@ describe("event log", () => {
     expect((await api(p.viewer, "GET", `/projects/${p.project}/events`)).status).toBe(403);
   });
 
-  test("an access change is listed under either spelling", async () => {
+  test("an access change is listed only under its current name", async () => {
     const p = await projectWithAnAsset();
     expect((await api(p.owner, "PATCH", `/assets/${p.asset}`, { access: "restricted" })).status).toBe(200);
-    for (const type of ["asset.access_changed", "asset.access.changed", "asset.access.*"]) {
-      const res = await api(p.owner, "GET", `/projects/${p.project}/events?type=${type}`);
-      expect(res.status).toBe(200);
-      expect((await res.json() as Page).events).toMatchObject([{ type: "asset.access_changed" }]);
+    const path = `/projects/${p.project}/events?type=`;
+    const res = await api(p.owner, "GET", path + "asset.access_changed");
+    expect(res.status).toBe(200);
+    expect((await res.json() as Page).events).toMatchObject([{ type: "asset.access_changed" }]);
+    for (const type of ["asset.access.changed", "asset.access.*", "asset.active_version.changed", "asset.active_version.*"]) {
+      expect((await api(p.owner, "GET", path + type)).status).toBe(400);
     }
   });
 
