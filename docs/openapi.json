@@ -3136,6 +3136,16 @@
           }
         }
       },
+      "UnsupportedMediaType": {
+        "description": "The request body must be JSON (`unsupported_media_type`)",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
       "Unauthorized": {
         "description": "Authentication required",
         "content": {
@@ -3598,6 +3608,9 @@
               }
             }
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "501": {
             "description": "Presigned uploads not available (`presigned_uploads_unavailable`)",
             "content": {
@@ -3624,7 +3637,7 @@
         "description": "Confirm the upload and create the asset, or the version when the session came from `POST /api/v1/assets/{id}/uploads`. For multipart uploads, send parts with ETags in JSON body. Repeat completion to get the same version or the current asset. An asset retry requires both create and read access. Correct the parts and retry after `400 invalid_parts`. An upload whose content is refused (`400` or `422`) cannot be completed any more. Later calls get the same answer while the server has a record of the refusal. Without one, the file is checked again if the upload is still open, and the answer is `404` if it is not. Under a storage quota, an upload in parts then gives its room back as soon as its file is deleted, and an upload of a single file from an hour after its URL expired.",
         "requestBody": {
           "required": false,
-          "description": "Only read when Content-Type is application/json. Required for multipart sessions.",
+          "description": "Required for multipart sessions. Send any parts as JSON.",
           "content": {
             "application/json": {
               "schema": {
@@ -3750,6 +3763,9 @@
                 }
               }
             }
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "422": {
             "description": "The uploaded bytes do not match the declared SHA-256 (`checksum_mismatch`), or there are more of them than the declared size (`declared_size_exceeded`). No asset or version was created",
@@ -4093,6 +4109,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
           }
@@ -4184,6 +4203,9 @@
           },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -4284,6 +4306,9 @@
           },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "429": {
             "$ref": "#/components/responses/VerificationLimit"
@@ -4400,6 +4425,9 @@
           },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -4657,6 +4685,21 @@
     "/api/v1/assets/{id}/signed-urls": {
       "post": {
         "operationId": "postApiV1AssetsByIdSignedUrls",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSignedUrlRequest"
+              }
+            }
+          }
+        },
         "tags": [
           "Assets"
         ],
@@ -4684,7 +4727,7 @@
             }
           },
           "400": {
-            "description": "Malformed JSON (`invalid_json`), an invalid Content-Type or field including a `versionId` that conflicts with the URL (`invalid_request`), or a password-protected asset (`asset_password_protected`)",
+            "description": "Malformed JSON (`invalid_json`), an invalid field including a `versionId` that conflicts with the URL (`invalid_request`), or a password-protected asset (`asset_password_protected`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4706,6 +4749,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "501": {
             "description": "Delivery tokens are not configured (`delivery_tokens_unavailable`)",
             "content": {
@@ -4718,21 +4764,6 @@
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
-          }
-        },
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/Id"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateSignedUrlRequest"
-              }
-            }
           }
         }
       }
@@ -5067,6 +5098,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "501": {
             "description": "Password protection is not configured (`password_protection_unavailable`)",
             "content": {
@@ -5315,6 +5349,9 @@
                 }
               }
             }
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "501": {
             "description": "Presigned uploads not available (`presigned_uploads_unavailable`); upload the version with `POST /api/v1/assets/{id}`",
@@ -5623,6 +5660,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
           }
@@ -5677,6 +5717,9 @@
           },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -5835,6 +5878,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
           }
@@ -5939,6 +5985,9 @@
           },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "503": {
             "description": "The host of the chosen protocol is not configured",
@@ -6214,6 +6263,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "501": {
             "$ref": "#/components/responses/WebhooksNotConfigured"
           },
@@ -6317,6 +6369,9 @@
           },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "501": {
             "$ref": "#/components/responses/WebhooksNotConfigured"
@@ -6469,6 +6524,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "429": {
             "$ref": "#/components/responses/WebhookManualLimit"
           },
@@ -6597,6 +6655,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "429": {
             "$ref": "#/components/responses/WebhookManualLimit"
           },
@@ -6695,6 +6756,9 @@
           },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -6818,6 +6882,9 @@
           },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -6997,6 +7064,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
           }
@@ -7056,6 +7126,9 @@
           },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -8059,6 +8132,7 @@
     "body_incomplete": 400,
     "body_timeout": 408,
     "body_too_large": 413,
+    "unsupported_media_type": 415,
     "server_busy": 503,
     "internal_error": 500
   }

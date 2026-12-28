@@ -4,7 +4,7 @@ import { z } from "zod";
 import { buildNodeRuntime } from "../runtime/node/deps";
 import { createApp } from "./app";
 import { expectProblem } from "./errors.testing";
-import { query } from "./request";
+import { jsonBody, query } from "./request";
 
 const api = () => createApp(buildNodeRuntime({ BASE_URL: "http://localhost" }).deps);
 
@@ -50,4 +50,13 @@ test("only writes reject the two headers, and HEAD validates like GET", async ()
   for (const name of ["health", "doc", "docs"]) {
     expect((await app.request("/api/v1/" + name + "?x")).status).toBe(200);
   }
+});
+
+test("a body belongs only to the operation that matches first", async () => {
+  const app = api();
+  app.post("/api/v1/new/action", (c) => c.body(null, 204));
+  app.post("/api/v1/new/:id", jsonBody(z.object({})), (c) => c.body(null, 204));
+  const init = { method: "POST", body: "{}", headers: { "Content-Type": "application/json" } };
+  expect((await app.request("/api/v1/new/one", init)).status).toBe(204);
+  await expectProblem(await app.request("/api/v1/new/action", init), 400, "invalid_request", "body");
 });

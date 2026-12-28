@@ -223,7 +223,7 @@ let cachedSpec: ReturnType<typeof buildSpec> | undefined;
 function openApiSpec(app: Hono<AppEnv>): ReturnType<typeof buildSpec> {
   cachedSpec ??= buildSpec(app)
     .then(declareMiddlewareErrors)
-    .then(declareBodyTooLarge)
+    .then(declareJsonBodyErrors)
     .catch((e: unknown) => {
       cachedSpec = undefined;
       throw e;
@@ -264,13 +264,14 @@ const BODY_TOO_LARGE_RESPONSE = {
   content: { "application/problem+json": { schema: { $ref: "#/components/schemas/Problem" } } },
 } as const;
 
-function declareBodyTooLarge(spec: Spec): Spec {
+function declareJsonBodyErrors(spec: Spec): Spec {
   spec.components ??= {};
   spec.components.responses = { ...spec.components.responses, BodyTooLarge: BODY_TOO_LARGE_RESPONSE };
   for (const item of Object.values(spec.paths ?? {})) {
     for (const op of Object.values(item ?? {})) {
       if (!op || typeof op !== "object" || !("requestBody" in op) || !op.requestBody || !("responses" in op) || !op.responses) continue;
       if ("content" in op.requestBody && "application/json" in op.requestBody.content) {
+        op.responses["415"] ??= { $ref: "#/components/responses/UnsupportedMediaType" };
         op.responses["413"] ??= { $ref: "#/components/responses/BodyTooLarge" };
       }
     }

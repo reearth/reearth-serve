@@ -9,7 +9,7 @@ import * as access from "./auth/access";
 import { MAX_BODY_BYTES } from "./body-limit";
 import { encodeEventCursor } from "./event/cursor";
 import { problemMiddleware } from "./error-bridge";
-import { checkApiErrors, withDetail } from "./errors.testing";
+import { checkApiErrors, expectProblem as expectHttpProblem, withDetail } from "./errors.testing";
 import { admitOnly, AdmittedAuthorizer } from "./tenancy/admitted";
 import { createApp, siteApp } from "./app";
 import { gcsApp } from "./compat/gcs/app";
@@ -596,7 +596,7 @@ test("API errors across every route class", async () => {
 type Parameter = { in: string; name: string };
 type Operation = {
   parameters?: (Parameter | { $ref: string })[];
-  requestBody?: { content: Record<string, unknown> };
+  requestBody?: { required?: boolean; content: Record<string, unknown> };
   responses: Record<string, unknown>;
 };
 const doc: {
@@ -751,6 +751,89 @@ function jsonCall(route: string, ids: Ids) {
   if (typeof call.body !== "object" || call.body === null) throw new Error(`Add a JSON body for ${route}`);
   return { ...call, body: call.body };
 }
+
+const jsonTypes = [
+  "application/json", "application/json; charset=utf-8", "Application/JSON", "application/merge-patch+json",
+  "application/json;", "application/json ; charset=utf-8", "application/foo_bar+json",
+];
+
+test.each(jsonRoutes)("%s checks the media type before parsing JSON", async (route) => {
+  const { apps, credentials, ids } = await world();
+  const { method, path, headers, body } = jsonCall(route, ids);
+  const request = (type?: string, text?: string) => apps.api.request(BASE_URL + path, {
+    method, headers: { ...credentials.owner, ...headers, ...(type && { "Content-Type": type }) },
+    body: text === undefined ? undefined : new TextEncoder().encode(text),
+  });
+  for (const type of jsonTypes) {
+    await expectHttpProblem(await request(type, "{"), 400, "invalid_json");
+    await expectHttpProblem(await request(type, JSON.stringify({ ...body, extra: 1 })), 400, "invalid_request", "extra");
+  }
+  for (const type of ["text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=test",
+    "text/plain; x=application/json", "application/jsonp", "application/json; charset=utf-8, text/plain", undefined]) {
+    const refused = await expectHttpProblem(await request(type, JSON.stringify(body)), 415, "unsupported_media_type");
+    expect(refused).toMatchObject({ title: "Unsupported Media Type" });
+  }
+  await expectHttpProblem(await request("application/json", ""), 400, "invalid_json");
+  for (const res of [await request(), await request("text/plain", "")]) {
+    if (route.endsWith("/signed-urls")) expect(res.status).toBe(200);
+    else if (route.endsWith("/complete")) expect(res.status).toBe(201);
+    else await expectHttpProblem(res, 400, "invalid_request", "body");
+  }
+  if (route.endsWith("/complete")) {
+    await expectHttpProblem(await request("text/plain", "{}"), 415, "unsupported_media_type");
+    await expectHttpProblem(await request("Application/JSON", "{"), 400, "invalid_json");
+    await expectHttpProblem(await request("application/merge-patch+json", '{"unknown":1}'), 400, "invalid_request", "unknown");
+  }
+});
+
+test("only JSON operations declare 415 and only minting and completion allow absent JSON", () => {
+  for (const { route, op } of operations) {
+    const json = !!op.requestBody?.content["application/json"];
+    expect(415 in op.responses, route).toBe(json);
+    if (json) expect(op.requestBody?.required, route).toBe(!route.endsWith("/signed-urls") && !route.endsWith("/complete"));
+  }
+});
+
+test.each(operations.filter(({ route, op }) => !route.startsWith("GET ") && !op.requestBody))(
+  "$route rejects one byte and accepts an empty stream", async ({ route }) => {
+    const probe = PROBES.api[route];
+    for (const empty of [undefined, new Uint8Array(), new ReadableStream({ start(c) { c.close(); } })]) {
+      const { apps, credentials, ids } = await world();
+      const { method, path } = probe.call(ids);
+      const request = (body?: BodyInit, headers: Headers = {}) =>
+        apps.api.request(BASE_URL + path, { method, headers: { ...credentials.owner, ...headers }, body, duplex: "half" } as RequestInit);
+      const refused = await request("x", { "Content-Length": "0" });
+      expect(refused.status).toBe(400);
+      await expectHttpProblem(refused, 400, "invalid_request", "body");
+      const headers: Headers = {};
+      if (empty) headers["Content-Type"] = "application/json";
+      if (empty instanceof Uint8Array) headers["Content-Length"] = "0";
+      const res = await request(empty, headers);
+      expect(probe.owner.kind !== "no-credential" && meetsControl(probe.owner, res.status), route + " " + res.status).toBe(true);
+    }
+  },
+);
+
+test("media errors preserve permissions and leave the asset and open upload untouched", async () => {
+  const { apps, credentials, ids, deps } = await world();
+  const path = "/api/v1/assets/" + ids.file;
+  const headers = credentials.owner;
+  const read = () => send(apps.api, { method: "GET", path, headers });
+  const before = await read();
+  expectProblem(await send(apps.api, { method: "PATCH", path, headers, body: '{"description":"changed"}' }), 415, "unsupported_media_type");
+  expectProblem(await send(apps.api, { method: "DELETE", path, headers, body: {} }), 400, "invalid_request");
+  expect(await read()).toEqual(before);
+  const complete = `/api/v1/assets/uploads/${ids.uploadSession}/complete`;
+  const other = credentials["other tenant"];
+  for (const body of ["{}", undefined]) {
+    const call = { method: "POST", path: complete, body };
+    expectProblem(await send(apps.api, { ...call, headers: other }), 404, "upload_not_found");
+    expect((await send(apps.api, { ...call, headers })).status).toBe(body ? 415 : 201);
+    expect(!!await deps.uploadSessions.find(ids.uploadSession)).toBe(!!body);
+  }
+  expectProblem(await send(apps.api, { method: "POST", path: complete, headers: other, body: "{}" }), 404, "upload_not_found");
+  expectProblem(await send(apps.api, { method: "POST", path: `/api/v1/projects/${ids.project}/webhooks`, headers: other, body: "{}" }), 404, "project_not_found");
+});
 
 test.each(jsonRoutes)("%s refuses unknown fields without changing access checks", async (route) => {
   const { apps, credentials, ids } = await world();

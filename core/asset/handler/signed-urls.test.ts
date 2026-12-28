@@ -80,15 +80,15 @@ describe("refusals, in the ADR's order", () => {
     expect((await mint(ASSET_ID, { expiresIn: 604_800 })).status).toBe(200);
   });
 
-  test("a non-JSON media type identifies the Content-Type header", async () => {
+  test("a non-JSON media type is refused even for a valid prefix", async () => {
     const { app, auth } = await mintFixture();
     const res = await app.request(`/api/v1/assets/${ASSET_ID}/signed-urls`, {
       method: "POST",
       headers: { ...auth, "Content-Type": "text/plain" },
       body: JSON.stringify({ prefix: "tiles/" }),
     });
-    const problem = await expectProblem(res, 400, "invalid_request", "Content-Type");
-    expect(problem).toMatchObject({ errors: [{ code: "invalid_format" }] });
+    await expectProblem(res, 415, "unsupported_media_type");
+    expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
   });
 
   test("broken JSON with the right media type is invalid_json", async () => {

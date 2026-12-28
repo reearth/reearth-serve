@@ -1,6 +1,6 @@
 import type { Context, Hono } from "hono";
 import { describeRoute } from "hono-openapi";
-import { param } from "../../request";
+import { jsonContent, param } from "../../request";
 import type { AppEnv } from "../../types";
 import { invalidRequest, problem } from "../../errors";
 import type { AssetMetadata, UploadPart } from "../model";
@@ -28,7 +28,9 @@ function nothingToComplete(c: Context<AppEnv>) {
 
 /** For multipart uploads the client sends the parts with their ETags. Read only once the caller may complete the session. */
 async function completionParts(c: Context<AppEnv>): Promise<{ parts?: UploadPart[] } | Response> {
-  if (!(c.req.header("Content-Type") ?? "").includes("application/json")) return {};
+  const content = jsonContent(c, true);
+  if (content instanceof Response) return content;
+  if (!content) return {};
   let json: unknown;
   try {
     json = await c.req.json();
@@ -95,7 +97,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
       description: "Confirm the upload and create the asset, or the version when the session came from `POST /api/v1/assets/{id}/uploads`. For multipart uploads, send parts with ETags in JSON body. Repeat completion to get the same version or the current asset. An asset retry requires both create and read access. Correct the parts and retry after `400 invalid_parts`. An upload whose content is refused (`400` or `422`) cannot be completed any more. Later calls get the same answer while the server has a record of the refusal. Without one, the file is checked again if the upload is still open, and the answer is `404` if it is not. Under a storage quota, an upload in parts then gives its room back as soon as its file is deleted, and an upload of a single file from an hour after its URL expired.",
       requestBody: {
         required: false,
-        description: "Only read when Content-Type is application/json. Required for multipart sessions.",
+        description: "Required for multipart sessions. Send any parts as JSON.",
         // This route reads its body only when there is one (no validator), so it points at the
         // named component directly; core/openapi.ts emits it from the registry.
         content: { "application/json": { schema: schemaRef(completeUploadBodySchema), examples: completeUploadExamples } },
