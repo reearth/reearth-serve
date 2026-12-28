@@ -299,7 +299,60 @@ jobs:
         env:
           DB_CHECK_BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
 
-  # Single required status check for branch rules. It aggregates every job
+  # Outside ci.needs so a failed comparison is visible without delaying a deploy.
+  openapi:
+    name: OpenAPI changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@v2.22.3
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: 22
+      - name: Compare the API with main
+        shell: bash
+        env:
+          # Even stacked pull requests compare with current main. Pushes compare with main before the push.
+          BASE: ${{ github.event_name == 'push' && github.event.before || 'refs/heads/main' }}
+        run: |
+          echo '## OpenAPI changes since main' >> "$GITHUB_STEP_SUMMARY"
+          git fetch --no-tags --depth=1 origin "$BASE"
+          git show FETCH_HEAD:docs/openapi.json > "$RUNNER_TEMP/main.json"
+
+          curl --fail --silent --show-error --location --proto '=https' --retry 2 --connect-timeout 15 --max-time 60 \
+            https://github.com/oasdiff/oasdiff/releases/download/v1.46.0/oasdiff_1.46.0_linux_amd64.tar.gz \
+            -o "$RUNNER_TEMP/oasdiff.tar.gz"
+          echo "f426537c8798109d096d2b72e63b02bfcc1de03f3b732c215032b872f76b39c9  $RUNNER_TEMP/oasdiff.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/oasdiff.tar.gz" -C "$RUNNER_TEMP" oasdiff
+
+          # Exit 1 means findings only when oasdiff produced a nonempty report.
+          rc=0
+          "$RUNNER_TEMP/oasdiff" breaking --config .oasdiff.yaml --allow-external-refs=false --format json \
+            "$RUNNER_TEMP/main.json" docs/openapi.json > "$RUNNER_TEMP/report.json" || rc=$?
+          jq -se --argjson rc "$rc" '
+            length == 1 and (.[0] | type == "array" and ($rc == 0 or ($rc == 1 and length > 0)))
+          ' "$RUNNER_TEMP/report.json" >/dev/null
+          jq -r '.[] | "[\(.id)] \(.operation // "") \(.path // "") \(.text)"' "$RUNNER_TEMP/report.json" > "$RUNNER_TEMP/findings"
+          node --experimental-strip-types scripts/openapi-changes.ts "$RUNNER_TEMP/main.json" docs/openapi.json >> "$RUNNER_TEMP/findings"
+
+          if [[ -s "$RUNNER_TEMP/findings" ]]; then
+            sed 's/^/    /' "$RUNNER_TEMP/findings" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'No breaking changes found.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Report comparison failure
+        if: failure()
+        run: echo 'OpenAPI comparison failed. See the job log.' >> "$GITHUB_STEP_SUMMARY"
+
+  # Single required status check for branch rules. It aggregates the required jobs
   # above so the ruleset can require "CI" instead of tracking job names.
   ci:
     name: CI
@@ -328,7 +381,7 @@ jobs:
 
   deploy:
     name: Deploy
-    # The CI job passes only when every job above succeeded. A status function
+    # The CI job passes only when all its dependencies succeeded. A status function
     # such as always() in the condition would let a deploy start without that.
     needs: [ci]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
