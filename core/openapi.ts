@@ -144,6 +144,7 @@ const sharedErrorResponses = {
   MembersManagedExternally: "Members are managed by an external directory, or the caller is a service client",
   WorkspacesManagedExternally: "Workspaces are managed by an external directory, or the caller is a service client",
   ProjectOrWebhookNotFound: "Project or webhook not found",
+  VerificationLimit: "Too many verification attempts. Retry-After gives the wait in seconds.",
   WebhookDisabled: "The webhook is disabled",
   WebhookManualLimit: "More than 100 test and replay deliveries in the project within a minute",
   WebhooksNotConfigured: "Webhooks are not configured on this server",

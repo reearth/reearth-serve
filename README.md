@@ -283,7 +283,7 @@ A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a large
 | `POST` | `/api/v1/assets/:id/signed-urls` | Mint a delivery token for a restricted asset (`{ prefix?, versionId?, expiresIn? }`) |
 | `GET` | `/api/v1/assets/:id/hosts` | List the asset's site hosts (named subdomains and custom domains) |
 | `GET` | `/api/v1/assets/:id/hosts/:hostname` | Get one host, with the DNS still to publish while a custom domain is unverified |
-| `POST` | `/api/v1/assets/:id/hosts` | Claim a name or register a custom domain (`{ hostname, kind? }`) |
+| `POST` | `/api/v1/assets/:id/hosts` | Claim a name or register a custom domain (`{ hostname, kind? }`). A taken name, a release cooldown or the project limit returns 409, a server without `SITE_HOST_SUFFIX` 501 |
 | `POST` | `/api/v1/assets/:id/hosts/:hostname/verify` | Check a custom domain's TXT record and publish it |
 | `PATCH` | `/api/v1/assets/:id/hosts/:hostname` | Disable/enable a name and toggle previews (`{ disabled?, previews? }`) |
 | `DELETE` | `/api/v1/assets/:id/hosts/:hostname` | Release a name (410 and held for 30 days; a custom domain that was never verified is free at once and answers 404) |
@@ -541,8 +541,8 @@ reearth-serve asset host show <assetId> map.city.example.jp   # certificate: pen
    unverified, and until it is verified the
    hostname answers a plain-text `404` — not a `503`, which would admit that
    somebody had registered it here. Only a verified claim holds a domain: when
-   another project claimed it without verifying, publish the record that the
-   `400` names and claim it again.
+   another project claimed it without verifying, publish the record in the
+   `409 name_taken` response and claim the domain again.
 2. **CNAME the domain** at the apex (or at `SITE_FALLBACK_ORIGIN`, the
    Cloudflare for SaaS fallback origin, when one is configured). The `add`
    output names the target.
@@ -553,7 +553,8 @@ reearth-serve asset host show <assetId> map.city.example.jp   # certificate: pen
    `CF_ZONE_ID` are configured, nothing at all where they are not (the operator
    terminates TLS, which is what the Node runtime always does) — and the
    hostname starts serving. DNS lookups are limited to 10 per project and
-   hostname per hour.
+   hostname per hour. At the limit, claims and verification return `429`
+   (`rate_limited`) with `Retry-After: 3600`.
 
 The hostname must be a real DNS name of at least two labels and may not be
 under `SITE_HOST_SUFFIX` or equal to the apex. Authorization, the per-project
