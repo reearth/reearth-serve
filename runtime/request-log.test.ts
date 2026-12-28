@@ -399,13 +399,13 @@ describe.each(RUNTIMES)("one line for each request on %s", (runtime) => {
     }
   });
 
-  test("an access mode that is stored wrong is left out", async () => {
+  test("a word that is stored as the access mode does not get into the line", async () => {
     const { rowsAffected } = await w.sql.execute(`UPDATE assets SET access = '${MARK}' WHERE id = '${w.ids.open}'`);
     expect(rowsAffected).toBe(1);
     const { lines } = await w.ask({ host: HOSTS.api, path: `/files/${w.ids.open}/${MARK}.txt` });
     await w.sql.execute(`UPDATE assets SET access = NULL WHERE id = '${w.ids.open}'`);
     expect(lines.map(faultsOf)).toEqual([[]]);
-    expect(JSON.parse(lines[0])).not.toHaveProperty("access");
+    expect(JSON.parse(lines[0])).toMatchObject({ access: "password" });
   });
 
   test("the marks were there to be found", async () => {
