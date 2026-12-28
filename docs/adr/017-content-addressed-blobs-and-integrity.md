@@ -331,10 +331,10 @@ otherwise have the sweep delete an object in use.
   refused, also when the client has stored the object again.
 - **Who may complete a session.** A project's session needs the permission to
   create assets in it, checked again at completion. An anonymous one needs the
-  anonymous session that started it. The upload ID is random and not
-  published, but it is part of every upload URL, so knowing it is not taken as
-  proof of who the caller is. A logged-in caller has no anonymous session and
-  is refused.
+  anonymous session that started it. For a new asset the upload ID becomes its ID.
+  A repeat returns the asset only to a caller who can still create and read
+  it. A rejected part list (`400 invalid_parts`) leaves the session and
+  reservation open for a corrected list.
 - **Deleting an asset** retires its classic key in the same batch, with a
   grace period that starts no earlier than the last possible expiry of a URL
   for it, an hour after the upload began. Until then a client can still put an

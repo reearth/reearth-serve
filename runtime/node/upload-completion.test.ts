@@ -188,7 +188,10 @@ async function missing(res: Response) {
 }
 
 describe("repeating a completed upload", () => {
-  beforeEach(() => start("true"));
+  beforeEach(async () => {
+    await start("true");
+    app = createApp({ ...runtime.deps, siteHostSuffix: ".example.test" });
+  });
 
   test("one asset lookup on completion, then one after a version miss, with no further writes", async () => {
     const id = await openSession();
@@ -201,10 +204,12 @@ describe("repeating a completed upload", () => {
     const first = await complete(id);
     expect(first.status).toBe(201);
     expect([assets.mock.calls.length, version.mock.calls.length]).toEqual([1, 0]);
+    const reply = await first.json();
+    expect(reply).toEqual({ asset: expect.any(Object), url: expect.any(String) });
     const repeat = await complete(id);
     expect([assets.mock.calls.length, version.mock.calls.length]).toEqual([2, 1]);
     expect(repeat.status).toBe(201);
-    expect(await repeat.json()).toEqual(await first.json());
+    expect(await repeat.json()).toEqual(reply);
     expect(write).toHaveBeenCalledOnce();
     expect(remove).toHaveBeenCalledOnce();
 
@@ -303,20 +308,35 @@ describe("project upload results", () => {
   });
 
   test("another member with both permissions gets the same archive and URLs", async () => {
+    const projects = vi.spyOn(runtime.deps.projects, "find");
+    const queue = vi.spyOn(runtime.deps.extractionQueue!, "send");
     const first = await finish("editor", id);
+    expect(projects).toHaveBeenCalledTimes(1);
     expect(first.status).toBe(201);
     const reply = await first.json();
     expect(reply).toMatchObject({ siteUrl: expect.stringContaining(id), url: expect.stringContaining("my%20file.tar") });
     const repeat = await finish("u1", id);
     expect(repeat.status).toBe(201);
     expect(await repeat.json()).toEqual(reply);
+    expect(projects).toHaveBeenCalledTimes(3);
+    expect(queue).toHaveBeenCalledOnce();
+    expect(await runtime.deps.storageUsage.get("project:p1")).toMatchObject({ assetCount: 1, totalSize: BODY.length });
     for (const user of ["viewer", "outside", ""]) {
       expect(await missing(await finish(user, id))).toEqual(await missing(await finish(user, unknown)));
     }
   });
 
+  test("an unreadable completed asset stays hidden even with an invalid part list", async () => {
+    const { uploadSessions } = runtime.deps;
+    const session = await uploadSessions.find(id);
+    expect((await finish("u1", id)).status).toBe(201);
+    vi.spyOn(uploadSessions, "find").mockResolvedValueOnce(session);
+    const result = await request("editor", `uploads/${id}/complete`, "POST", { parts: [null] });
+    expect(await missing(result)).toEqual(await missing(await finish("editor", unknown)));
+  });
+
   test.each(["gone", "readable", "concurrent"])("creation alone cannot read a restricted result, session %s", async (state) => {
-    const { metadata, uploadSessions, writes } = runtime.deps;
+    const { metadata, uploadSessions, storage } = runtime.deps;
     const session = await uploadSessions.find(id);
     async function restrict() {
       expect((await finish("u1", id)).status).toBe(201);
@@ -324,10 +344,10 @@ describe("project upload results", () => {
       expect((await request("editor", id, "GET")).status).toBe(404);
     }
     if (state === "concurrent") {
-      const write = writes.createAsset.bind(writes);
-      vi.spyOn(writes, "createAsset").mockImplementationOnce(async (input) => {
+      const head = storage.head.bind(storage);
+      vi.spyOn(storage, "head").mockImplementationOnce(async (key) => {
         await restrict();
-        return write(input);
+        return head(key);
       });
     } else {
       await restrict();

@@ -1,4 +1,4 @@
-import type { AssetMetadata, AssetUploadResult, UploadPart, UploadSession } from "../model";
+import type { AssetMetadata, UploadPart, UploadSession } from "../model";
 import { detectArchiveFormat } from "../model";
 import { NO_ARCHIVE_SETTINGS, type ArchiveSettings } from "../archive-settings";
 import { ProjectGone, type AtomicWrites, type BlobAdoption, type FileStorage, type MetadataStore, type OriginalSource, type PresignedUrlGenerator, type StorageUsageStore, type UploadSessionStore } from "../repository";
@@ -21,6 +21,12 @@ import { findAdoption, writeWithAdoption } from "../../blob/adoption";
 import { originalKey } from "../../blob/model";
 import { earlierRefusal, inspectUpload, rememberRefusal, uploadedObject } from "./session-object";
 
+export function assetUploadResult(asset: AssetMetadata, baseUrl: string, siteHostSuffix?: string) {
+  const url = `${baseUrl}/files/${asset.id}/${encodeURIComponent(asset.filename)}`;
+  const siteUrl = siteUrlFor({ assetId: asset.id, baseUrl, siteHostSuffix, archive: asset.type === "archive" });
+  return { asset, url, ...(siteUrl && { siteUrl }) };
+}
+
 export async function completeUploadSession(
   sessions: UploadSessionStore,
   writes: AtomicWrites,
@@ -30,7 +36,7 @@ export async function completeUploadSession(
   session: UploadSession,
   ttlSeconds: number,
   baseUrl: string,
-  parts: UploadPart[] | undefined,
+  parts: UploadPart[] | undefined | (() => Promise<UploadPart[] | undefined>),
   options: {
     sessionId?: string | null; projectId?: string | null;
     extractionQueue?: JobQueue<ExtractionMessage> | null; verificationQueue?: JobQueue<VerificationMessage> | null;
@@ -42,7 +48,7 @@ export async function completeUploadSession(
     blobStorage?: boolean;
     storageUsage?: Pick<StorageUsageStore, "admit">;
   },
-): Promise<(AssetUploadResult & { asset: AssetMetadata }) | null> {
+) {
   const { id } = session;
 
   // An anonymous upload is completed by the anonymous session that started it.
@@ -51,21 +57,18 @@ export async function completeUploadSession(
 
   // Every session uploads to the asset's own key (ADR-017 §4).
   const key = storageKey(id, session.filename);
-  const url = `${baseUrl}/files/${id}/${encodeURIComponent(session.filename)}`;
   const archiveFormat = detectArchiveFormat(session.filename, options.archiveSettings ?? NO_ARCHIVE_SETTINGS);
-  const siteUrl = siteUrlFor({ assetId: id, baseUrl, siteHostSuffix: options.siteHostSuffix, archive: Boolean(archiveFormat) });
 
   // The session outlives a completed call when its KV delete has not
   // propagated yet, or when the row write committed but reported an error.
   // Writing again would count usage twice and reset the asset and its job.
   const alreadyCompleted = async () => {
     const existing = await metadata.find(id);
-    if (!existing) return null;
-    await sessions.delete(id);
-    return { asset: existing, url, ...(siteUrl && { siteUrl }) };
+    return existing && { created: false, ...assetUploadResult(existing, baseUrl, options.siteHostSuffix) };
   };
   const completed = await alreadyCompleted();
   if (completed) return completed;
+  const submitted = typeof parts === "function" ? await parts() : parts;
   const refused = earlierRefusal(session);
   if (refused) throw refused;
 
@@ -92,7 +95,7 @@ export async function completeUploadSession(
 
   let head: Awaited<ReturnType<typeof uploadedObject>>;
   try {
-    head = await uploadedObject(storage, presignedUrls, session, key, parts);
+    head = await uploadedObject(storage, presignedUrls, session, key, submitted);
   } catch (e) {
     return recover(e);
   }
@@ -240,7 +243,7 @@ export async function completeUploadSession(
   });
   await sessions.delete(id);
 
-  return { asset, url, ...(siteUrl && { siteUrl }) };
+  return { created: true, ...assetUploadResult(asset, baseUrl, options.siteHostSuffix) };
 }
 
 if (import.meta.vitest) {

@@ -1,4 +1,5 @@
 import type { ErrorResponse } from "../../../shared/api";
+import { InvalidPartsError } from "../repository";
 import { NotGzipError } from "../compression";
 import { ChecksumMismatchError, DeclaredSizeExceededError, UPLOAD_UNDER_VERIFICATION_MESSAGE, UploadUnderVerificationError, VerificationStoppedError } from "../integrity";
 import { BLOB_UNAVAILABLE_MESSAGE, BlobUnavailableError } from "../../blob/usecase";
@@ -17,6 +18,7 @@ export const CHECKSUM_MISMATCH_MESSAGE = "Declared SHA-256 does not match the up
 export function uploadErrorResponse(
   e: unknown,
 ): { status: 400 | 409 | 422; body: ErrorResponse } | undefined {
+  if (e instanceof InvalidPartsError) return { status: 400, body: { error: e.message, code: "invalid_parts" } };
   if (e instanceof NotGzipError) return { status: 400, body: { error: e.message } };
   if (e instanceof ChecksumMismatchError) {
     return { status: 422, body: { error: CHECKSUM_MISMATCH_MESSAGE, code: "checksum_mismatch" } };

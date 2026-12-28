@@ -1,12 +1,13 @@
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
+import { HTTPException } from "hono/http-exception";
 import { describeRoute } from "hono-openapi";
 import { param } from "../../request";
 import type { AppEnv } from "../../types";
-import type { Context } from "hono";
 import { invalidRequest, problem } from "../../errors";
 import type { UploadPart } from "../model";
 import { toUploadResponse, toVersionResponse } from "../response";
 import { isOriginal, usageScopes } from "../usecase/shared";
+import { assetUploadResult } from "../usecase/complete-upload-session";
 import { versionUploadResult } from "../usecase/version-row";
 import {
   completeUploadSession, completeVersionUpload, getAssetMetadata, isVersionUploadSession, type VersionUploadSession,
@@ -63,15 +64,30 @@ async function completeVersion(c: Context<AppEnv>, session: VersionUploadSession
   return c.json({ ...result, version: toVersionResponse(result.version) }, 201);
 }
 
-/**
- * A completion ends its session, so a client that lost the answer asks again
- * for one that is gone. The upload ID is the version's ID: a caller who could
- * have completed the session gets the version, everyone else the same 404.
- */
-async function completedVersion(c: Context<AppEnv>, uploadId: string): Promise<Response> {
+async function replayAsset(c: Context<AppEnv>, result: ReturnType<typeof assetUploadResult>) {
+  const ctx = accessCtx(c);
+  if (!(await authorizeAsset(ctx, result.asset, "create_asset")).ok ||
+      !(await authorizeAsset(ctx, result.asset, "read_asset")).ok) return nothingToComplete(c);
+
+  // The stored row also carries settings, later edits and SQL nulls absent at creation.
+  const { asset, ...urls } = toUploadResponse(result);
+  const { id, filename, contentType, size, createdAt, expiresAt, contentEncoding, originalSize, type, status,
+    archiveFormat, jobId, sha256, integrity, sessionId, projectId, container, hosting } = asset;
+  return c.json({ ...urls, asset: {
+    id, filename, contentType, size, createdAt, expiresAt, contentEncoding, originalSize,
+    type: type ?? undefined, status: status ?? undefined, archiveFormat, jobId, sha256, integrity,
+    sessionId: sessionId ?? undefined, projectId: projectId ?? undefined, container, hosting,
+  } }, 201);
+}
+
+async function completedUpload(c: Context<AppEnv>, uploadId: string): Promise<Response> {
   if (denyAnonymousUpload(c)) return nothingToComplete(c);
   const version = await c.get("versions").find(uploadId);
-  const asset = version && !isOriginal(version) && await getAssetMetadata(c.get("metadata"), version.assetId);
+  if (!version) {
+    const asset = await getAssetMetadata(c.get("metadata"), uploadId);
+    return asset ? replayAsset(c, assetUploadResult(asset, c.get("baseUrl"), c.get("siteHostSuffix"))) : nothingToComplete(c);
+  }
+  const asset = !isOriginal(version) && await getAssetMetadata(c.get("metadata"), version.assetId);
   if (!asset || !(await authorizeAsset(accessCtx(c), asset, "create_asset")).ok) return nothingToComplete(c);
   const result = versionUploadResult(version, c.get("baseUrl"), c.get("siteHostSuffix"));
   return c.json({ ...result, version: toVersionResponse(result.version) }, 201);
@@ -82,7 +98,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
     describeRoute({
       tags: ["Assets"],
       summary: "Complete upload session",
-      description: "Confirm the upload and create the asset, or the version when the session came from `POST /api/v1/assets/{id}/uploads`. For multipart uploads, send parts with ETags in JSON body. Completing a version's session again returns the same version. An upload whose content is refused (`400` or `422`) cannot be completed any more. Later calls get the same answer while the server has a record of the refusal. Without one, the file is checked again if the upload is still open, and the answer is `404` if it is not. Under a storage quota, an upload in parts then gives its room back as soon as its file is deleted, and an upload of a single file from an hour after its URL expired.",
+      description: "Confirm the upload and create the asset, or the version when the session came from `POST /api/v1/assets/{id}/uploads`. For multipart uploads, send parts with ETags in JSON body. Repeat completion to get the same version or the current asset. An asset retry requires both create and read access. Correct the parts and retry after `400 invalid_parts`. An upload whose content is refused (`400` or `422`) cannot be completed any more. Later calls get the same answer while the server has a record of the refusal. Without one, the file is checked again if the upload is still open, and the answer is `404` if it is not. Under a storage quota, an upload in parts then gives its room back as soon as its file is deleted, and an upload of a single file from an hour after its URL expired.",
       requestBody: {
         required: false,
         description: "Only read when Content-Type is application/json. Required for multipart sessions.",
@@ -92,7 +108,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
       },
       responses: {
         201: jsonResponse("Upload completed", completedUploadResponseSchema, assetUploadResultExamples),
-        400: jsonError("The body is not valid, or the uploaded content is labelled gzip but is not gzip data. Such an upload is discarded"),
+        400: jsonError("Invalid request body, rejected parts (`invalid_parts`), or invalid gzip data. Invalid gzip data ends the upload."),
         404: jsonError("Upload session not found, the caller may not complete it, or the file has not arrived"),
         409: jsonError("Version session: the asset's first upload is still being verified (`code: upload_under_verification`; complete again later), or that verification has stopped (`code: verification_stopped`)"),
         422: jsonError("The uploaded bytes do not match the declared SHA-256, or there are more of them than the declared size. No asset or version was created"),
@@ -110,7 +126,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
     const { id } = c.req.valid("param");
 
     const session = await sessions.find(id);
-    if (!session) return completedVersion(c, id);
+    if (!session) return completedUpload(c, id);
     if (isVersionUploadSession(session)) {
       try {
         return await completeVersion(c, session);
@@ -126,9 +142,12 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
     if (!access) return nothingToComplete(c);
     const { project } = access;
 
-    const body = await completionParts(c);
-    if (body instanceof Response) return body;
-    const { parts } = body;
+    // A completed upload has no more parts to validate, even while its session is still readable.
+    const parts = async () => {
+      const body = await completionParts(c);
+      if (body instanceof Response) throw new HTTPException(400, { res: body });
+      return body.parts;
+    };
 
     const sessionId = c.get("sessionId");
     const extractionQueue = c.get("extractionQueue");
@@ -145,6 +164,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
       return nothingToComplete(c);
     }
 
-    return c.json(toUploadResponse(result), 201);
+    const { created, ...upload } = result;
+    return created ? c.json(toUploadResponse(upload), 201) : replayAsset(c, upload);
   });
 }

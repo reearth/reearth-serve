@@ -69,6 +69,7 @@ describe("R2PresignedUrlGenerator.completeMultipartUpload", () => {
   test.each([
     [400, errorXml("InvalidPartNumber")], [503, errorXml("InvalidPart")], [200, "unreadable"],
     [400, "<Error><Code>InvalidPart</Code>"], [200, "<Other><Code>InvalidPart</Code></Other>"],
+    [200, "<CompleteMultipartUploadResult>"], [400, "<CompleteMultipartUploadResult/>"],
   ] as const)("keeps other store failures separate (%i %s)", async (status, body) => {
     // Make the signed client's retry delays deterministic.
     using random = vi.spyOn(Math, "random").mockReturnValue(0);

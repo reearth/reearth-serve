@@ -151,6 +151,8 @@ describe("completing an upload", () => {
   test.each([
     [400, errorXml("InvalidPartNumber")], [503, errorXml("InvalidPart")], [200, "unreadable"],
     [400, "<Error><Code>InvalidPart</Code>"], [200, "<Other><Code>InvalidPart</Code></Other>"],
+    [400, "<Other><Code>InvalidPart</Code></Error>"],
+    [200, "<CompleteMultipartUploadResult>"], [400, "<CompleteMultipartUploadResult/>"],
   ] as const)("keeps other store failures separate (%i %s)", async (status, body) => {
     const store = await fakeStore((_, res) => void res.writeHead(status).end(body));
     const urls = new S3PresignedUrlGenerator(store.client);
@@ -158,6 +160,13 @@ describe("completing an upload", () => {
     expect(error).toBeInstanceOf(Error);
     expect(error.name).not.toBe("InvalidPartsError");
     expect(error.message).not.toContain("it broke");
+  });
+
+  test("a transport error is rethrown unchanged", async () => {
+    const { client } = await fakeStore((_, res) => void res.end());
+    const failure = Object.assign(new Error("timeout"), { status: 400, code: "InvalidPart" });
+    vi.spyOn(client, "sendForText").mockRejectedValueOnce(failure);
+    await expect(new S3PresignedUrlGenerator(client).completeMultipartUpload("a", "id", [])).rejects.toBe(failure);
   });
 
   test("sends the parts in order and leaves the caller's list alone", async () => {
