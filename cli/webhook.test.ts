@@ -155,7 +155,7 @@ describe("commands", () => {
 
   it("refuses an unknown event type before it asks the server", async () => {
     const api = await serve(() => ({ status: 500 }));
-    await expect(run(api.url, "webhook", "create", "--project", "p1", "--url", webhook.url, "--events", "asset.dirty")).rejects.toThrow("asset.dirty");
+    await expect(run(api.url, "webhook", "create", "--project", "p1", "--url", webhook.url, "--events", "asset.dirty")).rejects.toThrow("--events contains an unknown event type");
     expect(api.got).toHaveLength(0);
   });
 

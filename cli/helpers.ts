@@ -168,7 +168,7 @@ const fieldError = z.object({ field: z.string(), code: z.string().optional(), de
 type Refusal = { detail: string; code?: string; errors?: z.infer<typeof fieldError>[] };
 const refusal: z.ZodType<Refusal> = z.union([
   z.object({ detail: z.string(), code: z.string(), errors: z.array(fieldError).optional().catch(undefined) }),
-  z.object({ error: z.string(), code: z.string().optional() }).transform(({ error, code }) => ({ detail: error, code })),
+  z.object({ error: z.string(), code: z.string().optional().catch(undefined) }).transform(({ error, code }) => ({ detail: error, code })),
   z.object({ error: z.array(z.object({
     path: z.array(z.union([z.string(), z.number()])).default([]), code: z.string().optional(), message: z.string(),
   })) }).transform(({ error }) => ({

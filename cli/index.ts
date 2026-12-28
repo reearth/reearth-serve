@@ -1,7 +1,7 @@
 import { Command, CommanderError } from "commander";
 import { PATHS } from "../shared/paths";
 import type { AssetMetadata, AssetVersion, CreateSignedUrlBody, Job, SignedUrl } from "../shared/api";
-import { apiGet, apiPost, apiPatch, apiPut, apiDelete, output, formatAsset, formatExpiry, formatJob, formatVersion, formatBytes, lostFiles, freshCredentials, parseDuration, parseOnOff, printError, promptPasswordTwice } from "./helpers";
+import { apiGet, apiPost, apiPatch, apiPut, apiDelete, CliError, output, formatAsset, formatExpiry, formatJob, formatVersion, formatBytes, lostFiles, freshCredentials, parseDuration, parseOnOff, printError, promptPasswordTwice } from "./helpers";
 import { doUpload, doUploadVersion } from "./upload";
 import { registerFileCommands } from "./file";
 import { registerHostCommands } from "./host";
@@ -11,6 +11,10 @@ import { registerProjectCommands } from "./project";
 import { registerWorkspaceCommands } from "./workspace";
 import { registerEventCommands } from "./event";
 import { registerWebhookCommands } from "./webhook";
+
+process.stdout.on("error", (error: NodeJS.ErrnoException) => {
+  if (error.code !== "EPIPE") throw error;
+});
 
 const DEFAULT_ENDPOINT = process.env.REEARTH_SERVE_ENDPOINT || "http://localhost:8787";
 
@@ -24,6 +28,8 @@ const program = new Command()
   .option("--json", "Output JSON", false);
 
 program.exitOverride().configureOutput({
+  // Format argument errors after parsing so neither output mode echoes option values.
+  outputError: () => {},
   writeErr: (message) => {
     if (!program.opts().json) process.stderr.write(message);
   },
@@ -47,15 +53,9 @@ function registerUploadCommand(parent: Command, name: string, description: strin
     .option("--password", "Password-protect the site (prompts; never pass it on the command line)")
     .action(async (
       path: string,
-      cmdOpts: { direct?: boolean; extract?: boolean; site?: boolean; name?: string; password?: boolean | string },
+      cmdOpts: { direct?: boolean; extract?: boolean; site?: boolean; name?: string; password?: boolean },
     ) => {
       const globalOpts = program.opts<{ endpoint: string; json: boolean }>();
-      if (typeof cmdOpts.password === "string") {
-        throw new Error(
-          "--password takes no value. A password on the command line is visible in `ps`, " +
-          "in shell history and in CI logs; pass --password on its own and type it at the prompt.",
-        );
-      }
       await doUpload(path, {
         endpoint: globalOpts.endpoint,
         direct: !!cmdOpts.direct,
@@ -168,6 +168,14 @@ asset
     });
   });
 
+function parseUserMeta(value: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    throw new Error("--user-meta requires valid JSON");
+  }
+}
+
 asset
   .command("update")
   .description("Update asset metadata")
@@ -179,7 +187,7 @@ asset
     const opts = program.opts<{ endpoint: string; json: boolean }>();
     const body: Record<string, unknown> = {};
     if (cmdOpts.description !== undefined) body.description = cmdOpts.description;
-    if (cmdOpts.userMeta !== undefined) body.userMeta = JSON.parse(cmdOpts.userMeta);
+    if (cmdOpts.userMeta !== undefined) body.userMeta = parseUserMeta(cmdOpts.userMeta);
     if (cmdOpts.spa !== undefined) body.spa = parseOnOff(cmdOpts.spa, "--spa");
     const data = await apiPatch<{ asset: AssetMetadata }>(opts.endpoint, PATHS.asset(id), body);
     if (opts.json) {
@@ -205,15 +213,9 @@ asset
   .option("--password", "Prompt for a new password (never pass it on the command line)")
   .option("--restricted", "Only project members who send their login token may read the files")
   .option("--off", "Remove the protection: the asset becomes public again")
-  .action(async (id: string, cmdOpts: { password?: boolean | string; restricted?: boolean; off?: boolean }) => {
+  .action(async (id: string, cmdOpts: { password?: boolean; restricted?: boolean; off?: boolean }) => {
     const opts = program.opts<{ endpoint: string; json: boolean }>();
 
-    if (typeof cmdOpts.password === "string") {
-      throw new Error(
-        "--password takes no value. A password on the command line is visible in `ps`, " +
-        "in shell history and in CI logs; run `asset protect <id> --password` and type it at the prompt.",
-      );
-    }
     if ([cmdOpts.password, cmdOpts.restricted, cmdOpts.off].filter(Boolean).length !== 1) {
       throw new Error("pass exactly one of --password, --restricted or --off");
     }
@@ -369,7 +371,7 @@ version
   .action(async (assetId: string, versionId: string, cmdOpts: { userMeta?: string }) => {
     const opts = program.opts<{ endpoint: string; json: boolean }>();
     const body: Record<string, unknown> = {};
-    if (cmdOpts.userMeta !== undefined) body.userMeta = JSON.parse(cmdOpts.userMeta);
+    if (cmdOpts.userMeta !== undefined) body.userMeta = parseUserMeta(cmdOpts.userMeta);
     const data = await apiPatch<{ version: AssetVersion }>(opts.endpoint, PATHS.assetVersion(assetId, versionId), body);
     if (opts.json) {
       output(data, true);
@@ -542,14 +544,22 @@ program
     }
   });
 
+function argumentErrorText(error: CommanderError): string {
+  if (error.code === "commander.help") return "Missing or unknown command";
+  if (error.code === "commander.invalidArgument") return "Invalid argument";
+  const text = error.message.replace(/^error: /, "");
+  return error.code === "commander.unknownOption" ? text.replace(/=.*/s, "'") : text;
+}
+
 program.parseAsync().catch(async (e: unknown) => {
   const { json } = program.opts<{ json: boolean }>();
   if (e instanceof CommanderError) {
-    if (!json || e.exitCode === 0) {
-      process.exitCode = e.exitCode;
-      return;
-    }
-    e.message = e.code === "commander.help" ? "Missing command" : e.message.replace(/^error: /, "");
+    process.exitCode = e.exitCode;
+    if (e.exitCode === 0) return;
+    const message = argumentErrorText(e);
+    if (json) await printError(new CliError(message, {}), true);
+    else if (e.code !== "commander.help") console.error(`error: ${message}`);
+    return;
   }
   await printError(e, json);
   // A failed upload may still have other parts in flight.

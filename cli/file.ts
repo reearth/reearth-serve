@@ -214,7 +214,7 @@ export function registerFileCommands(program: Command, file: Command) {
 
       const validSizes = ["xs", "sm", "md", "lg"];
       if (!validSizes.includes(cmdOpts.size)) {
-        throw new Error(`Invalid size: ${cmdOpts.size}. Use one of: ${validSizes.join(", ")}`);
+        throw new Error(`Invalid size. Use one of: ${validSizes.join(", ")}`);
       }
 
       const url = `${opts.endpoint}/files/${encodeURIComponent(assetId)}/_thumbs/${cmdOpts.size}.webp`;

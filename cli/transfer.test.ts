@@ -171,7 +171,7 @@ describe("new versions while the first upload is verified", () => {
 
   test("says so when the first upload was rejected and the asset is gone", async () => {
     fakeServer((req) => (req.method === "GET" ? { status: 404, json: { error: "Asset not found" } } : conflict("upload_under_verification")));
-    await expect(uploadVersionDirect("http://srv", "a1", p(), 60_000, deps())).rejects.toMatchObject({ status: 404, message: expect.stringMatching(/failed verification/) });
+    await expect(uploadVersionDirect("http://srv", "a1", p(), 60_000, deps())).rejects.toMatchObject({ fields: { status: 404 }, message: expect.stringMatching(/failed verification/) });
   });
 
   const viaSession = () => {
@@ -263,7 +263,7 @@ describe("new versions while the first upload is verified", () => {
   test("a zero wait fails at once without polling", async () => {
     const requests = fakeServer(() => conflict("upload_under_verification"));
     await expect(uploadVersionDirect("http://srv", "a1", p(), 0, deps())).rejects.toMatchObject({
-      status: 409, code: "upload_under_verification", message: expect.stringMatching(/still being verified/),
+      fields: { status: 409, code: "upload_under_verification" }, message: expect.stringMatching(/still being verified/),
     });
     expect(requests).toHaveLength(1);
   });
@@ -465,7 +465,7 @@ describe("upload sessions", () => {
       const { length } = answers;
       const requests = store(answers);
       await expect(uploadViaSession("http://srv", p(), deps())).rejects.toMatchObject({
-        status: answers.at(-1), message: expect.stringMatching(/failed \((403|412|501)\)/),
+        fields: { status: answers.at(-1) }, message: expect.stringMatching(/failed \((403|412|501)\)/),
       });
       expect(sent(requests)).toHaveLength(1 + length);
     });

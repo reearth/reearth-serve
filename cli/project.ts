@@ -1,7 +1,7 @@
 import type { Command } from "commander";
 import { PATHS } from "../shared/paths";
 import type { StorageUsage } from "../shared/api";
-import { ApiError, apiGet, apiPost, apiDelete, formatStorageUsage, output } from "./helpers";
+import { ApiError, CliError, apiGet, apiPost, apiDelete, formatStorageUsage, output } from "./helpers";
 import { loadConfig, saveConfig } from "./config";
 
 interface Project {
@@ -80,7 +80,7 @@ export function registerProjectCommands(
       const data = await apiPost<{ project: Project }>(opts.endpoint, PATHS.projects, { name, workspaceId })
         .catch((e: unknown) => {
           if (e instanceof ApiError && (e.code === "workspace_required" || (e.status === 400 && e.refusal?.detail === "workspaceId is required"))) {
-            e.message = "This server needs a workspace for a new project. Pass --workspace <id> or run: reearth-serve workspace use <id>";
+            throw new CliError("This server needs a workspace for a new project. Pass --workspace <id> or run: reearth-serve workspace use <id>", e.fields);
           }
           throw e;
         });

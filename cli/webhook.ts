@@ -29,8 +29,7 @@ const webhookPath = (project: string | undefined, id: string) => `${webhooksPath
 
 export function parseFilters(list: string): EventFilter[] {
   const filters = list.split(",").map((filter) => filter.trim()).filter((filter) => filter !== "");
-  const unknown = filters.find((filter) => !isEventFilter(filter));
-  if (unknown !== undefined) throw new Error(`Unknown event type: ${unknown}`);
+  if (!filters.every(isEventFilter)) throw new Error("--events contains an unknown event type");
   if (filters.length === 0) throw new Error("--events needs at least one event type");
   return filters;
 }
