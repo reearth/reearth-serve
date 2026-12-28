@@ -3150,6 +3150,16 @@
           }
         }
       },
+      "AssetOrVersionNotFound": {
+        "description": "Asset or version not found",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
       "UploadSessionNotFound": {
         "description": "Upload session not found, or the caller may not complete it",
         "content": {
@@ -3171,7 +3181,7 @@
         }
       },
       "MemberNotFound": {
-        "description": "Member not found",
+        "description": "Workspace or member not found",
         "content": {
           "application/problem+json": {
             "schema": {
@@ -3656,7 +3666,14 @@
             }
           },
           "404": {
-            "$ref": "#/components/responses/UploadSessionNotFound"
+            "description": "Upload session not found, the caller may not complete it, or the file has not arrived",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "409": {
             "description": "Version session: the asset's first upload is still being verified (`code: upload_under_verification`; complete again later), or that verification has stopped (`code: verification_stopped`)",
@@ -4736,14 +4753,7 @@
             }
           },
           "404": {
-            "description": "Asset or version not found",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
+            "$ref": "#/components/responses/AssetOrVersionNotFound"
           },
           "409": {
             "description": "The version's source file is missing from storage",
@@ -4927,7 +4937,7 @@
             }
           },
           "404": {
-            "$ref": "#/components/responses/AssetNotFound"
+            "$ref": "#/components/responses/AssetOrVersionNotFound"
           },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
@@ -7792,6 +7802,26 @@
     }
   },
   "x-error-codes": {
+    "project_required": 400,
+    "authentication_required": 401,
+    "invalid_token": 401,
+    "unknown_account": 401,
+    "invalid_session": 401,
+    "permission_denied": 403,
+    "address_blocked": 403,
+    "asset_not_found": 404,
+    "version_not_found": 404,
+    "upload_not_found": 404,
+    "project_not_found": 404,
+    "workspace_not_found": 404,
+    "member_not_found": 404,
+    "job_not_found": 404,
+    "host_not_found": 404,
+    "webhook_not_found": 404,
+    "bucket_not_found": 404,
+    "credential_not_found": 404,
+    "storage_quota_exceeded": 413,
+    "authorization_unavailable": 503,
     "checksum_mismatch": 422,
     "upload_under_verification": 409,
     "verification_stopped": 409,

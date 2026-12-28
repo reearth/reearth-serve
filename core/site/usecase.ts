@@ -7,6 +7,7 @@
  * without waiting 30 days.
  */
 
+import { notFoundRefusal, type Refusal } from "../errors";
 import type { KeyValue } from "../kv/port";
 import type { AssetMetadata } from "../asset/model";
 import { hostCacheKey } from "./resolver";
@@ -38,7 +39,7 @@ export const SITE_HOST_ERRORS = {
   released: "name has been released",
 } as const;
 
-export type ClaimFailure = { ok: false; status: 400 | 404 | 503; error: string };
+export type ClaimFailure = Refusal | { ok: false; status: 400 | 503; error: string };
 export type ClaimSuccess = { ok: true; host: SiteHost };
 export type ClaimResult = ClaimSuccess | ClaimFailure;
 
@@ -148,7 +149,7 @@ export async function claimSiteHost(deps: SiteHostDeps, params: ClaimParams): Pr
   // rather than overwriting it. No row at all means the asset was deleted
   // after the caller read it, and the insert refused to name it.
   if (!await deps.hosts.insert(host)) {
-    if (!await deps.hosts.find(hostname)) return { ok: false, status: 404, error: "Asset not found" };
+    if (!await deps.hosts.find(hostname)) return notFoundRefusal("asset_not_found");
     return { ok: false, status: 400, error: NAME_ERRORS.taken };
   }
 
@@ -186,7 +187,7 @@ async function holdError(
 
 export type UpdateResult =
   | { ok: true; host: SiteHost }
-  | { ok: false; status: 400 | 404 | 409; error: string };
+  | Refusal | { ok: false; status: 400 | 409; error: string };
 
 export interface UpdateParams {
   /** The asset the caller is acting through; the row must belong to it. */
@@ -214,16 +215,16 @@ export async function updateSiteHost(deps: SiteHostDeps, params: UpdateParams): 
   const hostname = toFullHost(params.hostname, deps.suffix);
 
   const existing = await deps.hosts.find(hostname);
-  if (!existing) return notFound();
+  if (!existing) return notFoundRefusal("host_not_found");
   if (existing.releasedAt !== null) {
     // The row's asset is gone, so ownership is judged by the project that still
     // holds the name. Someone else's released name is a 404: this endpoint must
     // not confirm that a name exists to a caller who cannot act on it.
     return existing.projectId === params.projectId && params.projectId !== undefined
       ? { ok: false, status: 409, error: SITE_HOST_ERRORS.released }
-      : notFound();
+      : notFoundRefusal("host_not_found");
   }
-  if (existing.assetId !== params.assetId) return notFound();
+  if (existing.assetId !== params.assetId) return notFoundRefusal("host_not_found");
   // B5: `v{n}--name` has no meaning on a domain the customer owns — the label
   // is theirs, not ours to prefix. Silently ignoring the flag would leave the
   // API claiming previews are on for hosts that will never answer.
@@ -235,7 +236,7 @@ export async function updateSiteHost(deps: SiteHostDeps, params: UpdateParams): 
     ...(params.disabled !== undefined && { disabledAt: params.disabled ? now : null }),
     ...(params.previews !== undefined && { previews: params.previews }),
   };
-  if (!await deps.hosts.update(hostname, params.assetId, patch)) return notFound();
+  if (!await deps.hosts.update(hostname, params.assetId, patch)) return notFoundRefusal("host_not_found");
 
   // The resolver caches the row's state, disabled included, so the switch has
   // to reach the cache or the site would take up to a minute to go down.
@@ -252,11 +253,7 @@ export async function updateSiteHost(deps: SiteHostDeps, params: UpdateParams): 
   };
 }
 
-function notFound(): UpdateResult {
-  return { ok: false, status: 404, error: "Host not found" };
-}
-
-export type ReleaseResult = { ok: true } | { ok: false; status: 404; error: string };
+export type ReleaseResult = { ok: true } | Refusal;
 
 /**
  * Release a name (B3): the row survives with `released_at` set and no asset,
@@ -274,11 +271,11 @@ export async function releaseSiteHost(
   // A released row is already gone as far as this asset is concerned, and a
   // row belonging to another asset must not be confirmed to exist.
   if (!existing || existing.releasedAt !== null || existing.assetId !== params.assetId) {
-    return { ok: false, status: 404, error: "Host not found" };
+    return notFoundRefusal("host_not_found");
   }
 
   if (!await deps.hosts.release(hostname, params.assetId, now)) {
-    return { ok: false, status: 404, error: "Host not found" };
+    return notFoundRefusal("host_not_found");
   }
   await dropCache(deps.cache, [hostname]);
   // B5: give the certificate up too. The name is released either way; a
@@ -314,7 +311,7 @@ async function deprovision(deps: SiteHostDeps, hostname: string): Promise<boolea
 
 export type VerifyResult =
   | { ok: true; host: SiteHost }
-  | { ok: false; status: 400 | 404 | 409 | 429; error: string };
+  | Refusal | { ok: false; status: 400 | 409 | 429; error: string };
 
 export interface VerifyParams {
   assetId: string;
@@ -336,7 +333,7 @@ export async function verifySiteHost(deps: SiteHostDeps, params: VerifyParams): 
 
   const existing = await deps.hosts.find(hostname);
   if (!existing || existing.releasedAt !== null || existing.assetId !== params.assetId) {
-    return { ok: false, status: 404, error: "Host not found" };
+    return notFoundRefusal("host_not_found");
   }
   // Nothing to verify about a name under our own suffix, and answering 200
   // would suggest there had been.
@@ -359,7 +356,7 @@ export async function verifySiteHost(deps: SiteHostDeps, params: VerifyParams): 
     // that keeps the name.
     const pending = deps.provisioner ? "pending" : null;
     if (!await deps.hosts.update(hostname, params.assetId, { verifiedAt, certificateStatus: pending })) {
-      return { ok: false, status: 404, error: "Host not found" };
+      return notFoundRefusal("host_not_found");
     }
     // The resolver caches the unverified row as a miss, so the host would stay
     // 404 for up to a minute without this.
@@ -376,7 +373,7 @@ export async function verifySiteHost(deps: SiteHostDeps, params: VerifyParams): 
     // Released in the meantime. The cooldown keeps the name from a new holder,
     // so the certificate is still this row's to give up.
     await deprovision(deps, hostname);
-    return { ok: false, status: 404, error: "Host not found" };
+    return notFoundRefusal("host_not_found");
   }
 
   return { ok: true, host: { ...existing, verifiedAt, certificateStatus } };

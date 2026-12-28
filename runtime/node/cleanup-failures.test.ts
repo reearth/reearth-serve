@@ -97,6 +97,15 @@ describe("expired assets with a waiting extraction", () => {
   });
 });
 
+test.each([{ message: "old" }, 7])("a job at its retry limit is closed when its stored error is %j", async (error) => {
+  const { asset } = await upload("a.tar");
+  const job = (await runtime.deps.jobs.find(asset.id))!;
+  await runtime.deps.jobs.save({ ...job, status: "failed", retryCount: 5, error: error as unknown as string });
+  later(1);
+  await tick();
+  expect(await runtime.deps.jobs.find(asset.id)).toMatchObject({ status: "failed", retryCount: 6, error: "Max retries (5) exceeded" });
+});
+
 describe("a store that refuses a prefix", () => {
   const refuse = (prefix: string) => {
     const list = runtime.deps.storage.list.bind(runtime.deps.storage);

@@ -1,3 +1,4 @@
+import { notFoundResponse } from "../errors";
 import type { Context, Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { param } from "../request";
@@ -52,7 +53,7 @@ export function registerThumbnailRoutes(app: Hono<AppEnv>) {
       const asset = await authorized(c, id);
       if (asset instanceof Response) return asset;
       const version = await c.get("versions").find(versionId);
-      if (version?.assetId !== asset.id) return c.json({ error: "Version not found" }, 404);
+      if (version?.assetId !== asset.id) return notFoundResponse(c, "version_not_found");
       return respond(c, asset, version);
     },
   );
@@ -62,7 +63,7 @@ async function authorized(c: Context<AppEnv>, id: string): Promise<AssetMetadata
   const denied = denyAnonymousUpload(c);
   if (denied) return denied;
   const access = await authorizeAsset(accessCtx(c), await c.get("metadata").find(id), "update_asset");
-  return access.ok ? access.value : deniedResponse(c, access, { notFound: "Asset not found" });
+  return access.ok ? access.value : deniedResponse(c, access, { notFound: "asset_not_found" });
 }
 
 async function respond(c: Context<AppEnv>, asset: AssetMetadata, version: AssetVersion | null): Promise<Response> {

@@ -240,7 +240,11 @@ describe("a session bound to an asset", () => {
   test("a completion before the bytes arrive is 404 and can be repeated", async () => {
     const res = await start({ filename: "late.txt", size: 4, contentEncoding: "identity", sha256: sha256("late") });
     const { uploadId } = await res.json() as { uploadId: string };
-    expect((await finish(uploadId)).status).toBe(404);
+    const early = await finish(uploadId);
+    const missing = await finish("cccccccccccccccc");
+    expect(early.status).toBe(404);
+    expect(Object.fromEntries(early.headers)).toEqual(Object.fromEntries(missing.headers));
+    expect(await early.text()).toBe(await missing.text());
     await put(`assets/${ASSET}/v/${uploadId}/late.txt`, text("late"));
     expect((await finish(uploadId)).status).toBe(201);
   });

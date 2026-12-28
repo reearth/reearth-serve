@@ -20,7 +20,11 @@ import { waitingOrStopped } from "../../integrity/verification";
 import { uploadErrorResponse } from "./errors";
 import { authorizeAssetUpload, authorizeVersionUpload } from "./upload-access";
 
-const NOTHING_TO_COMPLETE = { error: "Upload session not found or file not yet uploaded" };
+const NOTHING_TO_COMPLETE = "Upload session not found or file not yet uploaded";
+
+function nothingToComplete(c: Context<AppEnv>) {
+  return problem(c, "upload_not_found", NOTHING_TO_COMPLETE);
+}
 
 /** For multipart uploads the client sends the parts with their ETags. Read only once the caller may complete the session. */
 async function completionParts(c: Context<AppEnv>): Promise<{ parts?: UploadPart[] } | Response> {
@@ -38,7 +42,7 @@ async function completionParts(c: Context<AppEnv>): Promise<{ parts?: UploadPart
 
 async function completeVersion(c: Context<AppEnv>, session: VersionUploadSession): Promise<Response> {
   const access = await authorizeVersionUpload(c, session);
-  if (!access) return c.json(NOTHING_TO_COMPLETE, 404);
+  if (!access) return nothingToComplete(c);
   const { asset, project } = access;
   const deps = {
     sessions: c.get("uploadSessions"), metadata: c.get("metadata"), versions: c.get("versions"), writes: c.get("writes"),
@@ -55,7 +59,7 @@ async function completeVersion(c: Context<AppEnv>, session: VersionUploadSession
     usageScopes: usageScopes(project),
     blobScope: uploadScope(c, project, asset.sessionId, session.sha256),
   });
-  if (!result) return c.json(NOTHING_TO_COMPLETE, 404);
+  if (!result) return nothingToComplete(c);
   return c.json({ ...result, version: toVersionResponse(result.version) }, 201);
 }
 
@@ -65,10 +69,10 @@ async function completeVersion(c: Context<AppEnv>, session: VersionUploadSession
  * have completed the session gets the version, everyone else the same 404.
  */
 async function completedVersion(c: Context<AppEnv>, uploadId: string): Promise<Response> {
-  if (denyAnonymousUpload(c)) return c.json(NOTHING_TO_COMPLETE, 404);
+  if (denyAnonymousUpload(c)) return nothingToComplete(c);
   const version = await c.get("versions").find(uploadId);
   const asset = version && !isOriginal(version) && await getAssetMetadata(c.get("metadata"), version.assetId);
-  if (!asset || !(await authorizeAsset(accessCtx(c), asset, "create_asset")).ok) return c.json(NOTHING_TO_COMPLETE, 404);
+  if (!asset || !(await authorizeAsset(accessCtx(c), asset, "create_asset")).ok) return nothingToComplete(c);
   const result = versionUploadResult(version, c.get("baseUrl"), c.get("siteHostSuffix"));
   return c.json({ ...result, version: toVersionResponse(result.version) }, 201);
 }
@@ -89,7 +93,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
       responses: {
         201: jsonResponse("Upload completed", completedUploadResponseSchema, assetUploadResultExamples),
         400: jsonError("The body is not valid, or the uploaded content is labelled gzip but is not gzip data. Such an upload is discarded"),
-        404: jsonError("Upload session not found, or the caller may not complete it"),
+        404: jsonError("Upload session not found, the caller may not complete it, or the file has not arrived"),
         409: jsonError("Version session: the asset's first upload is still being verified (`code: upload_under_verification`; complete again later), or that verification has stopped (`code: verification_stopped`)"),
         422: jsonError("The uploaded bytes do not match the declared SHA-256, or there are more of them than the declared size. No asset or version was created"),
         413: jsonError("The request body is too large, or the upload exceeds a storage quota. The session stays open, so completing it again works once space is freed."),
@@ -119,7 +123,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
     }
 
     const access = await authorizeAssetUpload(c, session);
-    if (!access) return c.json(NOTHING_TO_COMPLETE, 404);
+    if (!access) return nothingToComplete(c);
     const { project } = access;
 
     const body = await completionParts(c);
@@ -138,7 +142,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
       throw e;
     }
     if (!result) {
-      return c.json(NOTHING_TO_COMPLETE, 404);
+      return nothingToComplete(c);
     }
 
     return c.json(toUploadResponse(result), 201);

@@ -34,14 +34,14 @@ export function registerListRoute(app: Hono<AppEnv>) {
 
       if (projectId) {
         const access = await authorizeProject(accessCtx(c), projectId, "read_asset");
-        if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found" });
+        if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found" });
         const result = await metadata.list({ limit, cursor, scope: { kind: "project", projectId } });
         return c.json({ assets: result.items.map(toAssetResponse), cursor: result.cursor });
       }
 
       if (workspaceId) {
         const access = await authorizeWorkspace(accessCtx(c), workspaceId, "read");
-        if (!access.ok) return deniedResponse(c, access, { notFound: "Workspace not found" });
+        if (!access.ok) return deniedResponse(c, access, { notFound: "workspace_not_found" });
         const result = await metadata.list({ limit, cursor, scope: { kind: "workspace", workspaceId } });
         return c.json({ assets: result.items.map(toAssetResponse), cursor: result.cursor });
       }

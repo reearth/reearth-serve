@@ -1,3 +1,4 @@
+import { notFoundResponse, problem } from "../errors";
 import type { Context, Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { param, jsonBody } from "../request";
@@ -10,12 +11,12 @@ import { parseBucketName, parseObjectKey, type CompatBucket, type ObjectKey } fr
 const LISTED_FAILURES = 100;
 
 async function administered(c: Context<AppEnv>, id: string, rawBucket: string): Promise<CompatBucket | Response> {
-  if (!c.get("user")) return c.json({ error: "Authentication required" }, 401);
+  if (!c.get("user")) return problem(c, "authentication_required", "Authentication required");
   const access = await authorizeProject(accessCtx(c), id, "manage_compat");
-  if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found", forbiddenAs: 403 });
+  if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found", forbiddenAs: 403 });
   const name = parseBucketName(rawBucket);
   const bucket = name ? await c.get("compat").findBucket(name) : null;
-  return bucket?.projectId === access.value.id ? bucket : c.json({ error: "Bucket not found" }, 404);
+  return bucket?.projectId === access.value.id ? bucket : notFoundResponse(c, "bucket_not_found");
 }
 
 export function registerImportRoutes(app: Hono<AppEnv>) {

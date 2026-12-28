@@ -33,7 +33,7 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
     const served = await c.get("versions").findServed(id);
     // A version's ID names files, not a list of them.
     const access = await authorizeAsset(accessCtx(c), served?.asset.id === id ? served.asset : null, "read_asset");
-    if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
+    if (!access.ok) return deniedResponse(c, access, { notFound: "asset_not_found" });
     const asset = access.value;
     const { layouts, inPlace, missed } = servedLayouts(asset, served?.version ?? null, c.get("archiveSettings"));
     const archiveDeps = { storage, archives: c.get("archives") };

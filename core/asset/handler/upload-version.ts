@@ -1,3 +1,4 @@
+import { notFoundResponse } from "../../errors";
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { param } from "../../request";
@@ -53,7 +54,7 @@ export function registerUploadVersionRoute(app: Hono<AppEnv>) {
       const { id } = c.req.valid("param");
 
       const access = await authorizeAsset(accessCtx(c), await getAssetMetadata(metadata, id), "create_asset");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "asset_not_found" });
       const asset = access.value;
 
       const parsed = parseDirectUploadHeaders(c);
@@ -88,7 +89,7 @@ export function registerUploadVersionRoute(app: Hono<AppEnv>) {
       }
 
       if (!result) {
-        return c.json({ error: "Asset not found" }, 404);
+        return notFoundResponse(c, "asset_not_found");
       }
 
       return c.json(

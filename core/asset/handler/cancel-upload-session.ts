@@ -1,3 +1,4 @@
+import { notFoundResponse } from "../../errors";
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { param } from "../../request";
@@ -24,7 +25,7 @@ export function registerCancelUploadSessionRoute(app: Hono<AppEnv>) {
       const sessions = c.get("uploadSessions");
       const session = await sessions.find(c.req.valid("param").id);
       const access = session && await (isVersionUploadSession(session) ? authorizeVersionUpload(c, session) : authorizeAssetUpload(c, session));
-      if (!access) return c.json({ error: "Upload session not found" }, 404);
+      if (!access) return notFoundResponse(c, "upload_not_found");
       const ended = await endUpload({
         sessions, blobRefs: c.get("blobRefs"), storage: c.get("storage"), presignedUrls: c.get("presignedUrls"),
       }, openUpload(session));

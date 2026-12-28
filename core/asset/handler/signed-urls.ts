@@ -87,7 +87,7 @@ export function registerSignedUrlsRoute(app: Hono<AppEnv>) {
 
       const resolved = await c.get("versions").findServed(id);
       const access = await authorizeAsset(accessCtx(c), resolved?.asset ?? null, "read_asset");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "asset_not_found" });
       const asset = access.value;
 
       const now = toUnixSeconds(Date.now());

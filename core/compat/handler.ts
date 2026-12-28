@@ -1,3 +1,4 @@
+import { notFoundResponse, problem } from "../errors";
 import type { Context, Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { param, jsonBody } from "../request";
@@ -71,9 +72,9 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
     }),
     param(idParamSchema),
     async (c) => {
-      if (!c.get("user")) return c.json({ error: "Authentication required" }, 401);
+      if (!c.get("user")) return problem(c, "authentication_required", "Authentication required");
       const access = await authorizeProject(accessCtx(c),c.req.valid("param").id, "read");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found" });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found" });
       return c.json({ buckets: await c.get("compat").listBuckets(access.value.id) });
     },
   );
@@ -98,9 +99,9 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
     param(idParamSchema),
     jsonBody(createCompatBucketBodySchema),
     async (c) => {
-      if (!c.get("user")) return c.json({ error: "Authentication required" }, 401);
+      if (!c.get("user")) return problem(c, "authentication_required", "Authentication required");
       const access = await authorizeProject(accessCtx(c),c.req.valid("param").id, "manage_compat");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found", forbiddenAs: 403 });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found", forbiddenAs: 403 });
 
       const body = c.req.valid("json");
       const name = parseNewBucketName(body.name);
@@ -113,7 +114,7 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
       try {
         if (!await c.get("compat").insertBucket(bucket)) return c.json({ error: "Bucket name is taken" }, 409);
       } catch (e) {
-        if (e instanceof ProjectGone) return c.json({ error: "Project not found" }, 404);
+        if (e instanceof ProjectGone) return notFoundResponse(c, "project_not_found");
         if (e instanceof BucketQuotaReached) return c.json({ error: `Project has reached its limit of ${BUCKET_QUOTA} buckets` }, 400);
         throw e;
       }
@@ -143,16 +144,16 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
     jsonBody(updateCompatBucketBodySchema),
     async (c) => {
       const user = c.get("user");
-      if (!user) return c.json({ error: "Authentication required" }, 401);
+      if (!user) return problem(c, "authentication_required", "Authentication required");
       const { id, bucket } = c.req.valid("param");
       const access = await authorizeProject(accessCtx(c), id, "manage_compat");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found", forbiddenAs: 403 });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found", forbiddenAs: 403 });
 
       const name = parseBucketName(bucket);
       const { defaultObjectAccess, upstream } = c.req.valid("json");
       if (!mayName(c, upstream ?? null, access.value.id)) return c.json({ error: UNKNOWN_UPSTREAM }, 400);
       const updated = name ? await c.get("compat").updateBucket(access.value.id, name, { defaultObjectAccess, upstream }) : null;
-      if (!name || !updated) return c.json({ error: "Bucket not found" }, 404);
+      if (!name || !updated) return notFoundResponse(c, "bucket_not_found");
       const { previous } = updated;
       if (defaultObjectAccess !== undefined) logDefaultAccess(name, access.value.id, previous.defaultObjectAccess, defaultObjectAccess);
       if (upstream !== undefined) logUpstream(name, access.value.id, previous.upstream, upstream);
@@ -177,14 +178,14 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
     }),
     param(compatBucketParamSchema),
     async (c) => {
-      if (!c.get("user")) return c.json({ error: "Authentication required" }, 401);
+      if (!c.get("user")) return problem(c, "authentication_required", "Authentication required");
       const { id, bucket } = c.req.valid("param");
       const access = await authorizeProject(accessCtx(c),id, "manage_compat");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found", forbiddenAs: 403 });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found", forbiddenAs: 403 });
 
       const name = parseBucketName(bucket);
       const result = name ? await c.get("compat").deleteBucket(access.value.id, name, Date.now()) : "absent";
-      if (result === "absent") return c.json({ error: "Bucket not found" }, 404);
+      if (result === "absent") return notFoundResponse(c, "bucket_not_found");
       if (result === "not_empty") return c.json({ error: "Bucket is not empty" }, 409);
       return c.body(null, 204);
     },
@@ -206,9 +207,9 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
     }),
     param(idParamSchema),
     async (c) => {
-      if (!c.get("user")) return c.json({ error: "Authentication required" }, 401);
+      if (!c.get("user")) return problem(c, "authentication_required", "Authentication required");
       const access = await authorizeProject(accessCtx(c),c.req.valid("param").id, "manage_compat");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found", forbiddenAs: 403 });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found", forbiddenAs: 403 });
       const compat = c.get("compat");
       const [credentials, accessKeys] = await Promise.all([
         compat.listCredentials(access.value.id), compat.accessKeys.list(access.value.id),
@@ -239,16 +240,16 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
     jsonBody(issueCompatCredentialBodySchema),
     async (c) => {
       const user = c.get("user");
-      if (!user) return c.json({ error: "Authentication required" }, 401);
+      if (!user) return problem(c, "authentication_required", "Authentication required");
       const access = await authorizeProject(accessCtx(c),c.req.valid("param").id, "manage_compat");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found", forbiddenAs: 403 });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found", forbiddenAs: 403 });
 
       if (!access.value.workspaceId) return c.json({ error: "Credentials need a project in a workspace" }, 400);
       const body = c.req.valid("json");
       if (!isServiceRole(body.role)) return c.json({ error: "role must be viewer or editor" }, 400);
       const name = parseBucketName(body.bucket);
       const bucket = name ? await c.get("compat").findBucket(name) : null;
-      if (!bucket || bucket.projectId !== access.value.id) return c.json({ error: "Bucket not found" }, 404);
+      if (!bucket || bucket.projectId !== access.value.id) return notFoundResponse(c, "bucket_not_found");
       const binding = {
         projectId: bucket.projectId, bucket: bucket.name, role: body.role, label: body.label || null, createdBy: user.id, now: Date.now(),
       };
@@ -258,7 +259,7 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
         const s3 = c.get("compatS3");
         if (!s3) return c.json({ error: "The S3 API is not configured" }, 503);
         const { key, secretAccessKey } = await issueAccessKey(binding, s3.secrets);
-        if (!await c.get("compat").accessKeys.insert(key)) return c.json({ error: "Bucket not found" }, 404);
+        if (!await c.get("compat").accessKeys.insert(key)) return notFoundResponse(c, "bucket_not_found");
         logCredential("compat_credential_issued", { ...issued, id: key.id, protocol: "s3" });
         const endpoint = s3Origin(s3.host, c.get("baseUrl"));
         c.header("Cache-Control", "no-store");
@@ -269,7 +270,7 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
       if (!apiOrigin) return c.json({ error: "Storage compatibility API is not configured" }, 503);
 
       const { credential, keyFile } = await issueCredential({ ...binding, apiOrigin });
-      if (!await c.get("compat").insertCredential(credential)) return c.json({ error: "Bucket not found" }, 404);
+      if (!await c.get("compat").insertCredential(credential)) return notFoundResponse(c, "bucket_not_found");
       logCredential("compat_credential_issued", { ...issued, id: credential.id, protocol: "gcs" });
       c.header("Cache-Control", "no-store");
       return c.json(keyFile, 201);
@@ -291,17 +292,17 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
     param(compatCredentialParamSchema),
     async (c) => {
       const user = c.get("user");
-      if (!user) return c.json({ error: "Authentication required" }, 401);
+      if (!user) return problem(c, "authentication_required", "Authentication required");
       const { id, credentialId } = c.req.valid("param");
       const access = await authorizeProject(accessCtx(c),id, "manage_compat");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found", forbiddenAs: 403 });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found", forbiddenAs: 403 });
       const compat = c.get("compat");
       const projectId = access.value.id;
       const credential = credentialId as CredentialId;
       const now = Date.now();
       const protocol = await compat.revokeCredential(projectId, credential, now) ? "gcs"
         : await compat.accessKeys.revoke(projectId, credential, now) ? "s3" : null;
-      if (!protocol) return c.json({ error: "Credential not found" }, 404);
+      if (!protocol) return notFoundResponse(c, "credential_not_found");
       logCredential("compat_credential_revoked", { id: credential, projectId, protocol });
       return c.body(null, 204);
     },
