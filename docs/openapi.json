@@ -4167,7 +4167,7 @@
           "Assets"
         ],
         "summary": "Claim a site host for an asset",
-        "description": "Claims a name (ADR-013 B2) or registers a custom domain (B5). For `subdomain`, `hostname` may be the bare label or the full host. For `custom` it is the whole hostname the customer owns; the response carries the TXT record to publish and the CNAME target, and the host does not resolve until `POST …/verify` passes. A domain that another project claimed but did not verify can be claimed once this project's TXT record is published; until then the 400 names that record. Project archive assets only; editor or above; 20 active names per project.",
+        "description": "Claims a name (ADR-013 B2) or registers a custom domain (B5). For `subdomain`, `hostname` may be the bare label or the full host. For `custom` it is the whole hostname the customer owns; the response carries the TXT record to publish and the CNAME target, and the host does not resolve until `POST …/verify` passes. A domain that another project claimed but did not verify can be claimed once this project's TXT record is published. Until then the 409 names that record. Project archive assets only; editor or above; 20 active names per project.",
         "responses": {
           "201": {
             "description": "Host claimed",
@@ -4180,7 +4180,7 @@
             }
           },
           "400": {
-            "description": "Invalid, reserved, taken, on cooldown, or claimed by another project and not proven yet",
+            "description": "Invalid or reserved name, or the asset is not an archive in a project",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4192,8 +4192,28 @@
           "404": {
             "$ref": "#/components/responses/AssetNotFound"
           },
+          "409": {
+            "description": "Name taken, on cooldown, or project name limit reached",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "429": {
+            "description": "Too many verification attempts. Retry-After gives the wait in seconds.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "503": {
             "description": "Site hosts are not enabled on this server",
@@ -4396,7 +4416,7 @@
             }
           },
           "429": {
-            "description": "Too many verification attempts",
+            "description": "Too many verification attempts. Retry-After gives the wait in seconds.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7803,6 +7823,18 @@
   },
   "x-error-codes": {
     "project_required": 400,
+    "site_hosts_unavailable": 503,
+    "asset_without_project": 400,
+    "asset_not_archive": 400,
+    "name_invalid": 400,
+    "name_reserved": 400,
+    "name_taken": 409,
+    "name_released": 409,
+    "limit_reached": 409,
+    "domain_not_verified": 409,
+    "previews_unavailable": 400,
+    "not_custom_domain": 400,
+    "rate_limited": 429,
     "authentication_required": 401,
     "invalid_token": 401,
     "unknown_account": 401,

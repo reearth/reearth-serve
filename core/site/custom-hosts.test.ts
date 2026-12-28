@@ -14,9 +14,9 @@ import { MemoryCustomHostnames } from "../../adapters/memory/custom-hostnames";
 import { ASSET_ID } from "../../adapters/memory/fixture";
 import { PROJECT_ID, siteFixture, SUFFIX, type SiteApp } from "../../adapters/memory/site-fixture";
 import { INDEX_HTML } from "../../adapters/memory/fixture";
-import { CUSTOM_HOST_ERRORS, verificationRecordName } from "./custom";
+import { CUSTOM_HOST_ERRORS, verificationRecordName, verificationToken } from "./custom";
 import { NAME_ERRORS } from "./names";
-import { releaseOutstandingCertificates, SITE_HOST_ERRORS, SITE_HOST_QUOTA, VERIFY_ATTEMPT_LIMIT } from "./usecase";
+import { releaseOutstandingCertificates, SITE_HOST_ERRORS, SITE_HOST_QUOTA, VERIFY_ATTEMPT_LIMIT, VERIFY_ATTEMPT_WINDOW_SECONDS } from "./usecase";
 import { CERTIFICATE_RELEASED } from "./repository";
 
 const CUSTOM = "map.city.example.jp";
@@ -102,8 +102,13 @@ describe("POST /assets/:id/hosts {kind: custom}", () => {
 
   test("hostname validation: a full DNS name, and never one of ours", async () => {
     const { app, auth } = await siteFixture();
-    const errorFor = async (hostname: string) =>
-      (await (await claim(app, auth, hostname)).json() as { detail: string }).detail;
+    const errorFor = async (hostname: string) => {
+      const res = await claim(app, auth, hostname);
+      expect(res.status).toBe(400);
+      const { code, detail } = await res.json() as { code: string; detail: string };
+      expect(code).toBe(detail === CUSTOM_HOST_ERRORS.format ? "name_invalid" : "name_reserved");
+      return detail;
+    };
 
     expect(await errorFor("localhost")).toBe(CUSTOM_HOST_ERRORS.format);
     expect(await errorFor("map_1.example.jp")).toBe(CUSTOM_HOST_ERRORS.format);
@@ -137,7 +142,7 @@ describe("POST /assets/:id/hosts {kind: custom}", () => {
     }
     expect(siteHosts.hosts.size).toBe(SITE_HOST_QUOTA);
     const over = await claim(app, auth, "one-too-many.example.jp");
-    expect(over.status).toBe(400);
+    expect(over.status).toBe(409);
     expect((await over.json() as { detail: string }).detail).toContain("limit");
   });
 
@@ -157,7 +162,13 @@ describe("a domain another project claimed", () => {
     f.projects.projects.set("p2", { ...f.projects.projects.get(PROJECT_ID)!, id: "p2" });
     f.metadata.assets.set(OTHER_ASSET, { ...f.metadata.assets.get(ASSET_ID)!, id: OTHER_ASSET, projectId: "p2" });
     const claimOther = () => claim(f.app, f.auth, CUSTOM, OTHER_ASSET);
-    const refusal = async () => (await (await claimOther()).json() as { detail: string }).detail;
+    const refusal = async () => {
+      const res = await claimOther();
+      expect(res.status).toBe(409);
+      const detail = CUSTOM_HOST_ERRORS.contested(CUSTOM, await verificationToken("p2", CUSTOM));
+      expect(await res.json()).toEqual({ title: "Conflict", status: 409, code: "name_taken", detail });
+      return detail;
+    };
     /** Publish the record the refusal asks for. */
     const publish = async () => {
       f.dns.set(VERIFY_RECORD, /reearth-serve-verify=[0-9a-f]{32}/.exec(await refusal())![0]);
@@ -186,7 +197,7 @@ describe("a domain another project claimed", () => {
     expect((await claimOther()).status).toBe(201);
     expect(siteHosts.hosts.get(CUSTOM)).toMatchObject({ projectId: "p2", assetId: OTHER_ASSET, verifiedAt: null });
 
-    expect((await claim(app, auth, CUSTOM)).status).toBe(400);
+    expect((await claim(app, auth, CUSTOM)).status).toBe(409);
     expect((await verify(app, auth)).status).toBe(404);
     expect((await verifyOther()).status).toBe(200);
     expect(siteHosts.hosts.get(CUSTOM)?.projectId).toBe("p2");
@@ -195,7 +206,7 @@ describe("a domain another project claimed", () => {
   test("the first project's record does not give the domain to the second", async () => {
     const { claimed, claimOther, dns, siteHosts } = await contested();
     dns.set(VERIFY_RECORD, claimed.verification!.value);
-    expect((await claimOther()).status).toBe(400);
+    expect((await claimOther()).status).toBe(409);
     expect(siteHosts.hosts.get(CUSTOM)?.projectId).toBe(PROJECT_ID);
   });
 
@@ -206,8 +217,8 @@ describe("a domain another project claimed", () => {
     expect((await verify(app, auth)).status).toBe(200);
 
     const res = await claimOther();
-    expect(res.status).toBe(400);
-    expect(await res.json()).toEqual(withDetail(NAME_ERRORS.taken));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ title: "Conflict", status: 409, code: "name_taken", detail: NAME_ERRORS.taken });
     expect(siteHosts.hosts.get(CUSTOM)?.projectId).toBe(PROJECT_ID);
   });
 
@@ -219,7 +230,9 @@ describe("a domain another project claimed", () => {
       siteHosts.hosts.set(CUSTOM, { ...siteHosts.hosts.get(CUSTOM)!, verifiedAt: 1 });
       return records;
     });
-    expect((await claimOther()).status).toBe(400);
+    const raced = await claimOther();
+    expect(raced.status).toBe(409);
+    expect(await raced.json()).toEqual(await (await claimOther()).json());
     expect(siteHosts.hosts.get(CUSTOM)?.projectId).toBe(PROJECT_ID);
   });
 
@@ -352,7 +365,7 @@ describe("a domain another project claimed", () => {
     dns.set(VERIFY_RECORD, claimed.verification!.value);
     expect((await verify(app, auth)).status).toBe(200);
     expect((await release()).status).toBe(204);
-    expect((await claimOther()).status).toBe(400);
+    expect((await claimOther()).status).toBe(409);
   });
 
   test("limits lookups per project, so one project cannot use up another's", async () => {
@@ -364,7 +377,13 @@ describe("a domain another project claimed", () => {
     expect((await verifyOther()).status).toBe(200);
 
     const f = await contested();
-    for (let i = 0; i < VERIFY_ATTEMPT_LIMIT + 5; i++) await f.claimOther();
+    for (let i = 0; i < VERIFY_ATTEMPT_LIMIT; i++) expect((await f.claimOther()).status).toBe(409);
+    const blocked = await f.claimOther();
+    expect(blocked.status).toBe(429);
+    expect(blocked.headers.get("Retry-After")).toBe(String(VERIFY_ATTEMPT_WINDOW_SECONDS));
+    expect(await blocked.json()).toEqual({
+      title: "Too Many Requests", status: 429, code: "rate_limited", detail: CUSTOM_HOST_ERRORS.rateLimited,
+    });
     expect(f.dns.lookups).toHaveLength(VERIFY_ATTEMPT_LIMIT);
     expect(dns.lookups.length).toBeGreaterThan(0);
   });
@@ -377,7 +396,7 @@ describe("POST /assets/:id/hosts/:hostname/verify", () => {
     const res = await verify(app, auth);
     expect(res.status).toBe(409);
     const body = await res.json() as { detail: string } & SiteHostVerification;
-    expect(body.detail).toBe(CUSTOM_HOST_ERRORS.unverified);
+    expect(body).toMatchObject({ code: "domain_not_verified", detail: CUSTOM_HOST_ERRORS.unverified });
     expect(body.verification.record).toBe(VERIFY_RECORD);
     expect(body.cname.target).toBe("example.test");
 
@@ -438,7 +457,7 @@ describe("POST /assets/:id/hosts/:hostname/verify", () => {
     });
     const res = await verify(app, auth, `flood-map${SUFFIX}`);
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual(withDetail(CUSTOM_HOST_ERRORS.notCustom));
+    expect(await res.json()).toMatchObject({ code: "not_custom_domain", detail: CUSTOM_HOST_ERRORS.notCustom });
   });
 
   test("a hostname nobody registered here is a 404", async () => {
@@ -462,7 +481,8 @@ describe("POST /assets/:id/hosts/:hostname/verify", () => {
     }
     const blocked = await verify(app, auth);
     expect(blocked.status).toBe(429);
-    expect(await blocked.json()).toEqual(withDetail(CUSTOM_HOST_ERRORS.rateLimited));
+    expect(blocked.headers.get("Retry-After")).toBe(String(VERIFY_ATTEMPT_WINDOW_SECONDS));
+    expect(await blocked.json()).toMatchObject({ code: "rate_limited", detail: CUSTOM_HOST_ERRORS.rateLimited });
   });
 
   test("a provisioner that is down still verifies the domain", async () => {
@@ -665,7 +685,7 @@ describe("previews are not a thing on a custom domain", () => {
       },
     );
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual(withDetail(CUSTOM_HOST_ERRORS.previews));
+    expect(await res.json()).toMatchObject({ code: "previews_unavailable", detail: CUSTOM_HOST_ERRORS.previews });
     expect(siteHosts.hosts.get(CUSTOM)?.previews).toBe(false);
   });
 

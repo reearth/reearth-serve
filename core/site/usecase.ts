@@ -39,9 +39,7 @@ export const SITE_HOST_ERRORS = {
   released: "name has been released",
 } as const;
 
-export type ClaimFailure = Refusal | { ok: false; status: 400 | 503; error: string };
-export type ClaimSuccess = { ok: true; host: SiteHost };
-export type ClaimResult = ClaimSuccess | ClaimFailure;
+type SiteHostResult = { ok: true; host: SiteHost } | Refusal;
 
 export interface SiteHostDeps {
   hosts: SiteHostStore;
@@ -76,7 +74,7 @@ export interface ClaimParams {
   now?: number;
 }
 
-export async function claimSiteHost(deps: SiteHostDeps, params: ClaimParams): Promise<ClaimResult> {
+export async function claimSiteHost(deps: SiteHostDeps, params: ClaimParams): Promise<SiteHostResult> {
   const now = params.now ?? Date.now();
   const kind = params.kind ?? "subdomain";
 
@@ -84,18 +82,18 @@ export async function claimSiteHost(deps: SiteHostDeps, params: ClaimParams): Pr
   // resolves nowhere. Reading and listing stay available either way, so an
   // operator can enable the feature later without losing rows.
   if (!deps.suffix) {
-    return { ok: false, status: 503, error: SITE_HOST_ERRORS.notEnabled };
+    return { ok: false, code: "site_hosts_unavailable", detail: SITE_HOST_ERRORS.notEnabled };
   }
   // Demo assets expire in an hour and have no accountable owner; a name that
   // outlives its asset by 29 days is exactly what the cooldown is for, and
   // there would be no project to hold it (B2).
   if (!params.asset.projectId) {
-    return { ok: false, status: 400, error: SITE_HOST_ERRORS.projectRequired };
+    return { ok: false, code: "asset_without_project", detail: SITE_HOST_ERRORS.projectRequired };
   }
   // A name promises a site, and a site is an extracted archive. Pointing a
   // hostname at a single GeoJSON would promise one that does not exist (B1).
   if (params.asset.type !== "archive") {
-    return { ok: false, status: 400, error: SITE_HOST_ERRORS.archiveRequired };
+    return { ok: false, code: "asset_not_archive", detail: SITE_HOST_ERRORS.archiveRequired };
   }
 
   // The two kinds are validated by different rule sets: a label under our own
@@ -107,16 +105,16 @@ export async function claimSiteHost(deps: SiteHostDeps, params: ClaimParams): Pr
       suffix: deps.suffix,
       apexHost: apexHost(deps.baseUrl ?? "") ?? undefined,
     });
-    if (!custom.ok) return { ok: false, status: 400, error: custom.error };
+    if (!custom.ok) return custom;
     hostname = custom.hostname;
   } else {
     const check = validateSiteName(toSiteName(params.hostname, deps.suffix));
-    if (!check.ok) return { ok: false, status: 400, error: check.error };
+    if (!check.ok) return check;
     hostname = `${check.name}${deps.suffix}`;
   }
 
   if (await deps.hosts.countActiveByProject(params.asset.projectId) >= SITE_HOST_QUOTA) {
-    return { ok: false, status: 400, error: SITE_HOST_ERRORS.quota };
+    return { ok: false, code: "limit_reached", detail: SITE_HOST_ERRORS.quota };
   }
 
   const token = kind === "custom" ? await verificationToken(params.asset.projectId, hostname) : null;
@@ -124,7 +122,7 @@ export async function claimSiteHost(deps: SiteHostDeps, params: ClaimParams): Pr
   const existing = await deps.hosts.find(hostname);
   if (existing) {
     const held = await holdError(deps, existing, params.asset.projectId, token, now);
-    if (held) return { ok: false, status: 400, error: held };
+    if (held) return held;
     await deps.hosts.remove(existing);
   }
 
@@ -150,7 +148,7 @@ export async function claimSiteHost(deps: SiteHostDeps, params: ClaimParams): Pr
   // after the caller read it, and the insert refused to name it.
   if (!await deps.hosts.insert(host)) {
     if (!await deps.hosts.find(hostname)) return notFoundRefusal("asset_not_found");
-    return { ok: false, status: 400, error: NAME_ERRORS.taken };
+    return { ok: false, code: "name_taken", detail: NAME_ERRORS.taken };
   }
 
   // The resolver may have cached this hostname as a miss (a visitor who tried
@@ -170,24 +168,22 @@ export async function claimSiteHost(deps: SiteHostDeps, params: ClaimParams): Pr
  */
 async function holdError(
   deps: SiteHostDeps, existing: SiteHost, projectId: string, token: string | null, now: number,
-): Promise<string | null> {
+): Promise<Refusal | null> {
   const unproven = existing.kind === "custom" && existing.verifiedAt === null;
   if (existing.releasedAt !== null) {
     const until = existing.releasedAt + RELEASE_COOLDOWN_MS;
-    return unproven || now >= until ? null : cooldownError(until);
+    return unproven || now >= until ? null : { ok: false, code: "name_released", detail: cooldownError(until) };
   }
-  if (!unproven || token === null || existing.projectId === projectId) return NAME_ERRORS.taken;
+  if (!unproven || token === null || existing.projectId === projectId) {
+    return { ok: false, code: "name_taken", detail: NAME_ERRORS.taken };
+  }
   if (!await takeVerifyAttempt(deps.cache, projectId, existing.hostname, VERIFY_ATTEMPT_LIMIT)) {
-    return CUSTOM_HOST_ERRORS.rateLimited;
+    return { ok: false, code: "rate_limited", detail: CUSTOM_HOST_ERRORS.rateLimited };
   }
   return await recordPublished(deps, existing.hostname, token)
     ? null
-    : CUSTOM_HOST_ERRORS.contested(existing.hostname, token);
+    : { ok: false, code: "name_taken", detail: CUSTOM_HOST_ERRORS.contested(existing.hostname, token) };
 }
-
-export type UpdateResult =
-  | { ok: true; host: SiteHost }
-  | Refusal | { ok: false; status: 400 | 409; error: string };
 
 export interface UpdateParams {
   /** The asset the caller is acting through; the row must belong to it. */
@@ -210,7 +206,7 @@ export interface UpdateParams {
  * its cooldown, so the answer is `409` rather than a state change nobody could
  * observe.
  */
-export async function updateSiteHost(deps: SiteHostDeps, params: UpdateParams): Promise<UpdateResult> {
+export async function updateSiteHost(deps: SiteHostDeps, params: UpdateParams): Promise<SiteHostResult> {
   const now = params.now ?? Date.now();
   const hostname = toFullHost(params.hostname, deps.suffix);
 
@@ -221,7 +217,7 @@ export async function updateSiteHost(deps: SiteHostDeps, params: UpdateParams): 
     // holds the name. Someone else's released name is a 404: this endpoint must
     // not confirm that a name exists to a caller who cannot act on it.
     return existing.projectId === params.projectId && params.projectId !== undefined
-      ? { ok: false, status: 409, error: SITE_HOST_ERRORS.released }
+      ? { ok: false, code: "name_released", detail: SITE_HOST_ERRORS.released }
       : notFoundRefusal("host_not_found");
   }
   if (existing.assetId !== params.assetId) return notFoundRefusal("host_not_found");
@@ -229,7 +225,7 @@ export async function updateSiteHost(deps: SiteHostDeps, params: UpdateParams): 
   // is theirs, not ours to prefix. Silently ignoring the flag would leave the
   // API claiming previews are on for hosts that will never answer.
   if (params.previews === true && existing.kind === "custom") {
-    return { ok: false, status: 400, error: CUSTOM_HOST_ERRORS.previews };
+    return { ok: false, code: "previews_unavailable", detail: CUSTOM_HOST_ERRORS.previews };
   }
 
   const patch: SiteHostPatch = {
@@ -309,10 +305,6 @@ async function deprovision(deps: SiteHostDeps, hostname: string): Promise<boolea
 
 // --- Custom domains: verification (ADR-013 B5) ---
 
-export type VerifyResult =
-  | { ok: true; host: SiteHost }
-  | Refusal | { ok: false; status: 400 | 409 | 429; error: string };
-
 export interface VerifyParams {
   assetId: string;
   hostname: string;
@@ -327,7 +319,7 @@ export interface VerifyParams {
  * the certificate status rather than an error, because the customer's natural
  * reaction to "is it live yet?" is to run verify again.
  */
-export async function verifySiteHost(deps: SiteHostDeps, params: VerifyParams): Promise<VerifyResult> {
+export async function verifySiteHost(deps: SiteHostDeps, params: VerifyParams): Promise<SiteHostResult> {
   const now = params.now ?? Date.now();
   const hostname = toFullHost(params.hostname, deps.suffix);
 
@@ -338,19 +330,19 @@ export async function verifySiteHost(deps: SiteHostDeps, params: VerifyParams): 
   // Nothing to verify about a name under our own suffix, and answering 200
   // would suggest there had been.
   if (existing.kind !== "custom") {
-    return { ok: false, status: 400, error: CUSTOM_HOST_ERRORS.notCustom };
+    return { ok: false, code: "not_custom_domain", detail: CUSTOM_HOST_ERRORS.notCustom };
   }
 
   // A DNS lookup per request is a free amplifier otherwise: the endpoint is
   // authenticated, but one member can still point it at a resolver in a loop.
   if (!await takeVerifyAttempt(deps.cache, existing.projectId, hostname, VERIFY_ATTEMPT_LIMIT)) {
-    return { ok: false, status: 429, error: CUSTOM_HOST_ERRORS.rateLimited };
+    return { ok: false, code: "rate_limited", detail: CUSTOM_HOST_ERRORS.rateLimited };
   }
 
   const verifiedAt = existing.verifiedAt ?? now;
   if (existing.verifiedAt === null) {
     if (!await recordPublished(deps, hostname, existing.verificationToken ?? "")) {
-      return { ok: false, status: 409, error: CUSTOM_HOST_ERRORS.unverified };
+      return { ok: false, code: "domain_not_verified", detail: CUSTOM_HOST_ERRORS.unverified };
     }
     // Verified first, so that a certificate is only ever requested for a row
     // that keeps the name.
