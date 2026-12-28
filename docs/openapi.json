@@ -3310,8 +3310,8 @@
           }
         }
       },
-      "WebhookLookupUnavailable": {
-        "description": "Authorization service unavailable, or looking up the host of url failed",
+      "WebhookChangeUnavailable": {
+        "description": "The server is busy, access could not be checked, or the host of a given url could not be looked up. The code says which",
         "content": {
           "application/problem+json": {
             "schema": {
@@ -6071,7 +6071,7 @@
             "$ref": "#/components/responses/WebhooksNotConfigured"
           },
           "503": {
-            "$ref": "#/components/responses/WebhookLookupUnavailable"
+            "$ref": "#/components/responses/WebhookChangeUnavailable"
           }
         },
         "parameters": [
@@ -6172,7 +6172,7 @@
             "$ref": "#/components/responses/WebhooksNotConfigured"
           },
           "503": {
-            "$ref": "#/components/responses/WebhookLookupUnavailable"
+            "$ref": "#/components/responses/WebhookChangeUnavailable"
           }
         },
         "parameters": [

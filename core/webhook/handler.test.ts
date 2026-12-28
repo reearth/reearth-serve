@@ -160,7 +160,7 @@ test.each([
   expect((await call("PATCH", `p1/webhooks/${webhook.id}`, { description: "no new URL, so no check" })).status).toBe(200);
 });
 
-test("a failed lookup of the host is not a fault of the URL: 503 on create and update", async () => {
+test("a failed lookup of the host answers 503 on create and update, and stores nothing", async () => {
   const { webhook } = await create();
   w.transport.problem = "dns";
   const url = "https://new.example.com/";

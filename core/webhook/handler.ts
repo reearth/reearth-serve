@@ -19,7 +19,7 @@ import type { UrlRefusal, WebhookService } from "./service";
 
 const OFF = "Webhooks are not configured on this server";
 const NOT_FOUND = "Project or webhook not found";
-const LOOKUP_UNAVAILABLE = "Authorization service unavailable, or looking up the host of url failed";
+const UNAVAILABLE = "The server is busy, access could not be checked, or the host of a given url could not be looked up. The code says which";
 
 const URL_ERRORS: Record<UrlRefusal, string> = {
   refused_url: "url must be https on the default port, with a public host name that is not this server's own",
@@ -90,7 +90,7 @@ export function registerProjectWebhookRoutes(app: Hono<AppEnv>, get: (c: Context
         ...guardResponses,
         404: jsonError(NOT_FOUND),
         409: jsonError("The project has the maximum number of webhooks"),
-        503: jsonError(LOOKUP_UNAVAILABLE),
+        503: jsonError(UNAVAILABLE),
       },
     }),
     param(idParamSchema),
@@ -135,7 +135,7 @@ export function registerProjectWebhookRoutes(app: Hono<AppEnv>, get: (c: Context
         400: jsonError("Bad request"),
         ...guardResponses,
         404: jsonError(NOT_FOUND),
-        503: jsonError(LOOKUP_UNAVAILABLE),
+        503: jsonError(UNAVAILABLE),
       },
     }),
     param(webhookParamSchema),
