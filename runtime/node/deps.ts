@@ -161,7 +161,7 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient, p
     // No presigned uploads without an object store that can sign URLs; the
     // create-session route reports the feature off, as it does on a Cloudflare
     // deployment without R2 S3 credentials.
-    presignedUrls: s3 && new S3PresignedUrlGenerator(s3),
+    presignedUrls: s3 && ports.uploads(new S3PresignedUrlGenerator(s3)),
     jobs,
     ttlSeconds: config.assetTtlSeconds,
     baseUrl: config.baseUrl,

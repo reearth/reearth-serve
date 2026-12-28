@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { RequestTimes, WAITS, within, type WaitKind } from "../core/request-log/times";
 import { fileStorageContract } from "./contract/file-storage";
 import { sqlClientContract } from "./contract/sql-client";
-import { measuredKeyValue, measuredQueue, measuredSql, measuredStorage } from "./measured";
+import { measuredKeyValue, measuredQueue, measuredSql, measuredStorage, measuredUploads } from "./measured";
 import { MemoryFileStorage } from "./memory/storage";
 import { MemoryKeyValue } from "./memory/memory-kv";
 import { createSqliteClient } from "./memory/sqlite-node";
@@ -46,6 +46,25 @@ describe("what counts as one call", () => {
     }, { kv: 4 }],
   ])("%s", async (_name, work, calls) => {
     expect(await callsOf(work)).toEqual(calls);
+  });
+
+  test("the calls of a multipart upload, and no signature", async () => {
+    const asked: unknown[][] = [];
+    const answer = <T>(value: T) => async (...args: unknown[]) => { asked.push(args); return value; };
+    const uploads = measuredUploads({
+      generatePutUrl: answer({ url: "put", headers: {} }), generateUploadPartUrl: answer("part"),
+      createMultipartUpload: answer("id"), completeMultipartUpload: answer(undefined), abortMultipartUpload: answer(undefined),
+    });
+    expect(await callsOf(async () => {
+      expect(await uploads.generatePutUrl("k", "text/plain", 60)).toEqual({ url: "put", headers: {} });
+      expect(await uploads.generateUploadPartUrl("k", "id", 1, 60)).toBe("part");
+    })).toEqual({});
+    expect(await callsOf(async () => {
+      expect(await uploads.createMultipartUpload("k", "text/plain", { contentEncoding: "gzip" })).toBe("id");
+      await uploads.completeMultipartUpload("k", "id", []);
+      await uploads.abortMultipartUpload("k", "id");
+    })).toEqual({ store: 3 });
+    expect(asked).toEqual([["k", "text/plain", 60], ["k", "id", 1, 60], ["k", "text/plain", { contentEncoding: "gzip" }], ["k", "id", []], ["k", "id"]]);
   });
 
   test("a message, sent with its delay", async () => {

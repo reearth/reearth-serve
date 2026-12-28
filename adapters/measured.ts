@@ -1,4 +1,4 @@
-import type { FileStorage } from "../core/asset/repository";
+import type { FileStorage, PresignedUrlGenerator } from "../core/asset/repository";
 import type { KeyValue } from "../core/kv/port";
 import type { JobQueue } from "../core/queue/port";
 import { waiting } from "../core/request-log/times";
@@ -26,20 +26,30 @@ export const measuredStorage = (storage: FileStorage): FileStorage => ({
   list: (...args) => waiting("store", () => storage.list(...args)),
 });
 
+/** A signature is computed here, so only the calls that reach the object store count. */
+export const measuredUploads = (urls: PresignedUrlGenerator): PresignedUrlGenerator => ({
+  generatePutUrl: (...args) => urls.generatePutUrl(...args),
+  generateUploadPartUrl: (...args) => urls.generateUploadPartUrl(...args),
+  createMultipartUpload: (...args) => waiting("store", () => urls.createMultipartUpload(...args)),
+  completeMultipartUpload: (...args) => waiting("store", () => urls.completeMultipartUpload(...args)),
+  abortMultipartUpload: (...args) => waiting("store", () => urls.abortMultipartUpload(...args)),
+});
+
 export const measuredQueue = <T>(queue: JobQueue<T>): JobQueue<T> => ({
   send: (...args) => waiting("queue", () => queue.send(...args)),
 });
 
-/** The four ports of a composition root, counted when requests are logged and untouched when they are not. */
+/** The ports of a composition root, counted when requests are logged and untouched when they are not. */
 export interface Ports {
   sql(client: SqlClient): SqlClient;
   keyValue(kv: KeyValue): KeyValue;
   storage(storage: FileStorage): FileStorage;
+  uploads(urls: PresignedUrlGenerator): PresignedUrlGenerator;
   queue<T>(queue: JobQueue<T>): JobQueue<T>;
 }
 
-const MEASURED: Ports = { sql: measuredSql, keyValue: measuredKeyValue, storage: measuredStorage, queue: measuredQueue };
+const MEASURED: Ports = { sql: measuredSql, keyValue: measuredKeyValue, storage: measuredStorage, uploads: measuredUploads, queue: measuredQueue };
 const same = <T>(port: T): T => port;
-const UNTOUCHED: Ports = { sql: same, keyValue: same, storage: same, queue: same };
+const UNTOUCHED: Ports = { sql: same, keyValue: same, storage: same, uploads: same, queue: same };
 
 export const portsFor = (requestLog: boolean): Ports => (requestLog ? MEASURED : UNTOUCHED);

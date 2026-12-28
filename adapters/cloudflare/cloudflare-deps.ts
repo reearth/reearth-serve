@@ -155,7 +155,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     }),
     storage,
     uploadSessions: new KeyValueUploadSessionStore(kv),
-    presignedUrls: objectStore ? new R2PresignedUrlGenerator(objectStore) : null,
+    presignedUrls: objectStore ? ports.uploads(new R2PresignedUrlGenerator(objectStore)) : null,
     jobs: new SqlJobStore(sql),
     ttlSeconds: parseInt(env.ASSET_TTL_SECONDS, 10) || 3600,
     baseUrl: env.BASE_URL,
