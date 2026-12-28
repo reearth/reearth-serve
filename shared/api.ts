@@ -530,7 +530,7 @@ export const fileEntrySchema = component("FileEntry", z.object({
   size: z.number(),
   contentType: z.string(),
   contentEncoding: z.string().optional(),
-  hash: z.string().optional().describe("`md5:<hex>` for a single file or an extracted entry. `crc32:<8 hex>` for a zip entry listed in place from the central directory, before or without extraction."),
+  hash: z.string().optional().describe("For a single file, `md5:<32 hex>` only when its entity tag has the form of an MD5. Tags with a part count are left out. For an extracted entry, `md5:<32 hex>` of its uncompressed bytes when available. For an entry listed in place, `crc32:<8 hex>` and the uncompressed size are used together."),
   /**
    * SHA-256 of the stored bytes and its `integrity` (ADR-017), for a single
    * file and for an extracted entry. Absent for rows stored before ADR-017 that
@@ -682,6 +682,7 @@ export const ERROR_CODES = {
   name_invalid: 400, name_reserved: 400, name_released: 409,
   domain_not_verified: 409, previews_unavailable: 400, not_custom_domain: 400,
   content_length_mismatch: 400, not_gzip: 400, asset_password_protected: 400,
+  files_not_ready: 409, files_not_readable: 409,
   already_extracted: 409, original_deleted: 409, last_usable_version: 409, extraction_in_progress: 409,
   storage_capacity_exceeded: 413, declared_size_exceeded: 422,
   presigned_uploads_unavailable: 501, delivery_tokens_unavailable: 501,

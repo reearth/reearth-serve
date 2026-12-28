@@ -1168,7 +1168,7 @@
             "type": "string"
           },
           "hash": {
-            "description": "`md5:<hex>` for a single file or an extracted entry. `crc32:<8 hex>` for a zip entry listed in place from the central directory, before or without extraction.",
+            "description": "For a single file, `md5:<32 hex>` only when its entity tag has the form of an MD5. Tags with a part count are left out. For an extracted entry, `md5:<32 hex>` of its uncompressed bytes when available. For an entry listed in place, `crc32:<8 hex>` and the uncompressed size are used together.",
             "type": "string"
           },
           "sha256": {
@@ -4601,7 +4601,7 @@
           "Assets"
         ],
         "summary": "List files in asset (NDJSON stream)",
-        "description": "Returns a stream of newline-delimited JSON (`application/x-ndjson`): one `FileEntry` object per line, each terminated by `\\n`. The schema below describes a single line. Read the body line by line rather than as one JSON document.",
+        "description": "Returns a stream of newline-delimited JSON (`application/x-ndjson`): one `FileEntry` object per line, each terminated by `\\n`. The schema below describes a single line. A readable list with no matches returns an empty stream. In-place entries take precedence over the manifest. For legacy versions served from two folders, Serve lists the older manifest only if the version folder contains no files. Otherwise even a filtered list returns 409. After extraction, Serve checks the original if missed entries are enabled. If the reader refuses a zip or an archive without a recorded index, Serve can use the manifest alone. Refusal of another indexed format or an open reader unable to list returns 409 even for an unmatched prefix. An unrecovered storage error before streaming returns 500. Discard interrupted lists.",
         "responses": {
           "200": {
             "description": "NDJSON stream of file entries",
@@ -4635,6 +4635,16 @@
           },
           "404": {
             "$ref": "#/components/responses/AssetNotFound"
+          },
+          "409": {
+            "description": "No list is available. Extraction is pending or running (`files_not_ready`), or it finished, failed or was skipped (`files_not_readable`). If cleanup or a manual retry restarts a failed extraction, the code returns to `files_not_ready` while the job is open.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -8158,6 +8168,8 @@
     "content_length_mismatch": 400,
     "not_gzip": 400,
     "asset_password_protected": 400,
+    "files_not_ready": 409,
+    "files_not_readable": 409,
     "already_extracted": 409,
     "original_deleted": 409,
     "last_usable_version": 409,

@@ -2,10 +2,11 @@
  * What an overwritten archive serves (ADR-005 Version Resolution): a version's
  * own files, on every URL form and access mode.
  */
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { ASSET_ID, INDEX_HTML, protect, seedHosting, VERSION_ID } from "../../adapters/memory/fixture";
 import { siteFixture, SUFFIX } from "../../adapters/memory/site-fixture";
 import type { AssetVersion } from "../asset/model";
+import { expectProblem } from "../errors.testing";
 import { parseRedirects } from "../site/rules";
 import { PINNED_CACHE_CONTROL } from "./caching";
 
@@ -167,15 +168,45 @@ describe("the file list", () => {
     expect(await list(f)).toBe(manifest("index.html"));
   });
 
-  test.each(["pending", "extracting", "failed", "ready"] as const)("names nothing for a %s version without a list of its own", async (status) => {
-    expect(await list(await overwritten({ status }))).toBe("");
+  test.each([
+    ["pending", "files_not_ready"], ["extracting", "files_not_ready"],
+    ["failed", "files_not_readable"], ["ready", "files_not_readable"],
+  ] as const)("reports the missing list for a version in state %s", async (status, code) => {
+    const f = await overwritten({ status });
+    const res = await f.app.request(`/api/v1/assets/${ASSET_ID}/files`, { headers: f.auth });
+    await expectProblem(res, 409, code);
   });
 
-  test("names what lies under the asset's prefix for a version extracted there, until it has its own", async () => {
-    const f = await overwritten({ status: "extracting", createdAt: BEFORE });
+  test.each(["pending", "extracting", "failed"] as const)("checks only the first key for a legacy version in state %s", async status => {
+    const f = await overwritten({ status, createdAt: BEFORE, archiveFormat: "tar" });
+    const scan = vi.spyOn(f.storage, "list");
+    const get = vi.spyOn(f.storage, "get");
+    const head = vi.spyOn(f.storage, "head");
+    const res = await f.app.request(`/api/v1/assets/${ASSET_ID}/files?prefix=absent`, { headers: f.auth });
+    await expectProblem(res, 409, status === "failed" ? "files_not_readable" : "files_not_ready");
+    expect(scan.mock.calls).toEqual([[`${VERSION_ROOT}/files/`, { limit: 1 }]]);
+    expect(get).not.toHaveBeenCalled();
+    expect(head).not.toHaveBeenCalled();
+  });
+
+  test("an empty first page with a cursor cannot establish that the legacy version folder is empty", async () => {
+    const f = await overwritten({ status: "extracting", createdAt: BEFORE, archiveFormat: "tar" });
+    const scan = vi.spyOn(f.storage, "list").mockResolvedValueOnce({ keys: [], cursor: "next" });
+    const get = vi.spyOn(f.storage, "get");
+    const res = await f.app.request(`/api/v1/assets/${ASSET_ID}/files`, { headers: f.auth });
+    expect(res.status).toBe(409);
+    await expectProblem(res, 409, "files_not_ready");
+    expect(scan).toHaveBeenCalledOnce();
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  test("an empty legacy version folder uses only the original manifest", async () => {
+    const f = await overwritten({ status: "pending", createdAt: BEFORE, archiveFormat: "tar" });
+    await f.storage.deleteMany((await f.storage.list(`${VERSION_ROOT}/files/`)).keys);
+    await put(f, `${VERSION_ROOT}/_archive/_manifest.jsonl`, "");
+    const get = vi.spyOn(f.storage, "get");
     expect(await list(f)).toBe(manifest("index.html", "first-only.txt"));
-    await put(f, `${VERSION_ROOT}/_archive/_manifest.jsonl`, manifest("index.html"));
-    expect(await list(f)).toBe(manifest("index.html"));
+    expect(get.mock.calls).toEqual([[`${FIRST_ROOT}/_archive/_manifest.jsonl`]]);
   });
 
   test("names the single file that replaced an archive", async () => {
