@@ -22,6 +22,10 @@ beforeEach(async () => {
   reply = { status: 404, body: "" };
   server = createServer((req, res) => {
     requests.push(`${req.method} ${req.url}`);
+    if (req.url === "/api/v1/assets/redirect") {
+      res.writeHead(303, { Location: "/login" }).end();
+      return;
+    }
     if (req.url === "/part") {
       res.writeHead(403).end("Part refused");
       return;
@@ -443,4 +447,27 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("copy resp
   reply = { status: 200, body: "new file" };
   await failure("file", "cp", "-f", "a:note", dest, "--json");
   expect(readFileSync(dest, "utf8")).toBe("old file");
+});
+
+test.each([
+  ["empty", 200, ""], ["accepted", 202, "{}"], ["redirect", 200, "<html>Sign in</html>"],
+] as const)("delete rejects an unconfirmed %s response in both modes", { timeout: 60_000 }, async (id, status, body) => {
+  reply = { status, body };
+  const plain = await cli("asset", "delete", id);
+  expect(plain).toMatchObject({ code: 1, stdout: "", stderr: expect.stringMatching(/deletion is not confirmed/i) });
+  expect(await failure("asset", "delete", id, "--json")).toMatchObject({
+    ok: false, status: id === "redirect" ? 303 : status, error: expect.stringMatching(/deletion is not confirmed/i),
+  });
+  expect(requests).toEqual(Array(2).fill(`DELETE /api/v1/assets/${id}`));
+});
+
+test("delete accepts 204 and keeps the reason for a refusal", { timeout: 60_000 }, async () => {
+  reply = { status: 204, body: "" };
+  const result = await cli("asset", "delete", "a", "--json");
+  expect(result.code).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual({ ok: true });
+  reply = { status: 403, body: '{"detail":"Forbidden","code":"forbidden"}' };
+  expect(await failure("asset", "delete", "a", "--json")).toMatchObject({
+    ok: false, status: 403, code: "forbidden", error: expect.stringMatching(/deletion is not confirmed.*Forbidden/i),
+  });
 });

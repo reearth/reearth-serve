@@ -1,6 +1,8 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
@@ -154,4 +156,99 @@ test.each([undefined, null, "other:123"])("sync replaces a same-size edit with h
   const logs = await sync(endpoint, dest, true);
   expect(JSON.parse(logs[0])).toMatchObject({ downloaded: 1, skipped: 0 });
   expect(readFileSync(file, "utf8")).toBe("note");
+});
+
+async function syncDelete(dest: string, path: string) {
+  const endpoint = await serve([{ path, size: 4, contentType: "text/plain" }], { [path]: "note" });
+  const logs = await run(endpoint, ["sync", ASSET, dest, "--delete"], true);
+  return JSON.parse(logs[0]);
+}
+
+test.each([1, 2])("sync keeps a listed file through %i links and removes unrelated entries", async (depth) => {
+  const dir = mkdtempSync(join(tmpdir(), "sync-"));
+  writeFileSync(join(dir, "target"), "edit");
+  symlinkSync(depth === 1 ? "target" : "middle", join(dir, "listed"));
+  if (depth === 2) symlinkSync("target", join(dir, "middle"));
+  symlinkSync("missing", join(dir, "dangling"));
+  writeFileSync(join(dir, "extra"), "extra");
+  symlinkSync("extra/child", join(dir, "broken"));
+  const result = await syncDelete(dir, "listed");
+  expect(readFileSync(join(dir, "listed"), "utf8")).toBe("note");
+  expect(result.deleted).toBe(3);
+  expect(existsSync(join(dir, "extra"))).toBe(false);
+  expect(lstatSync(join(dir, "dangling"), { throwIfNoEntry: false })).toBeUndefined();
+});
+
+test("sync keeps a linked folder without walking or deleting its contents", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sync-"));
+  const outside = mkdtempSync(join(tmpdir(), "outside-"));
+  symlinkSync(outside, join(dir, "link"), "dir");
+  symlinkSync(outside, join(dir, "alias"), "dir");
+  writeFileSync(join(outside, "extra"), "extra");
+  const result = await syncDelete(dir, "link/note");
+  expect(readFileSync(join(dir, "link/note"), "utf8")).toBe("note");
+  expect(readFileSync(join(outside, "extra"), "utf8")).toBe("extra");
+  expect(result.deleted).toBe(0);
+});
+
+test("sync keeps the path to an unavailable file and only unlinks unrelated folder links", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sync-"));
+  const outside = mkdtempSync(join(tmpdir(), "outside-"));
+  mkdirSync(join(dir, "inner"));
+  symlinkSync("inner", join(dir, "listed"), "dir");
+  symlinkSync(outside, join(dir, "other"), "dir");
+  writeFileSync(join(outside, "extra"), "extra");
+  symlinkSync("missing", join(dir, "later"));
+  const entries = ["listed/later", "later"].map(path => ({ path, size: 1, contentType: "text/plain" }));
+  const endpoint = await serve(entries, {});
+  const logs = await run(endpoint, ["sync", ASSET, dir, "--delete"], true);
+  expect(JSON.parse(logs[0])).toMatchObject({ unavailable: 2, deleted: 1 });
+  expect(lstatSync(join(dir, "later")).isSymbolicLink()).toBe(true);
+  expect(existsSync(join(dir, "listed"))).toBe(true);
+  expect(existsSync(join(dir, "other"))).toBe(false);
+  expect(readFileSync(join(outside, "extra"), "utf8")).toBe("extra");
+});
+
+test("sync does not walk a destination that is itself a directory link", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sync-"));
+  const outside = mkdtempSync(join(tmpdir(), "outside-"));
+  symlinkSync(outside, join(dir, "dest"), "dir");
+  writeFileSync(join(outside, "extra"), "extra");
+  expect((await syncDelete(join(dir, "dest"), "note")).deleted).toBe(0);
+  expect(readFileSync(join(outside, "extra"), "utf8")).toBe("extra");
+});
+
+test.each(["absolute", "relative"])("sync keeps directory links in %s targets", async (kind) => {
+  const dir = mkdtempSync(join(tmpdir(), "sync-"));
+  mkdirSync(join(dir, "inner"));
+  symlinkSync("inner", join(dir, "alias"), "dir");
+  symlinkSync((kind === "absolute" ? dir + "/" : "") + "alias/../target", join(dir, "listed"));
+  await syncDelete(dir, "listed");
+  expect(readFileSync(join(dir, "listed"), "utf8")).toBe("note");
+});
+
+test.for([["Note", "note"], ["café", "cafe\u0301"]])("sync respects equivalent file names %s and %s", async ([disk, listed], ctx) => {
+  const dir = mkdtempSync(join(tmpdir(), "sync-"));
+  writeFileSync(join(dir, disk), "edit");
+  if (!existsSync(join(dir, listed))) ctx.skip("This filesystem distinguishes the two names");
+  const result = await syncDelete(dir, listed);
+  expect(readFileSync(join(dir, disk), "utf8")).toBe("note");
+  expect(result.deleted).toBe(0);
+});
+
+test("sync replaces gzip bytes and skips the plain archive entry on the next run", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sync-"));
+  const plain = "a".repeat(23);
+  const gzip = gzipSync(plain);
+  const entry = (path: string, bytes: string | Buffer) => ({
+    path, size: bytes.length, contentType: "text/plain", contentEncoding: "gzip",
+    hash: "md5:" + createHash("md5").update(bytes).digest("hex"),
+  });
+  writeFileSync(join(dir, "single"), gzip);
+  writeFileSync(join(dir, "raw"), gzip);
+  const raw = { ...entry("raw", gzip), contentEncoding: undefined };
+  const endpoint = await serve([entry("single", gzip), entry("archive", plain), raw], { single: plain, archive: plain });
+  await sync(endpoint, dir);
+  expect(readFileSync(join(dir, "single"), "utf8")).toBe(plain);
+  expect(JSON.parse((await sync(endpoint, dir, true))[0])).toMatchObject({ downloaded: 1, skipped: 2, unavailable: 0 });
 });
