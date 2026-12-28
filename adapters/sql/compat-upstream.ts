@@ -1,11 +1,12 @@
 import type {
   ImportAttempt, ImportCheck, ImportSettlement, ImportState, ImportStore, ImportSummary, Tombstone, TombstoneStore,
 } from "../../core/compat/import-store";
-import type { BucketName, ObjectKey } from "../../core/compat/model";
+import { placeOf } from "../../core/compat/mount-rule";
+import { archiveContentOf, buried, hiding } from "../../core/compat/tombstones";
+import type { BucketName, CompatBucket, ObjectKey } from "../../core/compat/model";
 import type { NewNotice, Notice, NoticeSettlement, NoticeStore } from "../../core/compat/notice-store";
 import type { BindingKey, ClaimToken } from "../../core/compat/repository";
 import { ARCHIVE_EXTENSIONS } from "../../core/compat/entry-names";
-import { archiveContentOf } from "../../core/compat/tombstones";
 import type { Row, SqlClient, SqlStatement, SqlValue } from "../../core/sql/port";
 import { queryAll, queryFirst } from "./helpers";
 
@@ -23,6 +24,19 @@ export class SqlTombstoneStore implements TombstoneStore {
          SELECT ?1, json_extract(value, '$.key'), json_extract(value, '$.scope'), ?3 FROM json_each(?2)`,
       [bucket, JSON.stringify(tombstones), now],
     );
+  }
+
+  async addIfUnbound({ name, mount, upstream }: CompatBucket, key: ObjectKey, folderAsset: string | null, now: number): Promise<boolean> {
+    const result = await this.db.execute(
+      `INSERT OR IGNORE INTO compat_tombstones (bucket, key, scope, deleted_at)
+         SELECT ?1, json_extract(value, '$.key'), json_extract(value, '$.scope'), ?3 FROM json_each(?2)
+         WHERE NOT EXISTS (SELECT 1 FROM compat_bindings WHERE bucket = ?1 AND (key = ?4 OR (key = ?5 AND asset_id IS NULL)))
+           AND (SELECT asset_id FROM compat_bindings WHERE bucket = ?1 AND key = ?5) IS ?6
+           AND EXISTS (SELECT 1 FROM compat_buckets WHERE name = ?1 AND upstream = ?8)
+           AND NOT ${covered("?1", "?7")}`,
+      [name, JSON.stringify(buried(mount, key)), now, key, placeOf(mount, key)?.folder ?? null, folderAsset, JSON.stringify(hiding(mount, key)), upstream],
+    );
+    return result.rowsAffected > 0;
   }
 
   async covers(bucket: BucketName, tombstones: Tombstone[]): Promise<boolean> {

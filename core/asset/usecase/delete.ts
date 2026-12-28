@@ -24,6 +24,7 @@ export async function deleteAsset(
     /** Takes the removal of the files, for a caller whose answer does not report it. Without it, `deleteAsset` waits. */
     afterAnswer?: (work: Promise<void>) => void;
     now?: number;
+    ifCurrent?: string;
   },
 ): Promise<void> {
   // Rows, usage counters, the cleanup_pending entry and the release of the
@@ -43,6 +44,7 @@ export async function deleteAsset(
     cleanupPrefix: prefix,
     queuedAt,
     releasedAt: options?.now,
+    ifCurrent: options?.ifCurrent,
   });
   if (options?.siteHosts) await settleReleasedSiteHosts(options.siteHosts, releasedSiteHosts);
 

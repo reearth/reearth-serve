@@ -26,10 +26,8 @@ objects) are linked today by **naming convention only**:
 | Order of writes | **Bytes first, ledger second** — `storage.put` then one atomic `createAsset` (asset row, job row, usage counters); presigned: complete multipart → `head` → `createAsset`. If the ledger write fails the object is deleted in compensation |
 | Orphans | Cleanup is driven from the ledger (expired assets, `cleanup_pending` prefixes). An object with no row is not swept |
 
-The one hash in the system is the CLI's `file sync`, which compares a local
-MD5 with the store's ETag to skip unchanged files — a transfer optimisation,
-not a statement about the ledger, and one that falls back to size
-comparison because a multipart ETag is not an MD5.
+Before the ledger recorded hashes, `file sync` compared a local MD5 with
+the store's ETag to skip unchanged files. A multipart ETag is not an MD5.
 
 Two things now want more than a convention. ADR-015 names derived
 artifacts by *input hash × processor hash*, which needs an input hash to
@@ -207,9 +205,10 @@ shows it to the uploader**. The time an upload takes can (see below).
   tag the store gave a presigned upload is recorded on the row
   (`store_etag` on an asset, in `meta` on a version), and after a switch to a blob the row's `ETag`, its listed
   `hash` and the tags of zip entries read in place are still built from it.
-  Using the SHA-256 instead was rejected: released versions of the CLI compare
-  only sizes when they do not know a listing's hash scheme, so `file sync`
-  would miss a changed file of the same size.
+  Older clients compare only sizes when they do not recognize the hash
+  scheme, so replacing the tag with a SHA-256 would make them miss changes
+  of the same size. A missing or unknown `hash` triggers a download
+  only when the current CLI cannot use a verified SHA-256.
 - **No text names the key.** A job's error can quote the store's client or the
   extractor's log. The extractor and the verifier take the key out of every
   error before they cut, save or report it.
@@ -913,8 +912,9 @@ ledger has a confirmed one. Code: `cli/transfer.ts` (uploads), `cli/hash.ts`
   `sha256`, `integrity` and `contentEncoding`. Sync compares by SHA-256 when the
   hash is `verified` and the file is not stored gzipped (the hash names the
   stored bytes; the download is decompressed). A size mismatch decides without
-  reading the local file. Otherwise it falls back to the listing's MD5 `hash`,
-  then to size. Local hashes are streamed.
+  reading the local file. Otherwise the CLI compares the listing's MD5 or
+  the CRC-32 and size of an entry read in place. Without a comparable hash
+  it downloads the file even when the sizes match.
 
 **Hashes of extracted entries (done).** The extractor hashes each entry's
 upload as the storage client reads it, so no entry is read twice or held in
@@ -1066,7 +1066,8 @@ an original uses, and the file listing passes them on.
   would take another full pass to learn the size before the parts are cut.
 - `file sync` cannot use the SHA-256 of a gzip-stored file (it names the
   compressed bytes, and the download is decompressed), nor compare an entry
-  whose manifest line has none. Both fall back to MD5 or size.
+  whose manifest line has none. The CLI tries MD5 or CRC-32 and downloads
+  the file if neither is available.
 - A blob's object metadata (`Content-Type`, `Content-Encoding`) is whatever its
   first writer sent. `/files` does not read it, but readers that go through
   the S3 API (the extractor and the verifier) get it with the bytes.

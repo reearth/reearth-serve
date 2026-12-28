@@ -133,6 +133,7 @@ const sharedErrorResponses = {
   UploadSessionNotFound: "Upload session not found, or the caller may not complete it",
   JobNotFound: "Job not found",
   MemberNotFound: "Member not found",
+  MembershipChanged: "The membership changed meanwhile",
   ProjectNotFound: "Project not found",
   ProjectOrBucketNotFound: "Project or bucket not found",
   WorkspaceNotFound: "Workspace not found",

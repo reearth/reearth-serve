@@ -56,8 +56,8 @@ if (import.meta.vitest) {
   const { withServiceClients } = await import("./service-clients");
 
   const caller: UserCaller = { kind: "user", sub: "idp-1", credential: new BearerCredential("t0ken") };
-  const stores = { find: vi.fn(), findMany: vi.fn(), list: vi.fn(), listForCaller: vi.fn(), save: vi.fn(), delete: vi.fn() };
-  const admin: TenancyAdmin = { workspaces: stores, members: stores };
+  const stores = { find: vi.fn(), findMany: vi.fn(), list: vi.fn(), listForCaller: vi.fn() };
+  const admin: TenancyAdmin = { workspaces: { ...stores, create: vi.fn(), delete: vi.fn() }, members: { ...stores, insert: vi.fn(), remove: vi.fn(), updateRole: vi.fn() } };
 
   function fakeTenancy(opts: { fail?: Error; admin?: TenancyAdmin | null } = {}) {
     return {

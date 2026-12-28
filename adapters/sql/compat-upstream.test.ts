@@ -64,6 +64,30 @@ describe.each([["sql", sqlStore], ["memory", memoryStore]])("the upstream's rows
   }
   const terms = { upstream: "old", unless: [{ scope: "object" as const, key: "assets/aa/bb/city.zip" }], verifiedBy: "md5" as const, now: 5 };
 
+  test.each(["changed upstream", "claimed folder"])("an upstream delete refuses a %s", async (change) => {
+    const { store } = await made();
+    if (change === "changed upstream") await store.updateBucket("p1", media, { upstream: "new" });
+    else await claimedStep(store);
+    expect(await store.tombstones.addIfUnbound(bucket(), k("assets/aa/bb/city.zip"), null, 5)).toBe(false);
+    expect(await store.tombstones.covers(media, terms.unless)).toBe(false);
+  });
+
+  test("an upstream tombstone requires the key and its mount to stay unbound", async () => {
+    const { store } = await made();
+    const key = k("assets/aa/bb/city.zip");
+    const bury = () => store.tombstones.addIfUnbound(bucket(), key, null, 5);
+    await bound(store, media, "assets/aa/bb/" as FolderKey, "a1");
+    expect(await bury()).toBe(false);
+    await store.deleteBinding(media, "assets/aa/bb/" as FolderKey, "a1");
+    await bound(store, media, key, "a2");
+    expect(await bury()).toBe(false);
+    expect((await store.tombstones.buried(media, [key])).size).toBe(0);
+    await store.deleteBinding(media, key, "a2");
+    expect(await bury()).toBe(true);
+    expect(await bury()).toBe(false);
+    expect(await store.tombstones.addIfUnbound(bucket(), k("assets/aa/bb/city/a"), null, 6)).toBe(false);
+  });
+
   test("a bucket keeps its upstream until it is changed, and a patch leaves out what it does not name", async () => {
     const { store } = await made();
     expect(await store.findBucket(media)).toMatchObject({ upstream: "old", defaultObjectAccess: "public" });

@@ -68,6 +68,15 @@ describe("POST /assets/:id/hosts", () => {
     expect((await res.json() as { host: SiteHost }).host.hostname).toBe(`flood-map${SUFFIX}`);
   });
 
+  test("the 50-character limit counts only the label", async () => {
+    const { app, auth } = await siteFixture();
+    const name = "Z".repeat(50);
+    expect((await claim(app, auth, { hostname: name + SUFFIX })).status).toBe(201);
+    const tooLong = await claim(app, auth, { hostname: name + "Z" + SUFFIX });
+    expect(tooLong.status).toBe(400);
+    expect(await tooLong.json()).toEqual({ error: expect.stringContaining("3–50") });
+  });
+
   test("a viewer cannot claim; an editor can", async () => {
     const viewer = await siteFixture({ role: "viewer" });
     const denied = await claim(viewer.app, viewer.auth, { hostname: "flood-map" });
@@ -226,6 +235,40 @@ describe("the site host itself", () => {
 
     // Paths inside the site resolve the same way they do on the ID host.
     expect((await app.request(...site("flood-map", "/docs/"))).status).toBe(200);
+  });
+
+  test.each([
+    ["z".repeat(51), NAME_ERRORS.format],
+    ["z".repeat(63), NAME_ERRORS.format],
+    ["abcdef0123456789abcd", NAME_ERRORS.reserved],
+  ])("an existing name serves until release and cannot be reclaimed: %s", async (name, error) => {
+    const { app, auth, siteHosts, cache } = await siteFixture();
+    const hostname = name + SUFFIX;
+    siteHosts.hosts.set(hostname, {
+      hostname, assetId: ASSET_ID, projectId: PROJECT_ID, kind: "subdomain",
+      verifiedAt: null, verificationToken: null, certificateStatus: null,
+      disabledAt: null, previews: true, releasedAt: null, createdAt: 0, createdBy: USER,
+    });
+
+    const path = `/api/v1/assets/${ASSET_ID}/hosts`;
+    const list = async () => (await app.request(path, { headers: auth })).json();
+    expect(await list()).toMatchObject({ hosts: [{ hostname }] });
+    for (const label of [name, `latest--${name}`, `v1--${name}`]) {
+      const res = await app.request(...site(label));
+      expect(res.status).toBe(200);
+      expect(await res.text()).toContain("<title>site</title>");
+    }
+
+    expect((await app.request(`${path}/${hostname}`, { method: "DELETE", headers: auth })).status).toBe(204);
+    expect(await list()).toEqual({ hosts: [] });
+    expect((await app.request(...site(name))).status).toBe(410);
+    await purgeReleasedSiteHosts({ hosts: siteHosts, cache, suffix: SUFFIX }, {
+      now: Date.now() + RELEASE_COOLDOWN_MS + 1,
+    });
+    expect((await app.request(...site(name))).status).toBe(404);
+    const again = await claim(app, auth, { hostname });
+    expect(again.status).toBe(400);
+    expect(await again.json()).toEqual({ error });
   });
 
   test("releasing turns the host into a 410 page and starts the cooldown", async () => {
