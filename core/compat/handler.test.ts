@@ -1,3 +1,4 @@
+import { withDetail } from "../errors.testing";
 import { describe, expect, test, vi } from "vitest";
 import { PROJECT_ID, siteFixture, USER } from "../../adapters/memory/site-fixture";
 import { MemoryCompatStore } from "../../adapters/memory/compat";
@@ -79,7 +80,7 @@ describe("S3 access keys", () => {
     const body = { bucket: "media", role: "viewer", protocol: "s3" };
     const unavailable = await off.call("POST", "/compat/credentials", body);
     expect(unavailable.status).toBe(503);
-    expect(await unavailable.json()).toMatchObject({ code: "storage_api_unavailable", detail: "The S3 API is not configured" });
+    expect(await unavailable.json()).toEqual(withDetail("The S3 API is not configured", unavailable.status, "storage_api_unavailable"));
     expect((await off.call("POST", "/compat/credentials", { ...body, protocol: "azure" })).status).toBe(400);
 
     const editor = await compatApp("editor", off.compat, { compatS3: { ...compatS3, deletesPerRequest: 1000 } });
@@ -94,7 +95,7 @@ describe("compat management routes", () => {
     await projects.save({ id: PROJECT_ID, name: "P", ownerId: USER, createdAt: 0, updatedAt: 0 });
     const res = await call("POST", "/compat/credentials", { bucket: "media", role: "viewer" });
     expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({ code: "project_without_workspace" });
+    expect(await res.json()).toEqual(withDetail("Credentials need a project in a workspace", 400, "project_without_workspace"));
   });
 
   test("a credential accepts only viewer and editor roles", async () => {
@@ -111,7 +112,7 @@ describe("compat management routes", () => {
     expect((await call("POST", "/compat/buckets", { name: "media" })).status).toBe(201);
     const res = await call("POST", "/compat/credentials", { bucket: "media", role: "viewer" });
     expect(res.status).toBe(503);
-    expect(await res.json()).toMatchObject({ code: "storage_api_unavailable", detail: "Storage compatibility API is not configured" });
+    expect(await res.json()).toEqual(withDetail("Storage compatibility API is not configured", res.status, "storage_api_unavailable"));
   });
 
   test("a bucket name must be free", async () => {
@@ -119,7 +120,7 @@ describe("compat management routes", () => {
     await call("POST", "/compat/buckets", { name: "media" });
     const res = await call("POST", "/compat/buckets", { name: "media" });
     expect(res.status).toBe(409);
-    expect(await res.json()).toMatchObject({ code: "name_taken" });
+    expect(await res.json()).toEqual(withDetail("Bucket name is taken", 409, "name_taken"));
   });
 
   test("a bucket with a key cannot be deleted", async () => {
@@ -128,7 +129,7 @@ describe("compat management routes", () => {
     await compat.claim(parseBucketName("media")!, parseObjectKey("file")!, "object", 1, 0);
     const res = await call("DELETE", "/compat/buckets/media");
     expect(res.status).toBe(409);
-    expect(await res.json()).toMatchObject({ code: "bucket_not_empty" });
+    expect(await res.json()).toEqual(withDetail("Bucket is not empty", 409, "bucket_not_empty"));
   });
 
   test.each(["storage", "upload", "download", "batch"])("a new bucket named %s, an API path prefix, is refused", async (name) => {
@@ -188,9 +189,7 @@ describe("compat management routes", () => {
     for (let i = 0; i < 19; i++) expect((await call("POST", "/compat/buckets", { name: `media-${i}` })).status).toBe(201);
     const last = await Promise.all(["media-a", "media-b"].map((name) => call("POST", "/compat/buckets", { name })));
     expect(last.map((res) => res.status).sort()).toEqual([201, 409]);
-    expect(await last.find((res) => res.status === 409)!.json()).toMatchObject({
-      code: "limit_reached", detail: "Project has reached its limit of 20 buckets",
-    });
+    expect(await last.find((res) => res.status === 409)!.json()).toEqual(withDetail("Project has reached its limit of 20 buckets", 409, "limit_reached"));
   });
 
   test("a bucket defaults new objects to restricted unless it is created or changed to public, and shows its default", async () => {

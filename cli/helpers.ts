@@ -183,7 +183,8 @@ export class ApiError extends CliError {
   constructor(readonly status: number, readonly refusal: Refusal | undefined, text: string, what?: string) {
     const errors = refusal?.errors;
     const messages = errors?.map(({ field, detail }) => field ? `${field}: ${detail}` : detail).join("; ");
-    const reason = refusal ? [refusal.detail, messages].filter(Boolean).join(": ") : text;
+    const repeated = errors?.length === 1 && errors[0].detail === refusal?.detail;
+    const reason = refusal ? [repeated ? "" : refusal.detail, messages].filter(Boolean).join(": ") : text;
     super(what ? `${what} failed (${status}): ${reason}` : `${status}: ${reason}`, {
       status, code: refusal?.code, errors: errors?.length ? errors : undefined,
     });

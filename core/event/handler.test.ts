@@ -1,3 +1,4 @@
+import { withDetail } from "../errors.testing";
 import { Hono } from "hono";
 import { beforeEach, describe, expect, test } from "vitest";
 import { insertActor, insertEvents, liveIds } from "../../adapters/memory/event-fixture";
@@ -157,7 +158,7 @@ describe("listing", () => {
   test("a follower ahead of a restored log must start again", async () => {
     const res = await (await client()).get({ cursor: encodeEventCursor("asc", 1), order: "asc" });
     expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({ code: "cursor_ahead" });
+    expect(await res.json()).toEqual(withDetail("The cursor is ahead of the log, which was restored to an earlier state. Start again without it", 400, "cursor_ahead"));
   });
 
   test("a cursor taken from another project, or made up, shows only the project of the route", async () => {

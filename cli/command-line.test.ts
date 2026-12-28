@@ -262,6 +262,11 @@ test("field messages include paths and omit the submitted data", { timeout: 60_0
     { path: ["items", 0], code: "too_small", message: "Too short" }, { path: ["size"], code: "invalid", message: "Invalid" },
   ] }) };
   expect(await failure("--json", "project", "create", "")).toEqual({ ok: false, status: 400, errors, error: "400: " + error });
+  const repeated = [{ field: "name", code: "invalid_value", detail: "Bad name" }];
+  reply.body = JSON.stringify({ title: "Bad Request", status: 400, code: "invalid_request", detail: "Bad name", errors: repeated });
+  expect(await failure("project", "create", "", "--json")).toEqual({
+    ok: false, status: 400, code: "invalid_request", error: "400: name: Bad name", errors: repeated,
+  });
   reply.body = JSON.stringify({ success: false, data: { name: "input" }, error: [{ path: [], message: "Invalid request" }] });
   expect(await failure("project", "create", "", "--json")).toMatchObject({ error: "400: Invalid request" });
   reply.body = JSON.stringify({ success: false, data: { size: "input" }, error: [{ message: "Bad input" }] });

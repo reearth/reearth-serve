@@ -169,6 +169,24 @@ test("a project has at most 20 webhooks, also when they are created at once", as
   expect((await call("POST", "p2/webhooks", { url: HOOK, events: ["*"] })).status).toBe(201);
 });
 
+test("a project or webhook deleted while one is created answers that it is gone, not that the project is full", async () => {
+  const body = { url: HOOK, events: ["*"] };
+  vi.spyOn(w.transport, "checkAddress").mockImplementationOnce(async () => {
+    await w.db.execute("DELETE FROM projects WHERE id = 'p1'");
+    return null;
+  });
+  expect(await call("POST", "p1/webhooks", body)).toMatchObject({ status: 404, body: { code: "project_not_found", detail: "Project not found" } });
+
+  const store = w.deps.store.create.bind(w.deps.store);
+  vi.spyOn(w.deps.store, "create").mockImplementationOnce(async (...args) => {
+    const made = await store(...args);
+    await w.deps.store.delete("p2", args[0].id, args[1]);
+    return made;
+  });
+  expect(await call("POST", "p2/webhooks", body)).toMatchObject({ status: 404, body: { code: "webhook_not_found", detail: "Webhook not found" } });
+  expect(await w.rows("SELECT id FROM webhook_endpoints")).toEqual([]);
+});
+
 test("each change is one event that names fields, and a change to the same values is none", async () => {
   const { webhook } = await create("p1", { url: HOOK, events: ["asset.deleted"], description: "private note" });
   const path = `p1/webhooks/${webhook.id}`;
@@ -348,6 +366,20 @@ describe("replay", () => {
     expect(await call("POST", `${path}/test`, { type: "asset.created" })).toMatchObject(disabled);
     expect(await w.rows("SELECT id FROM webhook_deliveries WHERE kind <> 'event'")).toEqual([]);
   });
+
+  test.each([["replay", { filter: { status: "failed" } }], ["test", { type: "asset.created" }]])(
+    "and test answer that a webhook deleted meanwhile is gone, not that it is disabled (%s)", async (action, body) => {
+      const { webhook } = await create();
+      const path = `p1/webhooks/${webhook.id}`;
+      const find = w.service.find.bind(w.service);
+      vi.spyOn(w.service, "find").mockImplementationOnce(async (projectId, id) => {
+        const found = await find(projectId, id);
+        expect((await call("DELETE", path)).status).toBe(204);
+        return found;
+      });
+      expect(await call("POST", `${path}/${action}`, body)).toMatchObject({ status: 404, body: { code: "webhook_not_found", detail: "Webhook not found" } });
+      expect(await w.rows("SELECT id FROM webhook_deliveries")).toEqual([]);
+    });
 
   test.each([{}, { eventIds: [] }, { eventIds: ["a"], filter: { status: "failed" } }, { filter: { status: "succeeded" } }, { filter: {} }])(
     "with %j is a bad request", async (body) => {

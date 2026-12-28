@@ -97,6 +97,8 @@ export function registerProjectWebhookRoutes(app: Hono<AppEnv>, get: (c: Context
       const { url, events, description } = c.req.valid("json");
       const created = await service(c).create(c.req.valid("param").id, { url, events, description: description || null }, webhookActor(c));
       if (created.ok) return noStore(c).json({ webhook: toEndpointDto(created.value.endpoint), secret: created.value.secret }, 201);
+      if (created.reason === "project_gone") return notFoundResponse(c, "project_not_found");
+      if (created.reason === "not_found") return notFound(c);
       if (created.reason === "too_many") return problem(c, "limit_reached", `A project can have at most ${ENDPOINTS_PER_PROJECT} webhooks`);
       return problem(c, "webhook_url_refused", URL_ERRORS[created.reason]);
     },
@@ -261,6 +263,7 @@ function noStore(c: Context<AppEnv>): Context<AppEnv> {
 }
 
 function manualRefusal(c: Context<AppEnv>, reason: ManualRefusal) {
+  if (reason === "not_found") return notFound(c);
   if (reason === "disabled") return problem(c, "webhook_disabled", "The webhook is disabled");
   c.header("Retry-After", "60");
   return problem(c, "rate_limited", "Too many test and replay deliveries; try again in a minute");
