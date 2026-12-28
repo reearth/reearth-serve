@@ -2,7 +2,6 @@ import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { validator as zValidator } from "hono-openapi";
 import type { AppEnv } from "../../types";
-import { deleteWorkspace } from "../usecase";
 import { accessCtx, authorizeWorkspace, deniedResponse } from "../../auth/access";
 import { requireTenancyAdmin } from "../../tenancy/middleware";
 import { idParamSchema } from "../../../shared/openapi";
@@ -19,7 +18,7 @@ export function registerDeleteRoute(app: Hono<AppEnv>) {
         403: jsonError("Forbidden"),
         404: jsonError("Workspace not found"),
         405: jsonError("Workspaces are managed by an external directory, or the caller is a service client"),
-        409: jsonError("Workspace still has projects"),
+        409: jsonError("Workspace still has projects, or the membership changed meanwhile"),
       },
     }),
     zValidator("param", idParamSchema),
@@ -36,9 +35,12 @@ export function registerDeleteRoute(app: Hono<AppEnv>) {
       const access = await authorizeWorkspace(accessCtx(c), id, "delete");
       if (!access.ok) return deniedResponse(c, access, { notFound: "Workspace not found", forbiddenAs: 403 });
 
-      const result = await deleteWorkspace(admin.workspaces, id);
+      const result = await admin.workspaces.delete(id, access.value);
       if (result === "not_found") {
         return c.json({ error: "Workspace not found" }, 404);
+      }
+      if (result === "changed") {
+        return c.json({ error: "The membership changed meanwhile. Try again." }, 409);
       }
       if (result === "has_projects") {
         return c.json({ error: "Workspace still has projects" }, 409);

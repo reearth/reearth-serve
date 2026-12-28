@@ -13,6 +13,7 @@ import type {
 } from "../../core/asset/repository";
 import type { Job, JobType } from "../../core/job/model";
 import type { JobStore } from "../../core/job/repository";
+import type { Member } from "../../core/member/model";
 import type { Project } from "../../core/project/model";
 import type { DeleteProjectResult, ProjectListScope, ProjectStore } from "../../core/project/repository";
 import type { Workspace } from "../../core/workspace/model";
@@ -23,6 +24,7 @@ import { workspaceUsageScope } from "../../core/usage/scope";
 import { admitSession, admitUsage } from "./usage";
 import type { Row, SqlClient, SqlResult, SqlValue } from "../../core/sql/port";
 import { compatDeleteByProject } from "./compat";
+import { CALLER_HAS_ROLE } from "./members";
 import { storageKey } from "../../core/asset/usecase/shared";
 import { CLEANUP_REQUEUE, EXPIRED } from "./cleanup";
 import { ORIGINAL_GONE, originalUserMetaSteps, VERSION_ROWS } from "./original-versions";
@@ -109,15 +111,27 @@ export class SqlWorkspaceStore implements WorkspaceStore, WorkspaceAdmin {
     return rows.map((r) => rowToModel<Workspace>(r));
   }
 
-  async delete(id: string): Promise<DeleteWorkspaceResult> {
-    const hasProjects = "EXISTS (SELECT 1 FROM projects WHERE workspace_id = ?1)";
-    const [, , , left] = await this.db.batch([
-      { sql: `DELETE FROM members WHERE workspace_id = ?1 AND NOT ${hasProjects}`, args: [id] },
-      { sql: `DELETE FROM storage_usage WHERE scope = ?2 AND NOT ${hasProjects}`, args: [id, workspaceUsageScope(id)] },
-      { sql: `DELETE FROM workspaces WHERE id = ?1 AND NOT ${hasProjects}`, args: [id] },
-      { sql: `SELECT ${hasProjects} AS has_projects`, args: [id] },
+  async delete(id: string, by: Member): Promise<DeleteWorkspaceResult> {
+    // Older releases can have left members and projects without their workspace. They stay.
+    if (!(await this.find(id))) return "not_found";
+    const exists = "EXISTS (SELECT 1 FROM workspaces WHERE id = ?1)";
+    const scope = workspaceUsageScope(id);
+    const args = [id, scope, by.userId, by.role];
+    // The workspace goes first: its condition needs the row of the caller, which goes with the members.
+    const [workspace, , , left] = await this.db.batch([
+      {
+        sql: `DELETE FROM workspaces WHERE id = ?1 AND ${CALLER_HAS_ROLE}
+                AND NOT EXISTS (SELECT 1 FROM projects WHERE workspace_id = ?1)`,
+        args,
+      },
+      { sql: `DELETE FROM storage_usage WHERE scope = ?2 AND NOT ${exists}`, args: [id, scope] },
+      { sql: `DELETE FROM members WHERE workspace_id = ?1 AND NOT ${exists}`, args: [id] },
+      { sql: `SELECT ${exists} AS workspace_exists, ${CALLER_HAS_ROLE} AS caller_has_role`, args },
     ]);
-    return Number(left.rows[0].has_projects) ? "has_projects" : "deleted";
+    if (workspace.rowsAffected) return "deleted";
+    const { workspace_exists, caller_has_role } = left.rows[0];
+    if (!workspace_exists) return "not_found";
+    return caller_has_role ? "has_projects" : "changed";
   }
 }
 
