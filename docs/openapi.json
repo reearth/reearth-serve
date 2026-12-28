@@ -6629,7 +6629,7 @@
             "$ref": "#/components/responses/WorkspacesManagedExternally"
           },
           "409": {
-            "description": "Workspace still has projects",
+            "description": "Workspace still has projects, or the membership changed meanwhile",
             "content": {
               "application/json": {
                 "schema": {
