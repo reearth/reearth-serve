@@ -112,6 +112,34 @@ describe("objects", () => {
     return { f, headers: bearer(await accessToken(f, await keyFor(f, "editor"))) };
   }
 
+  test("a delete with a stale generation leaves the object readable", async () => {
+    const { f, headers } = await editor();
+    const path = "/storage/v1/b/media/o/a.txt";
+    const put = await onApi(f, "/media/a.txt", { method: "PUT", headers: { ...headers, "Content-Length": "3" }, body: "abc" });
+    expect(put.status).toBe(200);
+    const refused = await onApi(f, `${path}?ifGenerationMatch=5`, { method: "DELETE", headers });
+    const read = await onApi(f, path, { headers });
+    expect([refused.status, read.status]).toEqual([412, 200]);
+  });
+
+  test("delete requires all conditions on the live generation, also on retry", async () => {
+    const { f, headers } = await editor();
+    const put = () => onApi(f, "/media/k", { method: "PUT", headers: { ...headers, "Content-Length": "1" }, body: "a" });
+    const del = (q: string) => onApi(f, `/storage/v1/b/media/o/k?${q}`, { method: "DELETE", headers });
+    const g = (await put()).headers.get("x-goog-generation");
+    for (const [query, status] of [
+      ["generation=5", 404], ["ifGenerationMatch=0", 412], [`ifGenerationNotMatch=${g}`, 412],
+      ["ifMetagenerationMatch=", 501], ["ifMetagenerationNotMatch=1", 501],
+      ["generation=", 400], ["ifGenerationMatch=-1", 400], ["ifGenerationNotMatch=1.5", 400],
+      [`ifGenerationMatch=${g}&ifGenerationMatch=2`, 400], [`generation=${g}&ifGenerationMatch=2`, 412],
+    ] as const) expect((await del(query)).status, query).toBe(status);
+    const match = `ifGenerationMatch=${g}`;
+    expect((await del(`generation=${g}&${match}&ifGenerationNotMatch=0&prettyPrint=false`)).status).toBe(204);
+    expect((await del(match)).status).toBe(404);
+    await put();
+    expect((await del(match)).status).toBe(412);
+  });
+
   test("a multipart write is described, listed and deleted the way the Go client reads it", async () => {
     const { f, headers } = await editor();
     const upload = multipart({ name: "assets/ab/a.txt", contentType: "text/plain", metadata: { k: "v" }, crc32c: "Yk9x6g==" }, "small body");
@@ -395,6 +423,26 @@ describe("object reads", () => {
     const viewer = bearer(await accessToken(f, await keyFor(f, "viewer")));
     return { f, auth: viewer, generation: put.headers.get("x-goog-generation")! };
   }
+
+  test("generation conditions select metadata, downloads and XML reads", async () => {
+    const { f, auth, generation: g } = await written();
+    const path = "/storage/v1/b/media/o/assets%2Fab%2Fr.txt";
+    for (const base of [path + "?", path + "?alt=media&", "/download" + path + "?", "/media/assets/ab/r.txt?"]) {
+      const get = (query: string, headers = {}, method = "GET") => onApi(f, base + query, { method, headers: { ...auth, ...headers } });
+      expect((await get(`generation=${g}&ifGenerationMatch=${g}&ifGenerationNotMatch=0`)).status).toBe(200);
+      expect((await get("generation=1")).status).toBe(404);
+      expect((await get("ifGenerationMatch=0")).status).toBe(412);
+      const same = await get(`ifGenerationNotMatch=${g}`);
+      expect([same.status, await same.text()]).toEqual([304, ""]);
+      expect((await get("ifMetagenerationMatch=1")).status).toBe(501);
+      expect((await get("ifMetagenerationNotMatch=")).status).toBe(501);
+      expect((await get("", { "x-goog-if-generation-match": "1" }, "HEAD")).status).toBe(412);
+      expect((await get("", { "x-goog-if-generation-match": g })).status).toBe(200);
+      for (const name of ["generation-not-match", "metageneration-match", "metageneration-not-match"]) {
+        expect((await get("", { [`x-goog-if-${name}`]: "1" })).status).toBe(501);
+      }
+    }
+  });
 
   test("an XML GET serves the bytes with the object's stored headers and its hash", async () => {
     const { f, auth, generation } = await written();

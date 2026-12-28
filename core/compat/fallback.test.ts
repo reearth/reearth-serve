@@ -224,6 +224,37 @@ describe("a delete holds", () => {
     expect(await seen()).toEqual([404, 404, 404]);
   });
 
+  test("a conditional upstream delete queues nothing and hides only a matching object", async () => {
+    photo();
+    const f = await fallenBack();
+    const del = (g: string) => f.json("DELETE", PHOTO, { query: `?ifGenerationMatch=${g}` });
+    expect((await del("5")).status).toBe(412);
+    expect(f.queued()).toEqual([]);
+    expect(f.compat.tombstones.rows.size).toBe(0);
+    const read = await f.get(PHOTO);
+    expect(await read.text()).toBe("0123456789");
+    expect((await del(read.headers.get("x-goog-generation")!)).status).toBe(204);
+    expect((await f.get(PHOTO)).status).toBe(404);
+  });
+
+  test("a mounted file bound during the upstream check stays visible", async () => {
+    photo();
+    const f = await fallenBack();
+    const store = f.compat.tombstones;
+    const save = store.addIfUnbound.bind(store);
+    vi.spyOn(store, "addIfUnbound").mockImplementationOnce(async (...args) => {
+      await f.put(PHOTO, "new");
+      return save(...args);
+    });
+    expect((await f.json("DELETE", PHOTO, { query: "?ifGenerationNotMatch=0" })).status).toBe(503);
+    expect(store.rows.size).toBe(0);
+    const read = await f.get(PHOTO);
+    expect(await read.text()).toBe("new");
+    const query = `?generation=${read.headers.get("x-goog-generation")}`;
+    expect((await f.json("DELETE", PHOTO, { query })).status).toBe(204);
+    expect((await f.get(PHOTO)).status).toBe(404);
+  });
+
   test("of an archive hides the files the upstream extracted from it, and no neighbour", async () => {
     server.put("assets/aa/bb/city.zip", "zip");
     server.put("assets/aa/bb/city/a.json", "{}");
