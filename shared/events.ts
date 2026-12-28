@@ -10,7 +10,7 @@ export const LATEST_CURSOR = "latest";
 export const eventSchema = component("Event", z.object({
   id: z.string(),
   type: z.string().meta({ "x-extensible-enum": EVENT_TYPES }).describe("Such as `asset.version.created`. New types can be added."),
-  schemaVersion: z.number().int().describe("Fields can be added within a version. Removing or changing one takes a new version."),
+  schemaVersion: z.number().int().meta({ minimum: undefined, maximum: undefined }).describe("Fields can be added within a version. Removing or changing one takes a new version."),
   timestamp: z.string().describe("ISO 8601, in UTC."),
   projectId: z.string(),
   actor: z.object({

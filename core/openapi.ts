@@ -69,7 +69,7 @@ export const contentLengthHeaderParam: ParameterSpec = {
   name: "Content-Length",
   in: "header",
   required: true,
-  schema: { type: "integer" },
+  schema: { type: "integer", format: "int64" },
   description: "File size in bytes. 0 (or no body) only with `X-Content-SHA256`, which must then be the SHA-256 of zero bytes (an empty file); any other hash answers 422. With `Content-Encoding: gzip` it answers 400, because an empty body is not gzip data.",
 };
 
@@ -78,14 +78,14 @@ export const contentEncodingHeaderParam: ParameterSpec = {
   in: "header",
   required: false,
   schema: schemaRef(contentEncodingHeaderSchema),
-  description: "Set to 'gzip' for pre-compressed uploads",
+  description: "Use gzip for gzip-compressed uploads. Other nonempty values are stored as metadata without checking the encoding. An empty value is treated as absent.",
 };
 
 export const originalSizeHeaderParam: ParameterSpec = {
   name: "X-Original-Size",
   in: "header",
   required: false,
-  schema: { type: "integer" },
+  schema: { type: "integer", format: "int64", maximum: Number.MAX_SAFE_INTEGER },
   description: "Original uncompressed size (when Content-Encoding: gzip). Without it, or when gzip cannot hold that much in the uploaded bytes, a Range request for the file is answered with the whole file",
 };
 
@@ -180,8 +180,8 @@ const OPENAPI_DOCUMENTATION: GenerateSpecOptions["documentation"] = {
     // `schemas`, `parameters`, and `responses` are added per generation in
     // buildSpec().
     // Read by authMiddleware / sessionMiddleware on every non-internal
-    // route. Both are optional: no credentials means demo mode, so `{}` is
-    // listed too. Routes that ignore credentials override with `security: []`.
+    // route. Asset and job routes allow anonymous sessions. Operations
+    // requiring sign-in override the default, as do health and file delivery.
     securitySchemes: {
       bearerAuth: {
         type: "http",

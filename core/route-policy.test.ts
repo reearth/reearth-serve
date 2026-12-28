@@ -10,6 +10,7 @@ import { MAX_BODY_BYTES } from "./body-limit";
 import { encodeEventCursor } from "./event/cursor";
 import { checkApiErrors, expectRegisteredProblem, expectProblem as expectHttpProblem, withDetail } from "./errors.testing";
 import { admitOnly, AdmittedAuthorizer } from "./tenancy/admitted";
+import { routeContracts } from "./openapi.testing";
 import { createApp, siteApp } from "./app";
 import { gcsApp } from "./compat/gcs/app";
 import { s3App } from "./compat/s3/app";
@@ -573,6 +574,8 @@ describe("route policy probe", () => {
         expect(met, `${caller} ${broke} ${route}: ${res.status} ${res.text.slice(0, 200)}`).toBe(true);
       }
       if (call.path.startsWith("/api/v1/")) {
+        const operation = operations.find((entry) => entry.route === route);
+        expect(operation?.op.responses, route).toHaveProperty(String(res.status));
         if (res.status === 401) expectProblem(res, 401, "authentication_required");
         if (res.status === 403) {
           expect(caller).toBe("viewer");
@@ -616,29 +619,22 @@ test("API errors across every route class", async () => {
   await checkApiErrors(async (path, init) => apps.api.request(BASE_URL + path, init), credentials.owner, ids.project);
 });
 
-type Parameter = { in: string; name: string };
-type Operation = {
-  parameters?: (Parameter | { $ref: string })[];
-  requestBody?: { required?: boolean; content: Record<string, unknown> };
-  responses: Record<string, unknown>;
-};
-const doc: {
-  paths: Record<string, Record<string, Operation>>;
-  components: { parameters: Record<string, Parameter> };
-} = JSON.parse(readFileSync(new URL("../docs/openapi.json", import.meta.url), "utf8"));
+const { doc, operations, parameters } = routeContracts();
 
-const operations = Object.entries(doc.paths)
-  .filter(([path]) => path.startsWith("/api/v1/") && path !== "/api/v1/health")
-  .flatMap(([path, methods]) => Object.entries(methods).map(([method, op]) => ({
-    route: method.toUpperCase() + " " + path.replace(/\{(\w+)\}/g, ":$1"), op,
-  })));
-
-function parameters(op: Operation) {
-  return op.parameters?.map((p) => "$ref" in p ? doc.components.parameters[p.$ref.split("/").pop()!] : p) ?? [];
-}
-
-test("every operation that validates query names documents a 400 response", () => {
-  expect(operations.filter(({ op }) => !op.responses[400]).map(({ route }) => route)).toEqual([]);
+test("the sign-in requirement matches the route class and anonymous response", async () => {
+  const { apps, ids } = await world(true);
+  for (const { route, op } of operations) {
+    const cls = policy.api[route];
+    const signedIn = cls === "signed-in" || cls === "workspace-role" || (cls === "project-role" && !route.includes("/assets"));
+    const call = PROBES.api[route].call(ids);
+    const res = await send(apps.api, call);
+    expect(res.status === 401, route).toBe(signedIn);
+    expect(op.responses, route).toHaveProperty("400");
+    expect(op.responses, route).toHaveProperty(String(res.status));
+    expect(op.security ?? doc.security, route).toEqual(signedIn ? [{ bearerAuth: [] }] : [{ bearerAuth: [] }, { sessionId: [] }, {}]);
+    const malformed = await send(apps.api, { ...call, headers: { ...call.headers, "X-Session-Id": "bad" } });
+    expectProblem(malformed, 401, "invalid_session");
+  }
 });
 
 test("each operation accepts its documented query parameters", async () => {

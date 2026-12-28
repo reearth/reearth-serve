@@ -2,7 +2,7 @@ import { z } from "zod";
 import { EVENT_TYPES, isEventFilter } from "../core/event/model";
 import { DELIVERY_ERRORS, MAX_REPLAY } from "../core/webhook/model";
 import { MAX_URL_LENGTH } from "../core/webhook/target";
-import { component, enumComponent, responseEnum } from "./api";
+import { component, enumComponent, int64Schema, responseEnum } from "./api";
 import { paginationQuerySchema } from "./openapi";
 
 const eventTypeSchema = enumComponent("EventType", z.enum(EVENT_TYPES as [typeof EVENT_TYPES[number], ...typeof EVENT_TYPES]));
@@ -31,11 +31,11 @@ export const webhookEndpointSchema = component("WebhookEndpoint", z.object({
   events: z.array(z.string()),
   enabled: z.boolean(),
   disabledReason: disabledReasonSchema.nullable(),
-  consecutiveFailures: z.number(),
-  failingSince: z.number().nullable(),
-  previousSecretUntil: z.number().nullable().describe("Until then, deliveries carry a signature from the old secret as well."),
-  createdAt: z.number(),
-  updatedAt: z.number(),
+  consecutiveFailures: int64Schema,
+  failingSince: int64Schema.nullable(),
+  previousSecretUntil: int64Schema.nullable().describe("Until then, deliveries carry a signature from the old secret as well."),
+  createdAt: int64Schema,
+  updatedAt: int64Schema,
 }));
 
 export const webhookDeliverySchema = component("WebhookDelivery", z.object({
@@ -43,19 +43,19 @@ export const webhookDeliverySchema = component("WebhookDelivery", z.object({
   eventId: z.string(),
   eventType: responseEnum(eventTypeSchema, "EventTypeValue"),
   kind: deliveryKindSchema,
-  replay: z.number().describe("0 for the first delivery of an event to this endpoint, then 1, 2 and so on."),
+  replay: int64Schema.describe("0 for the first delivery of an event to this endpoint, then 1, 2 and so on."),
   status: responseEnum(deliveryStatusSchema, "WebhookDeliveryStatusValue"),
-  attempts: z.number(),
-  nextAttemptAt: z.number().nullable(),
-  httpStatus: z.number().nullable(),
+  attempts: int64Schema,
+  nextAttemptAt: int64Schema.nullable(),
+  httpStatus: z.number().meta({ type: "integer" }).nullable(),
   error: deliveryErrorSchema.nullable().describe("Why the last attempt failed. The response body is never kept."),
-  durationMs: z.number().nullable(),
-  leftOut: z.number().describe(
+  durationMs: int64Schema.nullable(),
+  leftOut: int64Schema.describe(
     "0 for a delivery. Else, with the error `project_limit`, how many deliveries were never made between `createdAt` and " +
     "`updatedAt`, because the project was owed too many. `eventId` is the first of their events; the event log has the others.",
   ),
-  createdAt: z.number(),
-  updatedAt: z.number(),
+  createdAt: int64Schema,
+  updatedAt: int64Schema,
 }));
 
 export const webhookResponseSchema = component("WebhookResponse", z.object({ webhook: webhookEndpointSchema }));
@@ -92,7 +92,7 @@ export const replayWebhookBodySchema = component("ReplayWebhookRequest", z.stric
   eventIds: z.array(z.string().max(64)).min(1).max(MAX_REPLAY).optional(),
   filter: z.strictObject({
     status: z.literal("failed").meta({ "x-enum-varnames": ["ReplayWebhookRequestFilterStatusFailed"] }),
-    after: z.number().int().min(0).optional().describe("Unix milliseconds. Only deliveries created then or later."),
+    after: int64Schema.int().min(0).optional().describe("Unix milliseconds. Only deliveries created then or later."),
   }).optional(),
 }).refine((body) => (body.eventIds === undefined) !== (body.filter === undefined), { message: "give either eventIds or filter" })
   .describe(`Either \`eventIds\` or \`filter\`. One call replays at most ${MAX_REPLAY} events, oldest first; call again for the rest.`));

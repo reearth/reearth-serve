@@ -1,9 +1,7 @@
+import { readFileSync } from "node:fs";
 import type { Deps } from "./types";
 import type { Session, SessionStore } from "./session/repository";
 import type { TenantScope } from "./tenancy/port";
-
-// Test helper for the OpenAPI tests (core/openapi.test.ts,
-// core/openapi-components.test.ts).
 
 class MemorySessionStore implements SessionStore {
   private readonly sessions = new Map<string, Session>();
@@ -41,4 +39,32 @@ export function docOnlyDeps(): Deps {
     } as Partial<Deps>,
     { get: (target, key: string) => (key in target ? target[key as keyof Deps] : unused) },
   ) as Deps;
+}
+
+type Parameter = { in: string; name: string };
+type Operation = {
+  security?: unknown[];
+  parameters?: (Parameter | { $ref: string })[];
+  requestBody?: { required?: boolean; content: Record<string, unknown> };
+  responses: Record<string, unknown>;
+};
+
+export function routeContracts() {
+  const doc: {
+    security: unknown[];
+    paths: Record<string, Record<string, Operation>>;
+    components: { parameters: Record<string, Parameter> };
+  } = JSON.parse(readFileSync(new URL("../docs/openapi.json", import.meta.url), "utf8"));
+
+  const operations = Object.entries(doc.paths)
+    .filter(([path]) => path.startsWith("/api/v1/") && path !== "/api/v1/health")
+    .flatMap(([path, methods]) => Object.entries(methods).map(([method, op]) => ({
+      route: method.toUpperCase() + " " + path.replace(/\{(\w+)\}/g, ":$1"), op,
+    })));
+
+  function parameters(op: Operation) {
+    return op.parameters?.map((p) => "$ref" in p ? doc.components.parameters[p.$ref.split("/").pop()!] : p) ?? [];
+  }
+
+  return { doc, operations, parameters };
 }

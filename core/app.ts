@@ -8,7 +8,7 @@ import { requestSurface } from "./request-surface";
 import { assetRoutes } from "./asset/handler";
 import { SIGNED_URLS_PATH, signedUrlCors } from "./asset/handler/signed-urls";
 import { deliverUpstream, fileRoutes } from "./file/handler";
-import { bodyNeedsUser, limitedBody, MAX_BODY_BYTES } from "./body-limit";
+import { bodyNeedsUser, limitedBody, MAX_BODY_BYTES, takesFile } from "./body-limit";
 import { jobRoutes, jobInternalRoutes } from "./job/handler";
 import { refuseUnknown } from "./request";
 import { projectGuards, projectRoutes } from "./project/handler";
@@ -223,7 +223,6 @@ let cachedSpec: ReturnType<typeof buildSpec> | undefined;
 function openApiSpec(app: Hono<AppEnv>): ReturnType<typeof buildSpec> {
   cachedSpec ??= buildSpec(app)
     .then(declareMiddlewareErrors)
-    .then(declareJsonBodyErrors)
     .catch((e: unknown) => {
       cachedSpec = undefined;
       throw e;
@@ -231,48 +230,91 @@ function openApiSpec(app: Hono<AppEnv>): ReturnType<typeof buildSpec> {
   return cachedSpec;
 }
 
-const TENANCY_UNAVAILABLE_RESPONSE = {
-  description: "Authorization service unavailable (`authorization_unavailable`)",
-  headers: {
-    "Retry-After": {
-      description: "Seconds to wait before retrying",
-      schema: { type: "integer", const: TENANCY_RETRY_AFTER_SECONDS },
-    },
-  },
-  content: { "application/problem+json": { schema: { $ref: "#/components/schemas/Problem" } } },
-} as const;
-
 type Spec = Awaited<ReturnType<typeof buildSpec>>;
 
 function declareMiddlewareErrors(spec: Spec): Spec {
+  const response = (description: string) => ({
+    description,
+    content: { "application/problem+json": { schema: { $ref: "#/components/schemas/Problem" } } },
+  });
+  const ref = (name: string) => ({ $ref: "#/components/responses/" + name });
+  const invalid = "Invalid field, header or parameter (`invalid_request`).";
+  const incomplete = "The request body ended early (`body_incomplete`).";
+  const malformed = "Malformed JSON (`invalid_json`).";
+  const credentials = "Invalid bearer token (`invalid_token`), unknown account (`unknown_account`), or malformed session ID without a bearer token (`invalid_session`).";
+  const blocked = "The server blocks requests from this address (`address_blocked`).";
+  const busy = "On Node, a write can also return `server_busy` when too many bodies arrive at once.";
+  const retryAfter = { type: "integer", const: TENANCY_RETRY_AFTER_SECONDS } as const;
   spec.components ??= {};
-  spec.components.responses = { ...spec.components.responses, TenancyUnavailable: TENANCY_UNAVAILABLE_RESPONSE };
+  spec.components.responses = {
+    ...spec.components.responses,
+    AddressBlocked: response(blocked),
+    Forbidden: response("Permission denied (`permission_denied`). " + blocked),
+    BadRequest: response(invalid),
+    BadWriteRequest: response(invalid + " " + incomplete),
+    BadJsonRequest: response(invalid + " " + malformed + " " + incomplete),
+    Unauthorized: response("Sign-in required (`authentication_required`). " + credentials),
+    InvalidCredentials: response(credentials),
+    UploadUnauthorized: response("Anonymous uploads disabled (`authentication_required`). " + credentials),
+    BodyTimeout: response("The request body took too long to arrive (`body_timeout` on Node)."),
+    BodyTooLarge: response(`The request body is larger than ${MAX_BODY_BYTES} bytes`),
+    InternalError: response("Internal server error (`internal_error`)."),
+    WebhookChangeUnavailable: response("Authorization is unavailable or the webhook host lookup failed. " + busy),
+    TenancyUnavailable: {
+      ...response("Authorization service unavailable (`authorization_unavailable`). " + busy),
+      headers: {
+        "Retry-After": {
+          description: "Seconds to wait before retrying when authorization is unavailable",
+          schema: retryAfter,
+        },
+      },
+    },
+  };
   for (const [path, item] of Object.entries(spec.paths ?? {})) {
-    if (!bindsCaller(path)) continue;
-    for (const op of Object.values(item ?? {})) {
-      if (op && typeof op === "object" && "responses" in op && op.responses) {
-        op.responses["400"] ??= { $ref: "#/components/responses/BadRequest" };
-        op.responses["503"] ??= { $ref: "#/components/responses/TenancyUnavailable" };
+    for (const [method, op] of Object.entries(item ?? {})) {
+      if (!op || typeof op !== "object" || !("responses" in op) || !op.responses) continue;
+      const replies = op.responses;
+      if (!path.startsWith("/api/v1/")) {
+        replies[500] ??= {
+          description: "Internal server error",
+          content: {
+            "text/plain": { schema: { type: "string" } },
+            "application/json": { schema: { $ref: "#/components/schemas/Error" } },
+          },
+        };
+        continue;
       }
-    }
-  }
-  return spec;
-}
+      replies[403] ??= ref("AddressBlocked");
+      replies[500] ??= ref("InternalError");
+      if (!bindsCaller(path)) continue;
+      if (/^\/api\/v1\/(me|projects|workspaces)(\/|$)/.test(path)) {
+        op.security = [{ bearerAuth: [] }];
+        replies[401] = ref("Unauthorized");
+      } else {
+        replies[401] ??= ref("InvalidCredentials");
+        if ("description" in replies[401]) replies[401] = { ...replies[401], description: replies[401].description + ". " + credentials };
+      }
+      replies[503] ??= ref("TenancyUnavailable");
 
-const BODY_TOO_LARGE_RESPONSE = {
-  description: `The request body is larger than ${MAX_BODY_BYTES} bytes`,
-  content: { "application/problem+json": { schema: { $ref: "#/components/schemas/Problem" } } },
-} as const;
+      const buffered = method !== "get" && !takesFile(method.toUpperCase(), path);
+      const json = op.requestBody && "content" in op.requestBody && "application/json" in op.requestBody.content;
+      if (buffered) {
+        replies[408] ??= ref("BodyTimeout");
+        replies[413] ??= ref("BodyTooLarge");
+        if ("description" in replies[503]) replies[503] = { ...replies[503], description: replies[503].description + ". " + busy };
+      }
+      if (json) replies[415] ??= ref("UnsupportedMediaType");
 
-function declareJsonBodyErrors(spec: Spec): Spec {
-  spec.components ??= {};
-  spec.components.responses = { ...spec.components.responses, BodyTooLarge: BODY_TOO_LARGE_RESPONSE };
-  for (const item of Object.values(spec.paths ?? {})) {
-    for (const op of Object.values(item ?? {})) {
-      if (!op || typeof op !== "object" || !("requestBody" in op) || !op.requestBody || !("responses" in op) || !op.responses) continue;
-      if ("content" in op.requestBody && "application/json" in op.requestBody.content) {
-        op.responses["415"] ??= { $ref: "#/components/responses/UnsupportedMediaType" };
-        op.responses["413"] ??= { $ref: "#/components/responses/BodyTooLarge" };
+      const bad = replies[400];
+      if (!bad || "$ref" in bad) {
+        replies[400] = ref(json ? "BadJsonRequest" : buffered ? "BadWriteRequest" : "BadRequest");
+      } else {
+        const reasons = [bad.description.replace(/\.?$/, ".")];
+        if (!bad.description.includes("invalid_request")) reasons.push(invalid);
+        else reasons.push("Invalid parameters also return `invalid_request`.");
+        if (json && !bad.description.includes("invalid_json")) reasons.push(malformed);
+        if (buffered) reasons.push(incomplete);
+        replies[400] = { ...bad, description: reasons.join(" ") };
       }
     }
   }
