@@ -173,6 +173,8 @@ beforeAll(async () => {
     const url = String(input instanceof Request ? input.url : input);
     if (url === `${ISSUER}.well-known/openid-configuration`) return Response.json({ issuer: ISSUER, jwks_uri: `${ISSUER}keys` });
     if (url === `${ISSUER}keys`) return Response.json(keys);
+    // Slow enough for the second request to join the first.
+    if (url.startsWith("https://directory-shared-")) await new Promise((resolve) => setTimeout(resolve, 20));
     if (url.startsWith("https://directory-")) return Response.json(DIRECTORY[new URL(url).pathname]);
     lost = url;
     throw new Error(`${MARK} did not answer`);

@@ -76,6 +76,15 @@ describe("the times of a request", () => {
     expect(JSON.stringify(lines)).not.toContain("zqmark");
   });
 
+  test("the time of a call that fails ends when it fails", async () => {
+    await logged({ method: "GET" }, async () => {
+      await waiting("directory.me", async () => { now += 30; throw new Error("refused"); }).catch(() => {});
+      now += 100;
+      return new Response();
+    });
+    expect(lines[0]).toMatchObject({ ms: 130, directory: { me: { calls: 1, ms: 30 } } });
+  });
+
   test("two requests at once keep their calls apart", async () => {
     const [one, two] = [gate(), gate()];
     const first = logged({ method: "GET" }, async () => { await waiting("db", () => one.opened); return new Response(); });
@@ -122,8 +131,11 @@ describe("the words of a line", () => {
     expect(lines[0].dbRegion).toBe(word);
   });
 
-  test("a later answer without a region does not take the first one away", async () => {
-    await logged({ method: "GET" }, () => { currentTimes()!.databaseIn("APAC"); currentTimes()!.databaseIn(undefined); return new Response(); });
+  test("the first region stays", async () => {
+    await logged({ method: "GET" }, () => {
+      for (const region of ["APAC", undefined, "WEUR"]) currentTimes()!.databaseIn(region);
+      return new Response();
+    });
     expect(lines[0].dbRegion).toBe("APAC");
   });
 
