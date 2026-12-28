@@ -651,7 +651,7 @@ export const ERROR_CODES = {
   already_extracted: 409, original_deleted: 409, concurrent_change: 409, last_usable_version: 409, extraction_in_progress: 409,
   storage_capacity_exceeded: 413, declared_size_exceeded: 422,
   presigned_uploads_unavailable: 501, delivery_tokens_unavailable: 501,
-  password_protection_unavailable: 503, upload_cancel_unconfirmed: 503,
+  password_protection_unavailable: 501, upload_cancel_unconfirmed: 503,
   authentication_required: 401, invalid_token: 401, unknown_account: 401, invalid_session: 401,
   permission_denied: 403, address_blocked: 403,
   asset_not_found: 404, version_not_found: 404, upload_not_found: 404, project_not_found: 404,

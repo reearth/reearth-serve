@@ -669,11 +669,11 @@ describe("SIGNING_SECRET is required", () => {
     expect((await f.app.request(`/files/${ASSET_ID}`, { headers: basic(PASSWORD) })).status).toBe(503);
   });
 
-  test("PATCH refuses to protect an asset without it", async () => {
+  test("PATCH returns 501 when the server cannot set a password", async () => {
     const { app, auth } = await siteFixture({ deps: { signingSecret: undefined } });
     const res = await patchAccess(app, auth, ASSET_ID, { access: "password", password: PASSWORD });
-    const problem = await expectProblem(res, 503, "password_protection_unavailable");
-    expect(problem).toEqual(withDetail("Password protection is not configured", 503));
+    const problem = await expectProblem(res, 501, "password_protection_unavailable");
+    expect(problem).toEqual(withDetail("Password protection is not configured", 501));
   });
 });
 

@@ -29,7 +29,7 @@ export function registerUpdateAssetRoute(app: Hono<AppEnv>) {
         200: jsonResponse("Updated asset", assetResponseSchema),
         400: jsonError("Invalid JSON (`invalid_json`) or fields (`invalid_request`), or the change requires an archive (`asset_not_archive`) or a project (`asset_without_project`)"),
         404: jsonError("Asset or version not found"),
-        503: jsonError("Password protection is unavailable (`password_protection_unavailable`) or authorization is unavailable (`authorization_unavailable`)"),
+        501: jsonError("Password protection is not configured (`password_protection_unavailable`)"),
       },
     }),
     param(idParamSchema),

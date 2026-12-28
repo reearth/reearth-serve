@@ -4956,8 +4956,8 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
-          "503": {
-            "description": "Password protection is unavailable (`password_protection_unavailable`) or authorization is unavailable (`authorization_unavailable`)",
+          "501": {
+            "description": "Password protection is not configured (`password_protection_unavailable`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4965,6 +4965,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/TenancyUnavailable"
           }
         },
         "parameters": [
@@ -7831,7 +7834,7 @@
     "declared_size_exceeded": 422,
     "presigned_uploads_unavailable": 501,
     "delivery_tokens_unavailable": 501,
-    "password_protection_unavailable": 503,
+    "password_protection_unavailable": 501,
     "upload_cancel_unconfirmed": 503,
     "authentication_required": 401,
     "invalid_token": 401,
