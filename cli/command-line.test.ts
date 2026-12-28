@@ -170,7 +170,7 @@ test.each([
   reply.body = JSON.stringify({ expiresAt, token: "example", urlTemplate: "example" });
   const signed = await cli("asset", "sign", "a");
   expect(signed.code).toBe(0);
-  expect(signed.stdout).toContain("Expires:    " + expected);
+  expect(signed.stdout).toContain("Expires at: " + expected);
 });
 
 test.each(["show", "retry"])("job %s prints one job envelope for either response", { timeout: 60_000 }, async (command) => {

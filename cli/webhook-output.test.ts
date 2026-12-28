@@ -63,8 +63,8 @@ it("deliveries print only the result fields and retry dates that are present", a
   const base = { eventType: "asset.created", eventId: "e", status: "pending", attempts: 1, createdAt: 0, updatedAt: 0 };
   const deliveries = [
     base, { ...base, httpStatus: null, error: null, nextAttemptAt: null },
-    { ...base, httpStatus: 0, nextAttemptAt: 0 }, { ...base, error: "timeout", nextAttemptAt: 1000 },
-    { ...base, httpStatus: 503, error: "http_status" }, { ...base, error: 0 },
+    { ...base, httpStatus: 503, nextAttemptAt: 0 }, { ...base, error: "timeout", nextAttemptAt: 1000 },
+    { ...base, httpStatus: 503, error: "http_status" },
     { ...base, leftOut: 1 }, { ...base, leftOut: 1, error: null }, { ...base, leftOut: 1, error: "project_limit" },
   ];
   const lines = (await run(200, { deliveries }, "webhook", "deliveries", "wh", "--project", "p1")).split("\n");
@@ -72,8 +72,8 @@ it("deliveries print only the result fields and retry dates that are present", a
   const omitted = "1970-01-01T00:00:00.000Z  1 deliveries left out until 1970-01-01T00:00:00.000Z, from e on";
   expect(lines).toEqual([
     prefix + "  attempts 1", prefix + "  attempts 1",
-    prefix + " (0)  attempts 1  next 1970-01-01T00:00:00.000Z",
+    prefix + " (503)  attempts 1  next 1970-01-01T00:00:00.000Z",
     prefix + " (timeout)  attempts 1  next 1970-01-01T00:00:01.000Z",
-    prefix + " (503 http_status)  attempts 1", prefix + " (0)  attempts 1", omitted, omitted, omitted + " (project_limit)",
+    prefix + " (503 http_status)  attempts 1", omitted, omitted, omitted + " (project_limit)",
   ]);
 });

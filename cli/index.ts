@@ -261,7 +261,7 @@ asset
       output(data, true);
     } else {
       console.log(`Token:      ${data.token}`);
-      console.log(`Expires:    ${formatExpiry(data.expiresAt)}`);
+      console.log(`Expires at: ${formatExpiry(data.expiresAt)}`);
       console.log(`URL:        ${data.urlTemplate}`);
       console.log("Replace {path} with a path inside the asset, or send the token as the X-Serve-Token header.");
     }

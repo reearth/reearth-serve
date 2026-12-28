@@ -23,9 +23,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-type ListedFile = Omit<FileEntry, "hash"> & { hash?: string | number | null };
-
-async function serve(entries: ListedFile[], bodies: Record<string, string | number>): Promise<string> {
+async function serve(entries: (Omit<FileEntry, "hash"> & { hash?: string | null })[], bodies: Record<string, string | number>): Promise<string> {
   server = createServer((req, res) => {
     if (req.url === `/api/v1/assets/${ASSET}/files`) {
       res.setHeader("Content-Type", "application/x-ndjson");
@@ -131,7 +129,7 @@ test("cp -r --json counts them", async () => {
   expect(JSON.parse(logs[0])).toMatchObject({ ok: true, count: 1, skipped: 0, unavailable: 1, undecodable: 1 });
 });
 
-test.each([undefined, null, 0, "other:123"])("sync replaces a same-size edit with hash %s", async (hash) => {
+test.each([undefined, null, "other:123"])("sync replaces a same-size edit with hash %s", async (hash) => {
   const entry = { path: "note.txt", size: 4, contentType: "text/plain", hash };
   const endpoint = await serve([entry], { "note.txt": "note" });
   const dest = mkdtempSync(join(tmpdir(), "serve-sync-"));

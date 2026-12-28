@@ -30,9 +30,8 @@ export async function isUnchanged(entry: FileEntry, localPath: string): Promise<
     if (localSize !== entry.size) return false;
     return (await sha256File(localPath)) === entry.sha256;
   }
-  if (typeof entry.hash !== "string") return false;
-  if (entry.hash.startsWith("md5:")) return (await md5File(localPath)) === entry.hash;
-  if (entry.hash.startsWith("crc32:")) return localSize === entry.size && crc32Of(localPath) === entry.hash;
+  if (entry.hash?.startsWith("md5:")) return (await md5File(localPath)) === entry.hash;
+  if (entry.hash?.startsWith("crc32:")) return localSize === entry.size && crc32Of(localPath) === entry.hash;
   return false;
 }
 
