@@ -8,7 +8,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 
 let configDir: string;
 let server: Server;
@@ -198,6 +198,67 @@ test.each(["upload", "asset upload"])("%s only tries a direct POST for a missing
   reply.body = JSON.stringify({ detail: "Missing route" });
   await failure(...args, "--json");
   expect(requests.filter(r => r.startsWith("POST "))).toEqual([session, direct]);
+});
+
+test.each([
+  ["upload", "--site"], ["upload", "--password"], ["upload", "--site --password"],
+  ["asset create", "--site"], ["asset create", "--password"], ["asset create", "--site --password"],
+])("%s with %s prints the configured asset and the upload URLs", { timeout: 60_000 }, async (command, flags) => {
+  vi.stubEnv("REEARTH_SERVE_SITE_PASSWORD", "test-site-only");
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const file = join(configDir, "map.zip");
+  writeFileSync(file, "map");
+  const direct = command === "upload";
+  const named = flags === "--site --password";
+  const args = [...command.split(" "), file, ...flags.split(" "), ...(direct ? ["--direct"] : []), ...(named ? ["--name", "map"] : [])];
+  const asset = {
+    id: "a", projectId: "p", filename: "map.zip", contentType: "application/zip", size: 3, createdAt: 1,
+    type: "archive", status: "pending", access: "public", spa: false,
+  };
+  const urls = { url: origin + "/files/a/map.zip", siteUrl: "https://a.example.test/" };
+  const namedSiteUrl = "https://map.example.test/";
+  const patched = {
+    ...asset, status: "ready", access: flags.includes("--password") ? "password" : "public", spa: flags.includes("--site"),
+  };
+  pages = [
+    { status: 200, body: "{}" },
+    ...(direct ? [] : [
+      { status: 201, body: JSON.stringify({ uploadId: "a", url: origin + "/put", headers: {} }) },
+      { status: 200, body: "" },
+    ]),
+    { status: 201, body: JSON.stringify({ asset, ...urls }) },
+    { status: 200, body: JSON.stringify({ asset: patched }) },
+    ...(named ? [{ status: 201, body: JSON.stringify({ siteUrl: namedSiteUrl }) }] : []),
+  ];
+  const json = await cli(...args, "--json");
+  expect(json.code).toBe(0);
+  expect.soft(JSON.parse(json.stdout)).toEqual({ asset: patched, ...urls, ...(named && { namedSiteUrl }) });
+  expect(requests).toContain("PATCH /api/v1/assets/a");
+  expect(requests).toContain(direct ? "POST /api/v1/assets" : "POST /api/v1/assets/uploads/a/complete");
+
+  requests = [];
+  const text = await cli(...args);
+  expect(text.code).toBe(0);
+  const lines = [urls.url, "Site: " + urls.siteUrl, ...(named ? ["Named site: " + namedSiteUrl] : [])];
+  expect(text.stdout.split("\n").slice(0, lines.length)).toEqual(lines);
+  expect(text.stdout).toContain("Status:       " + patched.status);
+  expect(text.stdout).toContain("Access:       " + patched.access);
+  expect(text.stdout).toContain("SPA:          " + (patched.spa ? "on" : "off"));
+});
+
+test("a refused site change stops the upload command before it claims a name", { timeout: 60_000 }, async () => {
+  const file = join(configDir, "map.zip");
+  writeFileSync(file, "map");
+  pages = [
+    { status: 200, body: "{}" },
+    { status: 201, body: JSON.stringify({ asset: { id: "a", projectId: "p" }, url: origin + "/files/a" }) },
+    { status: 403, body: JSON.stringify({ error: "Forbidden" }) },
+  ];
+  const args = ["upload", file, "--direct", "--site", "--name", "map"];
+  expect(await cli(...args)).toEqual({ code: 1, stdout: "", stderr: "Error: 403: Forbidden\n" });
+  expect(requests.at(-1)).toBe("PATCH /api/v1/assets/a");
+  requests = [];
+  expect(await failure(...args, "--json")).toEqual({ ok: false, status: 403, error: "403: Forbidden" });
 });
 
 test("a refused multipart upload reports the part status", { timeout: 60_000 }, async () => {

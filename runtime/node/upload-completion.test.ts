@@ -343,7 +343,7 @@ describe("project upload results", () => {
     vi.spyOn(scope.authorizer, "check").mockImplementation(async ({ principal, action }) =>
       principal.id !== "editor" || action !== "read_asset");
     await runtime.deps.projects.save((await deps.projects.find("p1"))!);
-    app = createApp({ ...runtime.deps, auth: deps.auth, tenancy: deps.tenancy, siteHostSuffix: ".example.test" });
+    app = createApp({ ...runtime.deps, auth: deps.auth, tenancy: deps.tenancy, signingSecret: deps.signingSecret, siteHostSuffix: ".example.test" });
     const opened = await request("u1", "uploads", "POST", {
       filename: "my file.tar", size: BODY.length, contentEncoding: "identity",
       sha256: createHash("sha256").update(BODY).digest("hex"),
@@ -377,6 +377,31 @@ describe("project upload results", () => {
     for (const user of ["viewer", "outside", ""]) {
       expect(await missing(await finish(user, id))).toEqual(await missing(await finish(user, unknown)));
     }
+  });
+
+  test("a protected archive keeps its SPA setting in lists, detail and repeated completion", async () => {
+    const initial = await checked(await finish("u1", id), completedUploadResponseSchema);
+    expect(initial).toMatchObject({ asset: { id, access: "public", spa: false } });
+    const settings = { access: "password", spa: true };
+    const patch = await request("u1", id, "PATCH", { ...settings, password: "test-site-only" });
+    const { asset } = await checked(patch, assetResponseSchema);
+    expect(asset).toMatchObject({ id, projectId: "p1", ...settings });
+    expect(await checked(await request("u1", id, "GET"), assetResponseSchema)).toEqual({ asset });
+    const list = await app.request("/api/v1/assets?projectId=p1", { headers: { Authorization: `Bearer ${await token("u1")}` } });
+    expect(await checked(list, assetListResponseSchema)).toMatchObject({ assets: [{ id, ...settings }] });
+    expect(await checked(await finish("u1", id), completedUploadResponseSchema)).toMatchObject({ asset: { id, ...settings } });
+  });
+
+  test("workspace asset lists omit storage keys and ledger fields", async () => {
+    await runtime.deps.metadata.save({
+      id: "stored", projectId: "p1", filename: "f.txt", contentType: "text/plain", size: 1, createdAt: 1, expiresAt: 0,
+      blobKey: "blobs/ws1/stored", storeEtag: "tag",
+    }, 0);
+    const list = await app.request("/api/v1/assets?workspaceId=ws1", { headers: { Authorization: `Bearer ${await token("u1")}` } });
+    const { assets } = await checked(list, assetListResponseSchema);
+    expect(assets).toMatchObject([{ id: "stored", projectId: "p1" }]);
+    expect(assets[0]).not.toHaveProperty("blobKey");
+    expect(assets[0]).not.toHaveProperty("storeEtag");
   });
 
   test("a readable session validates parts before looking up its completed asset", async () => {
@@ -536,6 +561,8 @@ test("first and repeated completions match the same upload schema for assets and
   await put(parent);
   const first = await checked(await complete(parent), completedUploadResponseSchema);
   expect(first).toMatchObject({ asset: { sessionId: caller, expiresAt: expect.any(Number) } });
+  const list = await checked(await call("GET", "/api/v1/assets"), assetListResponseSchema);
+  expect(list.assets).toEqual([expect.objectContaining({ id: parent, sessionId: caller, expiresAt: expect.any(Number) })]);
   expect(await checked(await complete(parent), completedUploadResponseSchema)).toStrictEqual(first);
   const id = await openSession(undefined, parent);
   await runtime.deps.storage.put(versionStorageKey(parent, id, "f.txt"), new Blob([BODY]).stream(), "text/plain", BODY.length);

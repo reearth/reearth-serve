@@ -4,9 +4,8 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { lookup } from "./mime";
 import { PATHS } from "../shared/paths";
-import { apiPatch, apiPost, freshCredentials, promptPasswordTwice, SITE_PASSWORD_ENV } from "./helpers";
+import { apiPatch, apiPost, formatAsset, freshCredentials, output, promptPasswordTwice, SITE_PASSWORD_ENV } from "./helpers";
 import type { AssetMetadata, AssetUploadResult, SiteHost } from "../shared/api";
-import { output } from "./helpers";
 import { zipDirectory } from "./zip";
 import {
   bufferSource, preparePayload, uploadDirect, uploadVersionDirect, uploadVersionViaSession, uploadViaSession,
@@ -199,11 +198,12 @@ async function sendVersion(assetId: string, filePath: string, opts: VersionUploa
  * failed and the user reruns that one step.
  */
 async function finish(result: AssetUploadResult, opts: UploadOptions): Promise<void> {
-  const namedUrl = await applySiteOptions(result, opts);
+  const configured = await applySiteOptions(result, opts);
   if (opts.json) {
-    output({ ...result, ...(namedUrl ? { namedSiteUrl: namedUrl } : {}) }, true);
+    output({ ...result, ...configured }, true);
   } else {
-    printUrls(result, namedUrl);
+    printUrls(result, configured.namedSiteUrl);
+    if (configured.asset) console.log(formatAsset(configured.asset));
   }
 }
 
@@ -215,12 +215,9 @@ async function finish(result: AssetUploadResult, opts: UploadOptions): Promise<v
  * second failed. Both are project-only (C1 and B7), and so is a name (B2), so a
  * demo upload gets a note rather than a server error it cannot act on.
  */
-async function applySiteOptions(
-  result: AssetUploadResult,
-  opts: UploadOptions,
-): Promise<string | undefined> {
-  const wanted = opts.site || opts.password || opts.name;
-  if (!wanted) return undefined;
+async function applySiteOptions(result: AssetUploadResult, opts: UploadOptions) {
+  const configured: { asset?: AssetMetadata; namedSiteUrl?: string } = {};
+  if (!opts.site && !opts.password && !opts.name) return configured;
 
   if (!result.asset.projectId) {
     const flags = [opts.site && "--site", opts.password && "--password", opts.name && "--name"]
@@ -229,7 +226,7 @@ async function applySiteOptions(
       `Note: ${flags} needs a project. This was a demo upload, which expires in an hour and ` +
       "cannot hold a name or a password; log in and run `project use <id>`, then upload again.",
     );
-    return undefined;
+    return configured;
   }
 
   const patch: Record<string, unknown> = {};
@@ -241,16 +238,19 @@ async function applySiteOptions(
     patch.password = process.env[SITE_PASSWORD_ENV] || await promptPasswordTwice();
   }
   if (Object.keys(patch).length > 0) {
-    await apiPatch<{ asset: AssetMetadata }>(opts.endpoint, PATHS.asset(result.asset.id), patch);
+    const { asset } = await apiPatch<{ asset: AssetMetadata }>(opts.endpoint, PATHS.asset(result.asset.id), patch);
+    configured.asset = asset;
   }
 
-  if (!opts.name) return undefined;
-  const claimed = await apiPost<{ host: SiteHost; siteUrl: string }>(
-    opts.endpoint,
-    PATHS.assetHosts(result.asset.id),
-    { hostname: opts.name },
-  );
-  return claimed.siteUrl;
+  if (opts.name) {
+    const claimed = await apiPost<{ host: SiteHost; siteUrl: string }>(
+      opts.endpoint,
+      PATHS.assetHosts(result.asset.id),
+      { hostname: opts.name },
+    );
+    configured.namedSiteUrl = claimed.siteUrl;
+  }
+  return configured;
 }
 
 /**

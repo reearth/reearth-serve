@@ -203,7 +203,7 @@ PATCH /api/v1/assets/:id/versions/:versionId
 
 Asset and version responses omit unset fields, including in `currentVersion`. They preserve empty strings, counts of zero, `false` and all values inside `userMeta`, including `null`.
 
-A missing `expiresAt` means the asset never expires. The stored value for this is 0. Earlier negative values also mean never. A positive expiry stays in the response even after that time has passed.
+A missing `expiresAt` means the asset never expires. Zero and negative stored values mean never. A positive expiry stays in the response even after that time has passed.
 
 This asset has a pinned version and no expiry.
 
