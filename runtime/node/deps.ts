@@ -58,6 +58,7 @@ import { inlineLimits, ThumbnailThread } from "./thumbnail/generator";
 import { createArchiveCache } from "../../core/archive";
 import { upstreamsOf } from "../../core/compat/upstream-client";
 import { rawFetch } from "./raw-fetch";
+import { portsFor } from "../../adapters/measured";
 
 // The domain schema plus the queue/kv tables that only exist off Cloudflare.
 const MIGRATIONS = [DOMAIN_MIGRATIONS, NODE_MIGRATIONS];
@@ -115,14 +116,19 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient, p
   const config = loadConfig(env, platform);
   if (config.remoteDatabase && !database) throw new Error("DATABASE_URL is set; open the runtime with openNodeRuntime");
 
-  const sql = database ?? createSqliteClient(config.sqlitePath, MIGRATIONS);
+  const ports = portsFor(config.requestLog);
+  const client = database ?? createSqliteClient(config.sqlitePath, MIGRATIONS);
+  const sql = ports.sql(client);
 
   const s3 = config.objectStore && new S3Client(config.objectStore);
 
-  const kv = new SqlKeyValue(sql);
-  const extractionQueue = new SqlJobQueue<ExtractionMessage | VerificationMessage | BackfillMessage>(sql, "extraction", { maxAttempts: EXTRACTION_MAX_ATTEMPTS });
-  const storage = s3 ? new S3FileStorage(s3) : new MemoryFileStorage();
-  const thumbnailQueue = new SqlJobQueue<ThumbnailMessage>(sql, "thumbnail");
+  // These are tables here, and a service of their own elsewhere. A request's log counts them as what they are.
+  const kvTable = new SqlKeyValue(client);
+  const kv = ports.keyValue(kvTable);
+  const extractionQueue = new SqlJobQueue<ExtractionMessage | VerificationMessage | BackfillMessage>(client, "extraction", { maxAttempts: EXTRACTION_MAX_ATTEMPTS });
+  const storage = ports.storage(s3 ? new S3FileStorage(s3) : new MemoryFileStorage());
+  const thumbnailQueue = new SqlJobQueue<ThumbnailMessage>(client, "thumbnail");
+  const containerJobs = ports.queue(extractionQueue);
 
   const secret = config.internalApiSecret;
   const grants = secret ? new RunGrantCodec(secret) : null;
@@ -131,7 +137,7 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient, p
     ? config.containerLauncher.create({
       environments: new RunEnvironments({ grants, callbackUrl: config.containerCallbackUrl, archiveIndex: needsArchiveIndex(config.archiveSettings) }),
       storage,
-      leases: kv,
+      leases: kvTable,
       phaseOf: (jobId) => phaseOf(jobs, jobId, Date.now()),
     })
     : null;
@@ -160,11 +166,11 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient, p
     ttlSeconds: config.assetTtlSeconds,
     baseUrl: config.baseUrl,
     projects: new SqlProjectStore(sql),
-    extractionQueue,
-    verificationQueue: extractionQueue,
-    backfillQueue: extractionQueue,
+    extractionQueue: containerJobs,
+    verificationQueue: containerJobs,
+    backfillQueue: containerJobs,
     integrityBackfills: new SqlIntegrityBackfillStore(sql),
-    thumbnailQueue,
+    thumbnailQueue: ports.queue(thumbnailQueue),
     thumbnails: {
       generators: { inline, container: launcher?.thumbnailGeneratorAvailable ?? false },
       rows: new SqlThumbnailRows(sql),
@@ -232,7 +238,7 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient, p
     })
     : null;
 
-  return { config, deps, extractionQueue, thumbnailQueue, kv, objectGateway, thumbnailThread: new ThumbnailThread({ maxPixels: inline?.maxPixels ?? 0 }), sweepContainers: async () => launcher?.sweep(), addressesOfJobs: async () => (await launcher?.addressesOfJobs()) ?? null };
+  return { config, deps, extractionQueue, thumbnailQueue, kv: kvTable, objectGateway, thumbnailThread: new ThumbnailThread({ maxPixels: inline?.maxPixels ?? 0 }), sweepContainers: async () => launcher?.sweep(), addressesOfJobs: async () => (await launcher?.addressesOfJobs()) ?? null };
 }
 
 /**

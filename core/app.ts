@@ -30,6 +30,7 @@ import { objectReader } from "./compat/layer";
 import type { MountedEntry } from "./compat/mounts";
 import { objectsHost } from "./compat/objects-host";
 import { QuotaExceeded } from "./usage/quota";
+import { noteRoute } from "./request-log/log";
 import { healthExamples } from "./openapi-examples";
 import { healthResponseSchema } from "../shared/openapi";
 
@@ -57,6 +58,8 @@ export function createApp(deps: Deps) {
     console.error(err);
     return c.text("Internal Server Error", 500);
   });
+
+  app.use("*", noteRoute("api"));
 
   const site = siteApp(deps);
   const objects = objectsApp(deps);
@@ -257,6 +260,7 @@ function declareBodyTooLarge(spec: Spec): Spec {
  */
 export function siteApp(deps: Deps) {
   const app = new Hono<AppEnv>();
+  app.use("*", noteRoute("site"));
   // No auth and no session middleware: a hosted page is capability-URL file
   // delivery, and the handlers below read neither `user` nor `sessionId`. No
   // bearer verifier either: a restricted asset on a site host accepts only a
@@ -268,6 +272,7 @@ export function siteApp(deps: Deps) {
 
 function objectsApp(deps: Deps) {
   const app = new Hono<AppEnv>();
+  app.use("*", noteRoute("objects"));
   app.use("*", injectDeps(deps, { deliveryHost: "objects", bearerVerifier: null }));
   app.route("/files", fileRoutes);
   return app;

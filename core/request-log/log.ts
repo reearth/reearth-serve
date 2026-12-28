@@ -14,8 +14,10 @@ export function parseRequestLog(raw: unknown): boolean {
 export function noteRoute(surface: Surface): MiddlewareHandler {
   return async (c, next) => {
     await next();
+    const times = currentTimes();
+    if (!times) return;
     // The last handler that ran, so a request that a middleware refused has the pattern of that middleware.
-    currentTimes()?.answeredBy({ surface, pattern: routePath(c) });
+    times.answeredBy({ surface, pattern: routePath(c) });
   };
 }
 
@@ -35,7 +37,11 @@ export async function logged(
     status = response.status;
     return response;
   } finally {
-    write(times, { method, status, location });
+    try {
+      write(times, { method, status, location });
+    } catch {
+      // A line that cannot be written must not cost the caller the answer.
+    }
   }
 }
 

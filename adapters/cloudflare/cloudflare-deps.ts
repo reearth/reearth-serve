@@ -54,6 +54,8 @@ import { WebCryptoDeliveryTokenCodec } from "../webcrypto/delivery-token";
 import { usableSigningSecret } from "../../core/access/signing-secret";
 import { parseDeliveryTokenKeys, type DeliveryTokenCodec } from "../../core/access/token";
 import type { ArchiveCache } from "../../core/archive";
+import { parseRequestLog } from "../../core/request-log/log";
+import { portsFor } from "../measured";
 import { needsArchiveIndex, parseArchiveSettings } from "../../core/asset/archive-settings";
 
 // Anonymous sessions are identity, not content — they must outlive the
@@ -105,19 +107,20 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
   const compatHosts = parseCompatHosts({ api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST, s3: env.COMPAT_S3_HOST }, { baseUrl: env.BASE_URL, siteHostSuffix: env.SITE_HOST_SUFFIX });
   const compatS3 = parseS3Settings(compatHosts.s3, { region: env.COMPAT_S3_REGION, secretKeys: env.COMPAT_SECRET_KEYS });
   const upstreams = parseUpstreams(env.COMPAT_UPSTREAMS);
+  const ports = portsFor(parseRequestLog(env.REQUEST_LOG));
   // One KeyValue per invocation, shared by every store that only needs
   // "JSON blob under a key with a TTL" (ADR-012 §2).
-  const kv = new CloudflareKeyValue(env.KV);
+  const kv = ports.keyValue(new CloudflareKeyValue(env.KV));
   // One SqlClient per invocation; every repository speaks the port, not D1 (ADR-012 §3).
-  const sql = new D1SqlClient(env.DB);
+  const sql = ports.sql(new D1SqlClient(env.DB));
   // Extraction, hash verification and the hash backfill share one queue and
   // one consumer (core/extraction/handler.ts tells them apart by `kind`).
   const containerJobs = env.EXTRACTION_QUEUE
-    ? new CloudflareJobQueue<ExtractionMessage | VerificationMessage | BackfillMessage>(env.EXTRACTION_QUEUE)
+    ? ports.queue(new CloudflareJobQueue<ExtractionMessage | VerificationMessage | BackfillMessage>(env.EXTRACTION_QUEUE))
     : null;
 
   const blobStorageEnabled = env.BLOB_STORAGE_ENABLED === "true";
-  const storage = new R2FileStorage(env.STORAGE);
+  const storage = ports.storage(new R2FileStorage(env.STORAGE));
   const containers = new CloudflareContainerLauncher({
     archiveExtractor: env.ARCHIVE_EXTRACTOR ?? null,
     thumbnailGenerator: env.THUMBNAIL_GENERATOR ?? null,
@@ -128,7 +131,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     storage,
     archiveIndex: needsArchiveIndex(archiveSettings),
   });
-  const webhookQueue = env.WEBHOOK_QUEUE ? new CloudflareJobQueue<WebhookWake>(env.WEBHOOK_QUEUE) : null;
+  const webhookQueue = env.WEBHOOK_QUEUE ? ports.queue(new CloudflareJobQueue<WebhookWake>(env.WEBHOOK_QUEUE)) : null;
   const webhookSettings = parseWebhookSettings(env);
   const recorder = new EventRecorder(sql, {
     webhooks: webhookSettings !== null,
@@ -161,7 +164,7 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     verificationQueue: containerJobs,
     backfillQueue: containerJobs,
     integrityBackfills: new SqlIntegrityBackfillStore(sql),
-    thumbnailQueue: env.THUMBNAIL_QUEUE ? new CloudflareJobQueue(env.THUMBNAIL_QUEUE) : null,
+    thumbnailQueue: env.THUMBNAIL_QUEUE ? ports.queue(new CloudflareJobQueue(env.THUMBNAIL_QUEUE)) : null,
     thumbnails: {
       generators: { inline: ISOLATE_INLINE_LIMITS, container: containers.thumbnailGeneratorAvailable },
       rows: new SqlThumbnailRows(sql),

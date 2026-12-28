@@ -4,6 +4,7 @@ import { deliverObject } from "../../file/handler";
 import { attributesRefusal } from "../attributes";
 import { browserCors } from "../cors";
 import { createHasher, base64Of, crc32cBase64, fromBase64 } from "../hash";
+import { noteRoute } from "../../request-log/log";
 import { QuotaExceeded } from "../../usage/quota";
 import { authorizeBucket, objectLayer, type ObjectLayerDeps } from "../layer";
 import { MAX_LIST_RESULTS, type ListQuery } from "../list";
@@ -119,6 +120,8 @@ export function gcsApp(deps: GcsDeps, apiOrigin: string) {
     }
     return gcsError(surfaceOf(c.req.path), "backend_error");
   });
+
+  app.use("*", noteRoute("gcs"));
 
   app.post("/token", async (c) => {
     const form = await tokenForm(c);

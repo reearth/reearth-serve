@@ -11,6 +11,7 @@ import { handleQueue } from "../../core/extraction/handler";
 import { handleThumbnailQueue } from "../../core/thumbnail/handler";
 import { toQueueMessages } from "../../adapters/cloudflare/queues";
 import { buildingBeyondRequest, createArchiveCache } from "../../core/archive";
+import { logged } from "../../core/request-log/log";
 
 export { ArchiveExtractorContainer, ThumbnailContainer } from "../../adapters/cloudflare/container";
 
@@ -62,16 +63,20 @@ export default {
       classifyCompatHost(host, { api: env.COMPAT_GCS_HOST, objects: env.COMPAT_OBJECTS_HOST, s3: env.COMPAT_S3_HOST }) ||
       isSiteHost(host, { baseUrl: env.BASE_URL, suffix: env.SITE_HOST_SUFFIX })
     ) {
-      let deps;
-      try {
-        deps = buildDeps(env, buildingBeyondRequest(archives, (work) => ctx.waitUntil(work)));
-        deps.auth.waitUntil = (work) => ctx.waitUntil(work);
-        deps.afterAnswer = (work) => ctx.waitUntil(work);
-      } catch (err) {
-        console.error(err);
-        return Response.json({ error: "Server misconfigured" }, { status: 500 });
-      }
-      return createApp(deps).fetch(request, env, ctx);
+      const answer = () => {
+        let deps;
+        try {
+          deps = buildDeps(env, buildingBeyondRequest(archives, (work) => ctx.waitUntil(work)));
+          deps.auth.waitUntil = (work) => ctx.waitUntil(work);
+          deps.afterAnswer = (work) => ctx.waitUntil(work);
+        } catch (err) {
+          console.error(err);
+          return Response.json({ error: "Server misconfigured" }, { status: 500 });
+        }
+        return createApp(deps).fetch(request, env, ctx);
+      };
+      // `buildDeps` refuses any other value.
+      return env.REQUEST_LOG === "true" ? logged({ method: request.method, location: request.cf?.colo }, answer) : answer();
     }
 
     // Everything else: React Router SSR (UI)

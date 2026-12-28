@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import type { Deps } from "../../types";
+import { noteRoute } from "../../request-log/log";
 import { QuotaExceeded } from "../../usage/quota";
 import type { SecretBox } from "../access-key";
 import { browserCors } from "../cors";
@@ -117,6 +118,7 @@ export function s3App(deps: S3Deps, config: CompatS3Config, baseUrl: string) {
     console.error(err);
     return s3ErrorResponse(s3Error("InternalError"), c.req.raw.method);
   });
+  app.use("*", noteRoute("s3"));
   app.use("*", browserCors(deps.credentialedOrigins, EXPOSED_HEADERS));
   app.options("*", (c) => c.body(null, 204));
   app.all("*", async (c) => {

@@ -29,3 +29,17 @@ export const measuredStorage = (storage: FileStorage): FileStorage => ({
 export const measuredQueue = <T>(queue: JobQueue<T>): JobQueue<T> => ({
   send: (...args) => waiting("queue", () => queue.send(...args)),
 });
+
+/** The four ports of a composition root, counted when requests are logged and untouched when they are not. */
+export interface Ports {
+  sql(client: SqlClient): SqlClient;
+  keyValue(kv: KeyValue): KeyValue;
+  storage(storage: FileStorage): FileStorage;
+  queue<T>(queue: JobQueue<T>): JobQueue<T>;
+}
+
+const MEASURED: Ports = { sql: measuredSql, keyValue: measuredKeyValue, storage: measuredStorage, queue: measuredQueue };
+const same = <T>(port: T): T => port;
+const UNTOUCHED: Ports = { sql: same, keyValue: same, storage: same, queue: same };
+
+export const portsFor = (requestLog: boolean): Ports => (requestLog ? MEASURED : UNTOUCHED);

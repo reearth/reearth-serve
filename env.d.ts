@@ -35,6 +35,9 @@ interface Env {
   // Logs each authorization decision that takes at least this many milliseconds
   // (ADR-016). Unset logs none, "0" logs all.
   AUTHORIZATION_SLOW_LOG_MS?: string;
+  // "true" writes one log line per request, in numbers and fixed words (ADR-022).
+  // Unset logs none.
+  REQUEST_LOG?: string;
   // Shared secret for /api/internal/* (container ↔ worker callbacks).
   // Required in production; without it the internal API rejects every request.
   INTERNAL_API_SECRET?: string;
