@@ -2,6 +2,8 @@ import { describe, expect, test, vi } from "vitest";
 import { ASSET_ID, fixture, protect, VERSION_ID } from "../../adapters/memory/fixture";
 import { siteFixture } from "../../adapters/memory/site-fixture";
 import { writeZip } from "../../adapters/memory/zip";
+import type { OpenRefusal } from "../archive";
+import { expectProblem } from "../errors.testing";
 import { NO_ARCHIVE_SETTINGS, type ArchiveSettings } from "../asset/archive-settings";
 
 const ROOT = `assets/${ASSET_ID}/v/${VERSION_ID}`;
@@ -33,11 +35,13 @@ async function extracted(archiveSettings: ArchiveSettings, stored: string[] = ["
   }
   await put(`${ROOT}/_archive/_manifest.jsonl`, text(manifest), "application/x-ndjson");
   const get = (path: string, headers?: Record<string, string>) => f.app.request(`/files/${ASSET_ID}/${path}`, { headers });
+  const request = (query = "") => f.app.request(`/api/v1/assets/${ASSET_ID}/files${query}`, { headers: f.auth });
   const list = async (query = "") => {
-    const res = await f.app.request(`/api/v1/assets/${ASSET_ID}/files${query}`, { headers: f.auth });
+    const res = await request(query);
+    expect(res.status).toBe(200);
     return { body: await res.text(), manifest };
   };
-  return { ...f, get, list };
+  return { ...f, get, list, request };
 }
 
 const paths = (body: string) => body.split("\n").filter(Boolean).map((line) => (JSON.parse(line) as { path: string }).path);
@@ -82,6 +86,50 @@ describe("an entry that a finished extraction left out", () => {
     await gone.storage.delete(ORIGINAL);
     expect((await gone.get("tiles/0.bin")).status).toBe(404);
     expect((await gone.get("index.html")).status).toBe(200);
+  });
+
+  test.each([
+    "missing", "not-zip", "multi-disk", "encoded-original", "corrupt", "too-large", "ambiguous", "not-indexed",
+  ] satisfies OpenRefusal[])("lists exactly the served paths when the original is refused (%s)", async reason => {
+    const f = await extracted(ON);
+    vi.spyOn(f.deps.archives, "load").mockResolvedValue({ ok: false, reason });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { body, manifest } = await f.list();
+      expect(body).toBe(manifest);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`(${reason})`));
+      for (const path of ["index.html", "tiles/0.bin", "docs/index.html", "secret.txt"]) {
+        expect((await f.get(path)).status, path).toBe(paths(body).includes(path) ? 200 : 404);
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test.each(["unlistable", "open error", "listability error"])("cancels the unused manifest on %s", async state => {
+    const f = await extracted(ON);
+    const cancel = vi.fn();
+    vi.spyOn(f.storage, "get").mockResolvedValueOnce({
+      body: new ReadableStream({ cancel }), size: 1, contentType: "application/x-ndjson",
+    });
+    vi.spyOn(f.deps.archives, "load").mockImplementation(async (_, build) => {
+      if (state === "open error") throw new Error("store unavailable");
+      const result = await build();
+      if (result.ok) result.view.listable = async () => {
+        if (state === "listability error") throw new Error("store unavailable");
+        return false;
+      };
+      return result;
+    });
+    const res = await f.request();
+    expect(res.status).toBe(state === "unlistable" ? 409 : 500);
+    if (state === "unlistable") {
+      await expectProblem(res, 409, "files_not_readable");
+      expect((await f.get("tiles/0.bin")).status).toBe(200);
+    } else {
+      await expectProblem(res, 500, "internal_error");
+    }
+    expect(cancel).toHaveBeenCalledOnce();
   });
 
   test("is listed after the extracted files, once, and by prefix", async () => {

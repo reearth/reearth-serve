@@ -110,8 +110,13 @@ A readable list returns `200`, even before extraction finishes or when no
 entries match. Without a list, Serve returns `409` with `files_not_ready` while
 extraction is pending or running and `files_not_readable` after it finishes,
 fails or is skipped. If a read fails after streaming starts, Serve breaks
-the connection. This includes an incomplete manifest entry and a failure
-to list missed entries from the original. Clients must discard partial lists.
+the connection. This includes an incomplete final entry and a failure while
+reading missed entries. Clients must discard partial lists.
+
+With `SERVE_MISSED_ENTRIES_FROM_ORIGINAL` on, Serve checks the original
+before sending the manifest. If the archive reader refuses the original,
+only extracted entries can be served, so the manifest alone is complete.
+A storage exception at this point returns `500`.
 
 #### Settings
 
@@ -160,7 +165,9 @@ downloaded.
 A zip in which very many entries are replaced by later ones of the same name
 can take several reads of its central directory to list. When it could take
 more than four, which one more read finds out, Serve does not list it in place.
-Its entries are still served. An ordinary zip, however large, is listed in one
+Its entries are still served. With `SERVE_MISSED_ENTRIES_FROM_ORIGINAL` on,
+listing such a zip after extraction returns `409 files_not_readable` because
+the manifest alone can omit a served entry. An ordinary zip is listed in one
 read, after the one or two that open it.
 
 ADR-015 §3 already states the narrow form of this ("the original is always

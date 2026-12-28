@@ -332,6 +332,14 @@ describe("the filter of a stored list", () => {
     await expect(filtered([a, "\n", noPath, "\n", b], prefix, vi.fn())).rejects.toThrow("Invalid file list entry");
   });
 
+  test("only an unfiltered block passes a damaged line through to the client", async () => {
+    const block = [a, broken, b, ""].join("\n");
+    expect(await filtered([block], "")).toEqual([block]);
+    await expect(filtered([block], "dir/")).rejects.toThrow("Invalid file list entry");
+    await expect(filtered([block], "", vi.fn())).rejects.toThrow("Invalid file list entry");
+    await expect(filtered(['{"path":"partial"}'], "")).rejects.toThrow("Invalid file list entry");
+  });
+
   test("hands on the lines of a block as one piece, and no empty piece", async () => {
     const lines = Array.from({ length: 1000 }, (_, i) => `${line(`dir/${i}`)}\n`).join("");
     expect(await filtered([lines, `${b}\n`, lines], "dir/")).toEqual([lines, lines]);

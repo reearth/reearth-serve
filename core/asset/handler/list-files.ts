@@ -70,18 +70,25 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
 
     for (const layout of layouts.filter((l) => l.archive)) {
       const manifest = await storage.get(manifestKey(layout));
+      const source = manifest ? missed : layout === layouts[0] ? (inPlace ?? missed ?? zipSource(layout)) : null;
+      const reader = source && await listingReader(archiveDeps, source).catch(async error => {
+        await manifest?.body.cancel();
+        throw error;
+      });
+      if (reader === "unlistable") {
+        await manifest?.body.cancel();
+        break;
+      }
       if (manifest) {
-        const extracted = missed ? new PathSet() : null;
+        const extracted = reader ? new PathSet() : null;
         const stored = manifest.body
           .pipeThrough(new TextDecoderStream())
           .pipeThrough(filterNdjsonByPrefix(prefix, extracted ? (path) => extracted.add(path) : undefined))
           .pipeThrough(new TextEncoderStream());
-        if (!missed || !extracted) return ndjson(stored);
-        return ndjson(followedBy(stored, () => linesInPlace(archiveDeps, missed, prefix, (path) => !extracted.has(path))));
+        if (!reader || !extracted) return ndjson(stored);
+        return ndjson(followedBy(stored, () => entryLines(reader, prefix, path => !extracted.has(path))));
       }
-      const source = layout === layouts[0] ? (inPlace ?? missed ?? zipSource(layout)) : null;
-      const lines = source && (await linesInPlace(archiveDeps, source, prefix));
-      if (lines) return ndjson(lines);
+      if (reader) return ndjson(entryLines(reader, prefix));
     }
     const { status } = served?.version ?? asset;
     return status === "pending" || status === "extracting"
@@ -95,21 +102,16 @@ function zipSource(layout: Layout): ArchiveSource | null {
   return layout.archiveFormat === "zip" ? archiveSource(layout) : null;
 }
 
-async function linesInPlace(
-  deps: ArchiveDeps,
-  source: ArchiveSource,
-  prefix: string,
-  wanted?: (path: string) => boolean,
-): Promise<ReadableStream<Uint8Array> | null> {
+async function listingReader(deps: ArchiveDeps, source: ArchiveSource): Promise<ArchiveReader | "unlistable" | null> {
   const opened = await openArchive(deps, source);
-  if (opened.ok && (await opened.reader.listable())) return entryLines(opened.reader, prefix, wanted);
+  if (opened.ok && await opened.reader.listable()) return opened.reader;
   console.warn(`list-files: ${source.key} is not listable in place (${opened.ok ? "too many replaced entries" : opened.reason})`);
-  return null;
+  return opened.ok ? "unlistable" : null;
 }
 
 function followedBy(
   first: ReadableStream<Uint8Array>,
-  openNext: () => Promise<ReadableStream<Uint8Array> | null>,
+  openNext: () => ReadableStream<Uint8Array>,
 ): ReadableStream<Uint8Array> {
   let reader = first.getReader();
   let opened = false;
@@ -119,9 +121,7 @@ function followedBy(
         const { done, value } = await reader.read();
         if (!done) return controller.enqueue(value);
         if (opened) return controller.close();
-        const next = await openNext();
-        if (!next) throw new Error("Cannot complete the file list");
-        reader = next.getReader();
+        reader = openNext().getReader();
         opened = true;
       }
     },
@@ -176,7 +176,7 @@ export function filterNdjsonByPrefix(prefix: string, onPath?: (path: string) => 
     return true;
   };
   const handOn = (lines: string[], controller: TransformStreamDefaultController<string>) => {
-    const passed = lines.filter(passes);
+    const passed = lines.filter(prefix || onPath ? passes : Boolean);
     if (passed.length > 0) controller.enqueue(passed.join("\n") + "\n");
   };
   let rest = "";
@@ -187,6 +187,12 @@ export function filterNdjsonByPrefix(prefix: string, onPath?: (path: string) => 
       handOn(lines, controller);
     },
     flush(controller) {
+      if (!rest) return;
+      try {
+        fileEntrySchema.parse(JSON.parse(rest));
+      } catch {
+        throw new Error("Invalid file list entry");
+      }
       handOn([rest], controller);
     },
   });

@@ -6,21 +6,31 @@ import { join } from "node:path";
 import { serve } from "@hono/node-server";
 import { expect, test, vi } from "vitest";
 import { ASSET_ID, VERSION_ID } from "../adapters/memory/fixture";
+import { writeZip } from "../adapters/memory/zip";
 import { siteFixture } from "../adapters/memory/site-fixture";
 import { NO_ARCHIVE_SETTINGS } from "../core/asset/archive-settings";
 
-test.each(["pending", "failed", "interrupted", "missing original"] as const)(
+test.each(["pending", "failed", "interrupted", "failed second read", "damaged line"] as const)(
   "file commands leave the destination alone when the list is %s", { timeout: 60_000 }, async state => {
-    const f = await siteFixture({ deps: { archiveSettings: { ...NO_ARCHIVE_SETTINGS, missedFromOriginal: true } } });
+    const f = await siteFixture({ deps: { archiveSettings: { ...NO_ARCHIVE_SETTINGS, missedFromOriginal: state === "failed second read" } } });
     const version = f.versions.versions.get(VERSION_ID)!;
-    const streaming = state === "interrupted" || state === "missing original";
-    const count = state === "interrupted" ? 100_000 : 1;
+    const streaming = state !== "pending" && state !== "failed";
+    const count = state === "interrupted" ? 100_000 : 3;
+    const zip = writeZip([{ name: "missed.txt", data: new Uint8Array(1) }]);
     f.versions.versions.set(VERSION_ID, {
-      ...version, archiveFormat: "zip", filename: "missing.zip", size: 100,
+      ...version, archiveFormat: "zip", filename: "site.zip", size: streaming ? zip.length : 100,
       status: streaming ? "ready" : state, fileCount: streaming ? count : undefined,
     });
     if (streaming) {
       const lines = Array.from({ length: count }, (_, i) => JSON.stringify({ path: String(i), size: 1, contentType: "text/plain" }) + "\n");
+      if (state === "damaged line") lines[1] = '{"path":\n';
+      if (state === "failed second read") {
+        vi.spyOn(f.deps.archives, "load").mockImplementation(async (_, build) => {
+          const result = await build();
+          if (result.ok) result.view.entries = () => { throw new Error("entry read failed"); };
+          return result;
+        });
+      }
       const manifest = () => new ReadableStream({
         async pull(controller) {
           controller.enqueue(new TextEncoder().encode(lines.slice(0, 1000).join("")));
@@ -34,7 +44,7 @@ test.each(["pending", "failed", "interrupted", "missing original"] as const)(
       const size = lines.join("").length;
       vi.spyOn(f.storage, "get").mockImplementation(async key => key.endsWith("/_manifest.jsonl")
         ? { body: manifest(), size, contentType: "application/x-ndjson" }
-        : null);
+        : { body: new Response(new Uint8Array(zip)).body!, size: zip.length, contentType: "application/zip" });
     }
 
     const root = mkdtempSync(join(tmpdir(), "serve-file-list-"));
@@ -61,7 +71,8 @@ test.each(["pending", "failed", "interrupted", "missing original"] as const)(
           execFile(process.execPath, args, { env }, (err, stdout) => done({ code: err?.code ?? 0, stdout })));
         expect(result.code, result.stdout).toBe(1);
         const failure = JSON.parse(result.stdout.trim().split("\n").at(-1)!);
-        if (streaming) expect(failure.error).toContain("File list interrupted");
+        if (state === "damaged line") expect(failure.error).toMatch(/JSON/i);
+        else if (streaming) expect(failure.error).toContain("File list interrupted");
         else expect(failure.code).toBe(state === "pending" ? "files_not_ready" : "files_not_readable");
         expect(readdirSync(dir)).toEqual(["extra"]);
         expect(readFileSync(extra, "utf8")).toBe("keep");
