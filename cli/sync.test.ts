@@ -165,6 +165,18 @@ async function syncDelete(dest: string, path = "note") {
   return JSON.parse((await run(endpoint, ["sync", ASSET, dest, "--delete"], true))[0]);
 }
 
+test("a file is kept by its whole listed path, not by its name in another folder", async () => {
+  const dir = folder();
+  const listed = ["note", "anote", "a/b/second"];
+  mkdirSync(join(dir, "a/b"), { recursive: true });
+  for (const extra of ["a/note", "a/b/note"]) writeFileSync(join(dir, extra), "old");
+  const endpoint = await serve(listed.map(entry), Object.fromEntries(listed.map((path) => [path, "note"])));
+  const logs = await run(endpoint, ["sync", ASSET, dir, "--delete"], true);
+  expect(JSON.parse(logs[0])).toMatchObject({ downloaded: 3, deleted: 2 });
+  for (const path of listed) expect(readFileSync(join(dir, path), "utf8")).toBe("note");
+  for (const extra of ["a/note", "a/b/note"]) expect(existsSync(join(dir, extra))).toBe(false);
+});
+
 test("sync skips cleanup when a 404 leaves no destination", async () => {
   const dest = join(folder(), "missing");
   const endpoint = await serve([entry("later")], {});
