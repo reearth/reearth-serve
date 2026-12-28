@@ -1,5 +1,5 @@
 import { HTTPException } from "hono/http-exception";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { buildNodeRuntime } from "../runtime/node/deps";
 import { createApp } from "./app";
 import { problem } from "./errors";
@@ -85,15 +85,46 @@ test("the file, internal, site and storage responses keep their formats", async 
   expect(await (await get("/api/v10/missing")).text()).toBe("404 Not Found");
 });
 
-test("a coded upload refusal keeps its reason and a problem is left intact", async () => {
+test("outside the REST API, malformed JSON and unexpected errors keep their text responses", async () => {
   const app = api();
-  app.get("/api/v1/checksum", (c) => c.json({ code: "checksum_mismatch", error: "Check the content." }, 422));
+  app.get("/invalid", () => { throw new HTTPException(400, { message: "Malformed JSON in request body" }); });
+  app.get("/failure", () => { throw new Error("unexpected"); });
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    for (const [path, status, text] of [
+      ["/invalid", 400, "Malformed JSON in request body"],
+      ["/failure", 500, "Internal Server Error"],
+    ] as const) {
+      const res = await app.request(path);
+      expect(res.status).toBe(status);
+      expect(res.headers.get("Content-Type")).toMatch(/^text\/plain/);
+      expect(await res.text()).toBe(text);
+    }
+  } finally {
+    log.mockRestore();
+  }
+});
+
+test.each([
+  ["checksum_mismatch", 422, "Unprocessable Content"],
+  ["upload_under_verification", 409, "Conflict"],
+  ["verification_stopped", 409, "Conflict"],
+  ["blob_unavailable", 409, "Conflict"],
+] as const)("an upload refusal keeps %s and its HTTP status", async (code, status, title) => {
+  const app = api();
+  app.get("/api/v1/upload", (c) => c.json({ code, error: "Upload refused." }, status));
+  const res = await app.request("/api/v1/upload");
+  expect(res.status).toBe(status);
+  expect(res.headers.get("Content-Type")).toBe("application/problem+json");
+  expect(await res.json()).toEqual({ title, status, code, detail: "Upload refused." });
+});
+
+test("a problem keeps its fields and retry delay", async () => {
+  const app = api();
   app.get("/api/v1/coded", (c) => {
     c.header("Retry-After", "60");
     return problem(c, "upload_under_verification", "Wait.");
   });
-  const checksum = await app.request("/api/v1/checksum");
-  expect(await checksum.json()).toEqual({ title: "Unprocessable Content", status: 422, code: "checksum_mismatch", detail: "Check the content." });
   const coded = await app.request("/api/v1/coded");
   expect(coded.status).toBe(409);
   expect(coded.headers.get("Retry-After")).toBe("60");

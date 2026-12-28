@@ -317,7 +317,7 @@ The OpenAPI document also covers file delivery (`/files/{id}/{path}`, marked `se
 
 #### REST API errors
 
-An error under `/api/v1` uses `application/problem+json` (RFC 9457). For example, a missing route returns HTTP 404.
+An error that Serve answers under `/api/v1` uses `application/problem+json` (RFC 9457). For example, a missing route returns HTTP 404.
 
 ```json
 {"title":"Not Found","status":404,"code":"route_not_found","detail":"Route not found."}
