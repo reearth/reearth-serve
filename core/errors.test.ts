@@ -2,6 +2,9 @@ import { HTTPException } from "hono/http-exception";
 import { expect, test, vi } from "vitest";
 import { buildNodeRuntime } from "../runtime/node/deps";
 import { createApp } from "./app";
+import { QuotaExceeded } from "./usage/quota";
+import { TenancyUnavailableError, UnknownAccountError } from "./tenancy/port";
+import { withDetail } from "./errors.testing";
 import { problem } from "./errors";
 
 function api() {
@@ -25,6 +28,7 @@ test("a wrong method still goes through sign-in and HEAD has no body", async () 
   const path = "/api/v1/assets/absent/signed-urls";
   const refused = await app.request(path, { method: "PUT", headers: { "X-Session-Id": "invalid" } });
   expect(refused.status).toBe(401);
+  expect(await refused.json()).toMatchObject({ code: "invalid_session", status: refused.status });
   expect(refused.headers.has("Allow")).toBe(false);
   expect(refused.headers.get("Access-Control-Allow-Origin")).toBe("*");
   expect(refused.headers.get("Access-Control-Expose-Headers")).toBe("Retry-After");
@@ -217,4 +221,39 @@ test("a repeated limit names the query field and omits its values", async () => 
     title: "Bad Request", status: 400, code: "invalid_request", detail: "Request validation failed.",
     errors: [{ field: "limit", code: "invalid_type", detail: expect.any(String) }],
   });
+});
+
+test("a problem has no legacy error field and agrees with the HTTP status", () => {
+  const body = { title: "Not Found", code: "asset_not_found", detail: "Asset not found", status: 404 };
+  expect(body).toEqual(withDetail(body.detail, 404));
+  expect(body).not.toEqual(withDetail(body.detail, 401));
+  expect({ ...body, error: "" }).not.toEqual(withDetail(body.detail));
+});
+
+test.each([
+  [new QuotaExceeded("project"), 413, "storage_quota_exceeded", "Storage quota exceeded for this project"],
+  [new UnknownAccountError(), 401, "unknown_account", "No directory user is linked to this identity"],
+  [new TenancyUnavailableError("down"), 503, "authorization_unavailable", "Authorization service unavailable"],
+] as const)("%s keeps its API and non-API formats", async (error, status, code, detail) => {
+  const { deps } = buildNodeRuntime({ BASE_URL: "https://api.example.test" });
+  const fail = async (): Promise<never> => { throw error; };
+  deps.tenancy.enter = fail;
+  deps.siteHosts.find = fail;
+  const app = createApp({ ...deps, siteHostSuffix: ".sites.example.org" });
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    for (const url of ["/api/v1/me", "/files/a", "/api/internal/jobs", "https://example.sites.example.org/api/v1/me"]) {
+      const res = await app.request(url, { headers: { Host: new URL(url, deps.baseUrl).host } });
+      expect(res.status, url).toBe(status);
+      expect(res.headers.get("Retry-After")).toBe(status === 503 ? "5" : null);
+      if (url === "/api/v1/me") {
+        expect(res.headers.get("Content-Type")).toBe("application/problem+json");
+        expect(await res.json()).toMatchObject({ code, detail, status });
+      } else {
+        expect(await res.text(), url).toBe(JSON.stringify({ error: detail }));
+      }
+    }
+  } finally {
+    log.mockRestore();
+  }
 });

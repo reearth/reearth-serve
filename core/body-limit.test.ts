@@ -117,7 +117,7 @@ describe("the API", () => {
     "%s does not read the body of a caller who is not signed in", async (path) => {
       const { stream, seen } = lazyBody(CHUNK);
       const res = await createApp(deps()).request(path, sending("POST", stream));
-      expect([res.status, await res.json()]).toEqual([401, expect.objectContaining({ detail: "Authentication required" })]);
+      expect([res.status, await res.json()]).toEqual([401, expect.objectContaining({ code: "authentication_required", detail: "Authentication required" })]);
       expect(seen.bytes).toBe(0);
     },
   );

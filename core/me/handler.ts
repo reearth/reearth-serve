@@ -1,3 +1,4 @@
+import { problem } from "../errors";
 import { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import type { AppEnv } from "../types";
@@ -18,7 +19,7 @@ meRoutes.get("/",
   async (c) => {
     const user = c.get("user");
     if (!user) {
-      return c.json({ error: "Authentication required" }, 401);
+      return problem(c, "authentication_required", "Authentication required");
     }
 
     const { members, workspaces: store } = c.get("tenancy");

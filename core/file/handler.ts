@@ -21,7 +21,7 @@ import { deliveryPolicy, type ServiceGrant, type VisitorGrant } from "../access/
 import { readDeliveryRequest } from "../access/request";
 import { toUnixSeconds, type AssetPath } from "../access/token";
 import type { VerifiedCaller } from "../auth/types";
-import { accessCtx, authorizeAsset, deniedResponse } from "../auth/access";
+import { accessCtx, authorizeAsset } from "../auth/access";
 import { enterCaller, tenancyErrorResponse } from "../tenancy/middleware";
 import { UnknownAccountError } from "../tenancy/port";
 import { SITE_PREVIEW_HEADER, type SitePreview } from "../site/middleware";
@@ -144,8 +144,7 @@ function accessDeps(c: Context<AppEnv>, asset: AssetMetadata, urlId: string): Ac
 /**
  * A verified bearer on a restricted asset (ADR-014 §5 step 3.2). The only
  * place `/files` binds a caller, so public and password reads never reach the
- * directory. Every refusal reads like a missing asset, as `deniedResponse`
- * does, except an outage, which the client should retry.
+ * directory. Every refusal reads like a missing asset except an outage, which the client should retry.
  */
 async function authorizeBearer(
   c: Context<AppEnv>,
@@ -159,10 +158,10 @@ async function authorizeBearer(
   try {
     await enterCaller(c, caller);
     const decision = await authorizeAsset(accessCtx(c), asset, "read_asset");
-    return decision.ok ? { ok: true } : refuse(deniedResponse(c, decision, { notFound: "File not found" }));
+    return decision.ok ? { ok: true } : refuse(c.json({ error: "File not found" }, 404));
   } catch (err) {
     if (err instanceof UnknownAccountError) return refuse(c.json({ error: "File not found" }, 404));
-    const outage = tenancyErrorResponse(err as Error, c);
+    const outage = tenancyErrorResponse(err as Error, c, false);
     if (outage) return refuse(outage);
     throw err;
   }

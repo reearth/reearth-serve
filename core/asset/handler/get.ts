@@ -24,7 +24,7 @@ export function registerGetRoute(app: Hono<AppEnv>) {
       const { id } = c.req.valid("param");
 
       const access = await authorizeAsset(accessCtx(c), await enrichAssetWithVersion(versions, id), "read_asset");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "asset_not_found" });
       const asset = access.value;
 
       return c.json({ asset: toAssetResponse(asset) });

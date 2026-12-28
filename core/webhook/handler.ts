@@ -1,3 +1,4 @@
+import { notFoundResponse, problem } from "../errors";
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import { describeRoute } from "hono-openapi";
 import { param, query, jsonBody } from "../request";
@@ -44,9 +45,9 @@ export function registerProjectWebhookRoutes(app: Hono<AppEnv>, get: (c: Context
   // Ahead of the validators, so a caller without access learns nothing from a 400.
   const guard: MiddlewareHandler<AppEnv> = async (c, next) => {
     if (!get(c)) return c.json({ error: OFF }, 501);
-    if (!c.get("user")) return c.json({ error: "Authentication required" }, 401);
+    if (!c.get("user")) return problem(c, "authentication_required", "Authentication required");
     const access = await authorizeProject(accessCtx(c), c.req.param("id") ?? "", "manage_webhooks");
-    if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found", forbiddenAs: 403 });
+    if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found", forbiddenAs: 403 });
     await next();
   };
   app.use("/:id/webhooks/*", guard);
@@ -251,7 +252,7 @@ function webhookActor(c: Context<AppEnv>): Actor {
 }
 
 function notFound(c: Context<AppEnv>) {
-  return c.json({ error: "Webhook not found" }, 404);
+  return notFoundResponse(c, "webhook_not_found");
 }
 
 function noStore(c: Context<AppEnv>): Context<AppEnv> {

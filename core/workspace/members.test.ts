@@ -275,3 +275,10 @@ test("a workspace is not created when its owner cannot be stored", async () => {
   expect((await request(1, "POST", "/api/v1/workspaces", { name: "New" })).status).toBe(500);
   expect((await db.execute("SELECT id FROM workspaces")).rows).toEqual([{ id: "w" }]);
 });
+
+test.each(["POST", "PATCH", "DELETE"])("an admin cannot grant or change an owner role with %s", async (method) => {
+  const { change } = await setup(["admin", "owner"]);
+  const res = await change(1, method === "POST" ? 3 : 2, method, "owner");
+  expect(res.status).toBe(403);
+  expect(await res.json()).toMatchObject({ code: "permission_denied", status: res.status });
+});

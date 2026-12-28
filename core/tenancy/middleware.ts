@@ -3,6 +3,7 @@ import { createMiddleware } from "hono/factory";
 import type { AppEnv } from "../types";
 import type { UserCaller, VerifiedCaller } from "../auth/types";
 import { TenancyUnavailableError, UnknownAccountError, type Tenancy, type TenancyAdmin } from "./port";
+import { isApiRequest, requestError } from "../errors";
 
 export const TENANCY_RETRY_AFTER_SECONDS = 5;
 
@@ -37,14 +38,14 @@ export function requireTenancyAdmin(c: Context<AppEnv>): TenancyAdmin | Response
   }, 405);
 }
 
-export function tenancyErrorResponse(err: Error, c: Context<AppEnv>): Response | null {
+export function tenancyErrorResponse(err: Error, c: Context<AppEnv>, api: boolean): Response | null {
   if (err instanceof UnknownAccountError) {
-    return c.json({ error: "No directory user is linked to this identity" }, 401);
+    return requestError(c, "unknown_account", "No directory user is linked to this identity", api);
   }
   if (err instanceof TenancyUnavailableError) {
     console.error(err);
     c.header("Retry-After", String(TENANCY_RETRY_AFTER_SECONDS));
-    return c.json({ error: "Authorization service unavailable" }, 503);
+    return requestError(c, "authorization_unavailable", "Authorization service unavailable", api);
   }
   return null;
 }
@@ -73,7 +74,7 @@ if (import.meta.vitest) {
 
   function appWith(tenancy: Tenancy<UserCaller>) {
     const app = new Hono<AppEnv>();
-    app.onError((err, c) => tenancyErrorResponse(err, c) ?? c.text("unexpected", 500));
+    app.onError((err, c) => tenancyErrorResponse(err, c, isApiRequest(c.req.raw)) ?? c.text("unexpected", 500));
     app.use("*", async (c, next) => {
       c.set("caller", caller);
       await next();
@@ -109,7 +110,8 @@ if (import.meta.vitest) {
     test("an identity the directory does not know answers 401 with a neutral message", async () => {
       const res = await appWith(fakeTenancy({ fail: new UnknownAccountError() })).request("/api/v1/me");
       expect(res.status).toBe(401);
-      expect(await res.json()).toEqual({ error: "No directory user is linked to this identity" });
+      expect(res.headers.has("Retry-After")).toBe(false);
+      expect(await res.json()).toMatchObject({ status: res.status, code: "unknown_account", detail: "No directory user is linked to this identity" });
     });
 
     test("an unreachable directory answers 503 with Retry-After", async () => {
@@ -117,7 +119,7 @@ if (import.meta.vitest) {
       const res = await appWith(fakeTenancy({ fail: new TenancyUnavailableError("down") })).request("/api/v1/me");
       expect(res.status).toBe(503);
       expect(res.headers.get("Retry-After")).toBe("5");
-      expect(await res.json()).toEqual({ error: "Authorization service unavailable" });
+      expect(await res.json()).toMatchObject({ status: res.status, code: "authorization_unavailable", detail: "Authorization service unavailable" });
     });
 
     test("health never enters the directory with the caller", async () => {

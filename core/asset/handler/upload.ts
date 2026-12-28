@@ -1,3 +1,4 @@
+import { notFoundResponse, problem } from "../../errors";
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import type { AppEnv } from "../../types";
@@ -66,7 +67,7 @@ export function registerUploadRoute(app: Hono<AppEnv>) {
 
     const projectResult = await resolveUploadProject(c);
     if (!projectResult.ok) {
-      return c.json({ error: projectResult.error }, projectResult.status);
+      return problem(c, projectResult.code, projectResult.detail);
     }
     const { project } = projectResult;
     const sessionId = await c.get("startSession")();
@@ -86,7 +87,7 @@ export function registerUploadRoute(app: Hono<AppEnv>) {
 
       return c.json(toUploadResponse(result), 201);
     } catch (e) {
-      if (e instanceof ProjectGone) return c.json({ error: "Project not found" }, 404);
+      if (e instanceof ProjectGone) return notFoundResponse(c, "project_not_found");
       const known = uploadErrorResponse(e);
       if (known) return c.json(known.body, known.status);
       const msg = e instanceof Error ? e.message : String(e);
