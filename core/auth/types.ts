@@ -53,6 +53,8 @@ export interface AuthUser {
   name?: string;
   /** Set for a program only: its OIDC client id. */
   clientId?: string;
+  /** Projects without a workspace are out of reach. */
+  workspacesOnly?: true;
 }
 
 export const SERVICE_ROLES = ["viewer", "editor"] as const satisfies readonly Role[];
