@@ -25,7 +25,8 @@ export function registerUpdateAssetRoute(app: Hono<AppEnv>) {
         "changing the password invalidates every outstanding auth cookie. `{\"spa\":true}` makes " +
         "an extensionless miss inside the archive serve its root `index.html` with status 200. " +
         "Omit a field to keep it. Send null to clear description, userMeta or expiresAt. An empty string and an empty object remain values. " +
-        "`expiresAt` takes a positive whole number of Unix milliseconds or null for never. An asset without a project can expire sooner, not later.",
+        "Each version, including version 0, keeps its own `userMeta` when you clear the asset's copy, so send `{\"userMeta\":null}` to `PATCH /api/v1/assets/{id}/versions/{versionId}` to clear that version's copy. " +
+        "`expiresAt` takes a positive whole number of Unix milliseconds or null for never. A PATCH cannot extend or remove the deadline of an asset without a project.",
       responses: {
         200: jsonResponse("Updated asset", assetResponseSchema),
         400: jsonError("Invalid JSON (`invalid_json`) or fields (`invalid_request`), or the change requires an archive (`asset_not_archive`) or a project (`asset_without_project`)"),

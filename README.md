@@ -264,9 +264,11 @@ Assets, versions, jobs and webhook deliveries accept `limit` from 1 to 100 (defa
 
 A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a larger one answers 413. The limit counts the bytes that arrive, whatever `Content-Length` says. It holds for the internal API and the event exporter too, and not for the two routes that take a file, `POST /api/v1/assets` and `POST /api/v1/assets/:id`. The largest bodies are metadata, of which D1 stores at most 2,000,000 bytes in one value, and the list of 10,000 upload parts, about 700 KB. JSON that escapes or indents its text counts with the escapes and spaces.
 
-**Asset and version PATCH.** Omit a field to keep its value. Send `null` to clear an asset's `description` or the `userMeta` of an asset or version. An empty description and `{}` for metadata remain values. Cleared fields are omitted from the response. Setting `activeVersionId` to `null` selects the latest version.
+**Asset and version PATCH.** Omit a field to keep its value. Send `null` to clear an asset's `description` or the `userMeta` of an asset or version. An empty description and `{}` for metadata remain values. The response omits cleared fields on the object you changed. Setting `activeVersionId` to `null` selects the latest version.
 
-For an asset's `expiresAt`, send `null` for never or a positive whole number of Unix milliseconds. Zero and negative numbers return `400 invalid_request`. A past time makes the file eligible for cleanup. An asset without a project can expire sooner, but its deadline cannot be extended or removed.
+Each version, including version 0, keeps its own `userMeta` when you clear the asset's copy, so send `{"userMeta":null}` to `PATCH /api/v1/assets/{id}/versions/{versionId}` to clear that version's copy.
+
+For an asset's `expiresAt`, send `null` for never or a positive whole number of Unix milliseconds. Zero and negative numbers return `400 invalid_request`. A past time makes the file eligible for cleanup. A PATCH cannot extend or remove the deadline of an asset without a project. Extraction progress can still extend that deadline.
 
 | Method | Path | Description |
 |--------|------|-------------|

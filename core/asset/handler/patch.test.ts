@@ -5,13 +5,16 @@ import { createApp } from "../../app";
 import { BearerCredential } from "../../auth/types";
 import { cleanupExpiredAssets } from "../../cleanup/usecase";
 import { expectProblem } from "../../errors.testing";
+import type { AssetMetadata } from "../model";
 
-async function setup() {
+async function setup(fields: Pick<AssetMetadata, "expiresAt" | "description" | "userMeta"> = {
+  expiresAt: 1, description: "keep", userMeta: { key: null },
+}) {
   const db = createSqliteClient();
   const { deps } = buildNodeRuntime({ ORIGINAL_VERSIONS: "on" }, db);
   await deps.projects.save({ id: "p", name: "P", ownerId: "owner", createdAt: 1, updatedAt: 1 });
   const file = { filename: "f", contentType: "text/plain", size: 1, createdAt: 1 };
-  await deps.writes.createAsset({ asset: { ...file, id: "a", projectId: "p", expiresAt: 1, description: "keep", userMeta: { key: null } } });
+  await deps.writes.createAsset({ asset: { ...file, id: "a", projectId: "p", ...fields } });
   await deps.writes.createVersion({ version: { ...file, id: "v", assetId: "a", version: 1, userMeta: { value: 1 } } });
   const app = createApp({ ...deps, tenancy: {
     enter: () => deps.tenancy.enter({ kind: "user", sub: "owner", credential: new BearerCredential("fixture") }),
@@ -25,6 +28,8 @@ async function setup() {
   return { db, deps, patch, row, events };
 }
 
+const clearFields = { description: null, userMeta: null, expiresAt: null };
+
 test("clearing asset fields omits them and records only the changed names once", async () => {
   const { patch, row, events } = await setup();
   const change = async (fields: object) => {
@@ -36,14 +41,30 @@ test("clearing asset fields omits them and records only the changed names once",
   expect(await change(values)).toMatchObject(values);
   expect(await change({})).toMatchObject(values);
   expect(await row()).toEqual({ description: "", user_meta: "{}", expires_at: 2 });
-  const clear = { description: null, userMeta: null, expiresAt: null };
-  for (const body of [clear, clear, {}]) {
+  for (const body of [clearFields, clearFields, {}]) {
     const asset = await change(body);
-    for (const key of Object.keys(clear)) expect(asset).not.toHaveProperty(key);
+    for (const key of Object.keys(clearFields)) expect(asset).not.toHaveProperty(key);
     expect(await row()).toEqual({ description: null, user_meta: null, expires_at: 0 });
   }
   const event = { type: "asset.updated", assetId: "a", fields: ["description", "expiresAt", "userMeta"] };
   expect(await events()).toEqual([event, event]);
+});
+
+test("clearing an empty description records only that field when the others are unset", async () => {
+  const { patch, row, events } = await setup({ description: "", expiresAt: 0 });
+  expect((await patch(clearFields)).status).toBe(200);
+  expect(await row()).toEqual({ description: null, user_meta: null, expires_at: 0 });
+  expect(await events()).toEqual([{ type: "asset.updated", assetId: "a", fields: ["description"] }]);
+});
+
+test("changing access and clearing asset fields leaves each version's metadata intact", async () => {
+  const { deps, patch, row } = await setup();
+  const res = await patch({ access: "restricted", ...clearFields });
+  expect(res.status).toBe(200);
+  expect(await res.json()).toMatchObject({ asset: { access: "restricted", currentVersion: { userMeta: { value: 1 } } } });
+  expect((await deps.metadata.find("a"))?.access).toBe("restricted");
+  expect(await row()).toEqual({ description: null, user_meta: null, expires_at: 0 });
+  expect((await deps.versions.findByAssetAndNumber("a", 0))?.userMeta).toEqual({ key: null });
 });
 
 test.each(["description", "userMeta", "expiresAt"])("clearing only %s leaves other asset fields alone", async (field) => {
