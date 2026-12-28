@@ -24,6 +24,7 @@ import {
   unservable,
   unservableSummary,
 } from "./helpers";
+import { requireNamesInside } from "./listed-names";
 import { isUnchanged } from "./sync-compare";
 
 /**
@@ -122,6 +123,10 @@ export function registerFileCommands(program: Command, file: Command) {
           return;
         }
 
+        const localName = (path: string) =>
+          prefix ? path.slice(prefix.length).replace(/^\//, "") || path.split("/").pop()! : path;
+        requireNamesInside(dest, files, localName);
+
         let downloaded = 0;
         let skipped = 0;
         const refused = { unavailable: 0, undecodable: 0 };
@@ -130,8 +135,7 @@ export function registerFileCommands(program: Command, file: Command) {
         async function worker() {
           while (queue.length > 0) {
             const entry = queue.shift()!;
-            const relativePath = prefix ? entry.path.slice(prefix.length).replace(/^\//, "") || entry.path.split("/").pop()! : entry.path;
-            const localPath = join(dest, relativePath);
+            const localPath = join(dest, localName(entry.path));
             const url = `${opts.endpoint}${PATHS.file(assetId, entry.path)}`;
             try {
               if (await downloadFile(url, localPath, force, await auth())) downloaded++;
@@ -259,6 +263,8 @@ export function registerFileCommands(program: Command, file: Command) {
         }
         return;
       }
+
+      requireNamesInside(destination, remoteFiles);
 
       const totalSize = remoteFiles.reduce((s, f) => s + f.size, 0);
       if (!opts.json) {
