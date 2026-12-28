@@ -16,7 +16,7 @@ import { queryAll, queryFirst } from "./helpers";
 const UNFINISHED = `(
   EXISTS (SELECT 1 FROM compat_uploads INDEXED BY idx_compat_uploads_unfinished
            WHERE id = h.upload AND json_extract(phase, '$.state') IN ('open', 'committing'))
-  OR EXISTS (SELECT 1 FROM blob_refs WHERE key = h.upload AND state IN ('uploading', 'cancelled')))`;
+  OR EXISTS (SELECT 1 FROM blob_refs WHERE key = h.upload AND state IN ('uploading', 'cancelled', 'deleting')))`;
 
 /** What the upload ?1 has stored: its parts, or the bytes received in order. */
 const STORED = `COALESCE((
@@ -113,12 +113,29 @@ export class UploadHolds {
   }
 
   /**
+   * For the batch in which the sweep takes the keys that `keys` selects from
+   * ?1, before it does. A `retired` key holds nothing any more, and its row
+   * would count again once the key is `deleting`. Runs without a quota too,
+   * since one can be set before the object is deleted.
+   */
+  dropRetired(keys: string, param: string): SqlStatement {
+    return {
+      sql: `DELETE FROM upload_holds WHERE upload IN (SELECT key FROM blob_refs WHERE key IN (${keys}) AND state = 'retired')`,
+      args: [param],
+    };
+  }
+
+  private get unlimited(): boolean {
+    return Object.values(this.quotas).every((quota) => quota === null);
+  }
+
+  /**
    * The reserved keys that hold room and whose links expired at `before` or
    * earlier. In no order, so that uploads that cannot be ended yet do not keep
    * the others waiting.
    */
   async expired(before: number, limit: number): Promise<ExpiredUpload[]> {
-    if (Object.values(this.quotas).every((quota) => quota === null)) return [];
+    if (this.unlimited) return [];
     const rows = await queryAll(
       this.db,
       `SELECT key, zero_since FROM blob_refs

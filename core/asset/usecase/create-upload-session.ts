@@ -15,7 +15,7 @@ const MIN_UPLOAD_EXPIRY_SECONDS = 3600; // 1 hour
  * How much longer than its URLs a session is kept: until the sweep is due to
  * take its key. `endExpiredUploads` needs the ID of a multipart upload until then.
  */
-const SESSION_KEPT_SECONDS = 25 * 3600;
+export const SESSION_KEPT_SECONDS = 25 * 3600;
 /** No URL of a session outlives this. */
 export const MAX_UPLOAD_EXPIRY_SECONDS = 24 * 3600; // 24 hours
 const ASSUMED_UPLOAD_BYTES_PER_SECOND = 2 * 1024 * 1024;

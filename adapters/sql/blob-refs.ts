@@ -342,9 +342,12 @@ export class SqlBlobRefStore implements BlobRefStore {
     await this.db.batch(objects.map((key) => retire({ key, since: now }, now, noRow(rowId))));
   }
 
-  async cancel(key: string, now: number): Promise<boolean> {
+  async cancel(key: string, rowId: string, now: number): Promise<boolean> {
+    const unused = noRow(rowId)(3);
     const { rowsAffected } = await this.db.execute(
-      "UPDATE blob_refs SET state = 'cancelled', updated_at = ?2 WHERE key = ?1 AND state IN ('uploading', 'cancelled')", [key, now],
+      `UPDATE blob_refs SET state = CASE state WHEN 'uploading' THEN 'cancelled' ELSE state END, updated_at = ?2
+         WHERE key = ?1 AND state IN ('uploading', 'cancelled', 'deleting') AND ${unused.sql}`,
+      [key, now, ...unused.args],
     );
     return rowsAffected > 0;
   }
@@ -364,7 +367,8 @@ export class SqlBlobRefStore implements BlobRefStore {
    */
   async markDeleting(keys: string[], zeroBefore: number, now: number): Promise<string[]> {
     if (keys.length === 0) return [];
-    const [, taken] = await this.db.batch([
+    const results = await this.db.batch([
+      this.holds.dropRetired(SWEEP_KEYS, sweepKeys(keys)),
       {
         sql: `INSERT INTO blob_refs (key, ref_count, state, zero_since, created_at, updated_at)
                 SELECT json_extract(k.value, '$.index'), 0, 'retired', r.zero_since, ?3, ?3
@@ -395,7 +399,7 @@ export class SqlBlobRefStore implements BlobRefStore {
         args: [sweepKeys(keys), zeroBefore, now],
       },
     ]);
-    return taken.rows.map((r) => r.key as string);
+    return results[2]!.rows.map((r) => r.key as string);
   }
 
   async finishDeleting(gone: string[], refused: string[], now: number): Promise<void> {
