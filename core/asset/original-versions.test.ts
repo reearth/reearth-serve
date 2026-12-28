@@ -1,3 +1,4 @@
+import { expectProblem } from "../errors.testing";
 /**
  * The original upload as version 0 (ADR-005): what the change does to rows an
  * older release wrote, what that release makes of the result, and the way back.
@@ -83,6 +84,12 @@ const send = (method: string, path: string, body?: unknown, h: Record<string, st
   app.request(path, { method, headers: { ...h, "Content-Type": "application/json" }, ...(body !== undefined && { body: JSON.stringify(body) }) });
 const used = async () => deps.storageUsage.get("anonymous");
 const keys = async () => (await storage.list(`assets/${A}/`)).keys.sort();
+
+test("a single file cannot be extracted", async () => {
+  await seedAsset();
+  const problem = await expectProblem(await send("POST", `/api/v1/assets/${A}/extract`), 400, "asset_not_archive");
+  expect(problem).toMatchObject({ detail: "The asset's first upload is not an archive." });
+});
 
 describe("the setting", () => {
   test.each([[undefined, "off"], ["", "off"], ["off", "off"], ["on", "on"], ["undo", "undo"]])("%s reads as %s", (value, mode) => {
@@ -501,19 +508,27 @@ describe("deleting the original", () => {
     expect(await storage.head(blob.key)).not.toBeNull();
   });
 
-  test("the last version is refused, whichever goes first", async () => {
+  async function expectLastUsable(id: string) {
+    const res = await send("DELETE", `/api/v1/assets/${A}/versions/${id}`);
+    const problem = await expectProblem(res, 409, "last_usable_version");
+    expect(problem).toMatchObject({
+      detail: "Another usable version must remain. To withdraw the files for good, delete the asset.",
+    });
+  }
+
+  test("the last usable version is refused, whichever goes first", async () => {
     await seedAsset();
     await run("on");
     const v0 = await originalOf();
     const before = [await rows(), await used(), await keys()];
-    expect(await remove(v0.id)).toBe(409);
+    await expectLastUsable(v0.id);
     expect([await rows(), await used(), await keys()]).toEqual(before);
 
     await seedVersion(V1);
     await seedVersion("bbbbbbbbbbbbbbb2");
     expect(await remove(v0.id)).toBe(204);
     expect(await remove(V1)).toBe(204);
-    expect(await remove("bbbbbbbbbbbbbbb2")).toBe(409);
+    await expectLastUsable("bbbbbbbbbbbbbbb2");
     expect(await used()).toMatchObject({ totalSize: 5 });
     expect(await (await get(`/files/${A}/f.txt`)).text()).toBe("later");
   });
@@ -523,24 +538,44 @@ describe("deleting the original", () => {
     await seedVersion(V1, { sha256: "ab".repeat(32), integrity: "pending" });
     await run("on");
     const v0 = await originalOf();
-    expect(await remove(v0.id)).toBe(409);
+    await expectLastUsable(v0.id);
     await sql.execute("UPDATE asset_versions SET integrity = 'verified'");
     expect(await remove(v0.id)).toBe(204);
   });
 
-  test("it waits for the original's extraction, and nothing extracts it afterwards", async () => {
+  test("deleting the original before the extraction write returns a conflict, then the reason on retry", async () => {
+    await seedAsset({ filename: "f.zip", type: "archive", archiveFormat: "zip" });
+    await seedVersion(V1);
+    await run("on");
+    const { id } = await originalOf();
+    const save = deps.writes.saveJob.bind(deps.writes);
+    vi.spyOn(deps.writes, "saveJob").mockImplementationOnce(async (input) => {
+      expect(await remove(id)).toBe(204);
+      return save(input);
+    });
+
+    const extract = () => send("POST", `/api/v1/assets/${A}/extract`);
+    const conflict = await expectProblem(await extract(), 409, "concurrent_change");
+    expect(conflict).toMatchObject({ detail: "The asset or its job changed meanwhile. Send the request again." });
+    expect(await deps.jobs.find(A)).toBeNull();
+    await expectProblem(await extract(), 409, "original_deleted");
+  });
+
+  test.each(["pending", "running"] as const)("the original stays while extraction is %s", async (status) => {
     const archive = { type: "archive", status: "failed", archiveFormat: "zip", jobId: A } as const;
     await seedAsset({ filename: "f.zip", ...archive });
     await seedVersion(V1);
-    const job = { id: A, assetId: A, type: "archive-extraction" as const, status: "running" as const, createdAt: 1, updatedAt: 1 };
+    const job = { id: A, assetId: A, type: "archive-extraction" as const, status, createdAt: 1, updatedAt: 1 };
     await deps.jobs.save(job);
     await run("on");
     const { id } = await originalOf();
-    expect(await remove(id)).toBe(409);
+    const res = await send("DELETE", `/api/v1/assets/${A}/versions/${id}`);
+    const problem = await expectProblem(res, 409, "extraction_in_progress");
+    expect(problem).toMatchObject({ detail: expect.stringContaining("queued or running") });
     await deps.jobs.save({ ...job, status: "failed" });
     expect(await remove(id)).toBe(204);
     expect(await extractionMessageForJob(job, deps.metadata, deps.versions)).toBeNull();
-    expect((await send("POST", `/api/v1/assets/${A}/extract`)).status).toBe(400);
+    await expectProblem(await send("POST", `/api/v1/assets/${A}/extract`), 409, "original_deleted");
   });
 
   test("with no version 0, the last later version still goes and the original is served", async () => {
@@ -561,6 +596,16 @@ describe("after the original was deleted", () => {
     expect((await send("DELETE", `/api/v1/assets/${A}/versions/${(await originalOf()).id}`)).status).toBe(204);
     return asset;
   }
+
+  test("extract reports a deleted first upload even if it was already extracted", async () => {
+    await deleteOriginal({ ...zip, status: "ready", fileCount: 1 });
+    await expectProblem(await send("POST", `/api/v1/assets/${A}/extract`), 409, "original_deleted");
+  });
+
+  test("extract reports a deleted first upload even if it was a single file", async () => {
+    await deleteOriginal();
+    await expectProblem(await send("POST", `/api/v1/assets/${A}/extract`), 409, "original_deleted");
+  });
 
   test("a copy of the row read before does not bring back its size or blob", async () => {
     const asset = await deleteOriginal();

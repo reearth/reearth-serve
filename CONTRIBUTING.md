@@ -274,7 +274,7 @@ Set via `npx wrangler secret put <NAME>`:
 \* Required for presigned URL uploads and archive extraction containers.
 
 ‡ Required only to protect a site. Unset, an asset cannot be given a password
-(`503` on the PATCH) and one that already has one answers `503` instead of
+(`501` on the PATCH) and one that already has one answers `503` instead of
 serving its bytes — fail closed, the same rule `INTERNAL_API_SECRET` follows.
 
 † Both or neither. With both, a verified custom domain is registered on the
