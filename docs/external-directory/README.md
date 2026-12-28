@@ -34,9 +34,11 @@ Serve reads these fields and ignores all others:
 
 | Answer | Fields |
 |---|---|
-| User | `id` (not empty) |
-| Workspace | `id` (not empty), `name`, `alias` (not empty), `created_at` and `deleted_at` (null or an RFC 3339 time with an offset), `members` |
-| Member | `user_id`, `role`. Serve drops a member without `user_id`. Leave the field out for such a member; `null` makes the whole answer invalid |
+| User | `id` (1 to 255 characters) |
+| Workspace | `id` (1 to 255 characters), `name`, `alias` (not empty), `created_at` and `deleted_at` (null or an RFC 3339 time with an offset), `members` |
+| Member | `user_id` (at most 255 characters), `role`. Serve drops a member without `user_id`. Leave the field out for such a member. |
+
+An ID longer than 255 characters makes the whole answer invalid, as does a `null` ID.
 
 ## Policy
 

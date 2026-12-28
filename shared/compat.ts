@@ -33,9 +33,11 @@ export const compatBucketSchema = component("CompatBucket", z.object({
 
 const upstreamNameSchema = z.string().min(1).max(63).describe("An upstream profile the operator set up for this project (`COMPAT_UPSTREAMS`).");
 
+const createCompatMountRuleSchema = component("CreateCompatMountRule", compatMountRuleSchema.strict().describe(mountDescription));
+
 export const createCompatBucketBodySchema = component("CreateCompatBucketRequest", z.strictObject({
   name: z.string().describe("GCS bucket name rules: 3 to 63 lowercase letters, digits, '-', '_' and '.'. Unique across the server."),
-  mount: compatMountRuleSchema.strict().describe(mountDescription).optional(),
+  mount: createCompatMountRuleSchema.optional(),
   defaultObjectAccess: compatObjectAccessSchema.optional().describe("Defaults to `restricted`."),
   upstream: upstreamNameSchema.nullable().optional(),
 }));

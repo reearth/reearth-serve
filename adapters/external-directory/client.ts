@@ -8,15 +8,9 @@ import { DIRECTORY_SERVICE } from "./roles";
 export const DIRECTORY_TIMEOUT_MS = 3000;
 export const RESOURCE_ID_FIELD = "resource_id";
 
-function directoryId(kind: "user" | "workspace" | "member") {
-  return z.string().refine((id) => {
-    if (id.length <= MAX_ID_LENGTH) return true;
-    console.warn(`External directory ${kind} ID is too long (${id.length} characters)`);
-    return false;
-  });
-}
+const MAX_LOGGED_ISSUES = 20;
 
-const meWire = z.object({ id: directoryId("user").min(1) });
+const meWire = z.object({ id: z.string().min(1).max(MAX_ID_LENGTH) });
 
 const aliasWire = z.string().min(1).brand<"WorkspaceAlias">();
 
@@ -28,12 +22,12 @@ function unique(keys: (string | undefined)[]): boolean {
 }
 
 const workspaceWire = z.object({
-  id: directoryId("workspace").min(1),
+  id: z.string().min(1).max(MAX_ID_LENGTH),
   name: z.string(),
   alias: aliasWire,
   created_at: z.iso.datetime({ offset: true }).nullish(),
   deleted_at: z.iso.datetime({ offset: true }).nullish(),
-  members: z.array(z.object({ user_id: directoryId("member").optional(), role: z.string() }))
+  members: z.array(z.object({ user_id: z.string().max(MAX_ID_LENGTH).optional(), role: z.string() }))
     .refine((members) => unique(members.map((m) => m.user_id))),
 });
 
@@ -141,8 +135,10 @@ function parseWithoutEcho<T>(text: string, schema: z.ZodType<T>, route: string):
   }
   const parsed = schema.safeParse(json);
   if (!parsed.success) {
-    const paths = parsed.error.issues.map((issue) => issue.path.join(".") || "(root)").join(", ");
-    throw new TenancyUnavailableError(`The external directory answered ${route} with an unexpected shape at ${paths}`);
+    const { issues } = parsed.error;
+    const paths = issues.slice(0, MAX_LOGGED_ISSUES).map(({ path, code }) => `${path.join(".") || "(root)"} (${code})`);
+    if (issues.length > paths.length) paths.push(`${issues.length - paths.length} more`);
+    throw new TenancyUnavailableError(`The external directory answered ${route} with an unexpected shape at ${paths.join(", ")}`);
   }
   return parsed.data;
 }
@@ -183,8 +179,9 @@ if (import.meta.vitest) {
       await expect(client.me(credential)).rejects.toBeInstanceOf(TenancyUnavailableError);
     });
 
-    test.each(["user", "workspace", "member"])("an oversized %s ID rejects the entire answer and logs only its length and kind", async (kind) => {
-      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    test.each([
+      ["user", "id"], ["workspace", "1.id"], ["member", "1.members.0.user_id"],
+    ])("a directory %s ID can have 255 Unicode characters", async (kind, path) => {
       function read(id: string) {
         const second = { ...workspace, id: "ws2", alias: "team2" };
         const answer = kind === "user" ? { id } : [workspace, kind === "workspace" ? { ...second, id }
@@ -192,13 +189,14 @@ if (import.meta.vitest) {
         const { client } = clientAnswering(async () => Response.json(answer));
         return kind === "user" ? client.me(credential) : client.workspacesOf(credential, "u1");
       }
-      await read("x".repeat(255));
-      expect(warn).not.toHaveBeenCalled();
-      const id = "x".repeat(256);
-      const error = await read(id).catch((e: unknown) => e);
-      expect(error).toBeInstanceOf(TenancyUnavailableError);
-      expect(inspect(error)).not.toContain(id);
-      expect(warn).toHaveBeenCalledExactlyOnceWith(`External directory ${kind} ID is too long (256 characters)`);
+      for (const char of ["x", "🌍"]) {
+        await read(char.repeat(255));
+        const id = char.repeat(256);
+        const error = await read(id).catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(TenancyUnavailableError);
+        expect(error).toHaveProperty("message", expect.stringContaining(`${path} (too_big)`));
+        expect(inspect(error)).not.toContain(id);
+      }
     });
 
     test("workspacesOf reads the caller's workspaces unpaged and keeps user members only", async () => {

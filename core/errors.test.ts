@@ -290,3 +290,12 @@ test("unknown names share the validation limit and never echo values or the full
     ...Object.keys(body).slice(0, 19).map((key) => ({ field: key.slice(0, 128), code: "unrecognized_keys" })),
   ]);
 });
+
+test("an unknown field name ends at a Unicode character boundary", async () => {
+  const field = "a".repeat(127) + "🌍";
+  const res = await api().request("/api/v1/assets/uploads", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ filename: "a", size: 1, [field + "suffix"]: true }),
+  });
+  expect(await res.json()).toMatchObject({ errors: [{ field, code: "unrecognized_keys" }] });
+});

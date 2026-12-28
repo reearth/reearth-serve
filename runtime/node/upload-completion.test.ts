@@ -10,6 +10,7 @@ import { siteFixture, token } from "../../adapters/memory/site-fixture";
 import { errorXml, fakeStore } from "../../adapters/s3/fake-store";
 import { S3PresignedUrlGenerator } from "../../adapters/s3/presigned";
 import { versionStorageKey } from "../../core/asset/usecase/shared";
+import { expectProblem } from "../../core/errors.testing";
 import { createApp } from "../../core/app";
 import type { AssetUploadResult } from "../../shared/api";
 import { buildNodeRuntime, type NodeRuntime } from "./deps";
@@ -128,6 +129,42 @@ describe("the body of a completion", () => {
   const send = (id: string, body: string) => app.fetch(new Request(`http://localhost/api/v1/assets/uploads/${id}/complete`, {
     method: "POST", body, headers: { "Content-Type": "application/json", "X-Session-Id": caller },
   }));
+
+  test.each(["asset", "version"])("a repeated %s completion validates JSON with or without a session", async (kind) => {
+    const parent = kind === "version" ? await openSession() : undefined;
+    if (parent) {
+      await put(parent);
+      expect((await complete(parent)).status).toBe(201);
+    }
+    const id = await openSession(2, parent);
+    const { uploadSessions, storage, presignedUrls } = runtime.deps;
+    const session = await uploadSessions.find(id);
+    const key = parent ? versionStorageKey(parent, id, "f.txt") : `assets/${id}/f.txt`;
+    const assemble = vi.spyOn(presignedUrls!, "completeMultipartUpload").mockImplementation(async () => {
+      await storage.put(key, new Blob([BODY]).stream(), "text/plain", BODY.length);
+    });
+    const parts = (etag: string) => JSON.stringify({ parts: [{ partNumber: 1, etag }, { partNumber: 2, etag: "b" }] });
+    const first = await send(id, parts("a"));
+    expect(first.status).toBe(201);
+    const result = await first.json() as object;
+    expect(await uploadSessions.find(id)).toBeNull();
+    const owner = caller;
+    caller = "";
+    await openSession();
+    const stranger = caller;
+    for (const stored of [false, true]) {
+      if (stored) await uploadSessions.save(session!, 60);
+      caller = stranger;
+      expect(await missing(await send(id, '{"extra":1}'))).toEqual(await missing(await send("0".repeat(16), '{"extra":1}')));
+      caller = owner;
+      await expectProblem(await send(id, '{"extra":1}'), 400, "invalid_request", "extra");
+      await expectProblem(await send(id, "{"), 400, "invalid_json");
+      const repeat = await send(id, parts("different"));
+      expect(repeat.status).toBe(201);
+      expect(await repeat.json()).toMatchObject(result);
+    }
+    expect(assemble).toHaveBeenCalledOnce();
+  });
 
   test("a long list of invalid upload parts returns the first 20 field errors", async () => {
     const id = await openSession(2);

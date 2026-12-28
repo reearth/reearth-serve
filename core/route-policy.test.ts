@@ -684,11 +684,11 @@ test("refused changes leave the asset, members and webhooks intact", async () =>
   expect(await snapshot()).toEqual(before);
 });
 
-test("a new member ID has at most 255 characters", async () => {
+test.each(["x", "🌍"])("a new member ID can have 255 copies of %s", async (char) => {
   const { apps, credentials, ids } = await world();
   const add = (length: number) => send(apps.api, {
     method: "POST", path: `/api/v1/workspaces/${ids.workspace}/members`, headers: credentials.owner,
-    body: { userId: "x".repeat(length), role: "viewer" },
+    body: { userId: char.repeat(length), role: "viewer" },
   });
   const refused = await add(256);
   expectProblem(refused, 400, "invalid_request");

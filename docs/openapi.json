@@ -2020,6 +2020,29 @@
           "upstream"
         ]
       },
+      "CreateCompatMountRule": {
+        "type": "object",
+        "properties": {
+          "prefix": {
+            "type": "string"
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8
+          },
+          "strip": {
+            "$ref": "#/components/schemas/CompatStripRule"
+          }
+        },
+        "required": [
+          "prefix",
+          "depth",
+          "strip"
+        ],
+        "additionalProperties": false,
+        "description": "How a key maps to the folder that names one asset: `depth` path segments after `prefix`."
+      },
       "CreateCompatBucketRequest": {
         "type": "object",
         "properties": {
@@ -2028,27 +2051,7 @@
             "description": "GCS bucket name rules: 3 to 63 lowercase letters, digits, '-', '_' and '.'. Unique across the server."
           },
           "mount": {
-            "type": "object",
-            "properties": {
-              "prefix": {
-                "type": "string"
-              },
-              "depth": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 8
-              },
-              "strip": {
-                "$ref": "#/components/schemas/CompatStripRule"
-              }
-            },
-            "required": [
-              "prefix",
-              "depth",
-              "strip"
-            ],
-            "additionalProperties": false,
-            "description": "How a key maps to the folder that names one asset: `depth` path segments after `prefix`."
+            "$ref": "#/components/schemas/CreateCompatMountRule"
           },
           "defaultObjectAccess": {
             "$ref": "#/components/schemas/CompatObjectAccess"

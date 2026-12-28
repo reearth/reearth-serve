@@ -3,7 +3,7 @@ import { describeRoute } from "hono-openapi";
 import { param } from "../../request";
 import type { AppEnv } from "../../types";
 import { invalidRequest, problem } from "../../errors";
-import type { UploadPart } from "../model";
+import type { AssetMetadata, UploadPart } from "../model";
 import { toUploadResponse, toVersionResponse } from "../response";
 import { isOriginal, usageScopes } from "../usecase/shared";
 import { assetUploadResult } from "../usecase/complete-upload-session";
@@ -63,23 +63,26 @@ async function completeVersion(c: Context<AppEnv>, session: VersionUploadSession
   return c.json({ ...result, version: toVersionResponse(result.version) }, 201);
 }
 
-async function replayAsset(c: Context<AppEnv>, result: ReturnType<typeof assetUploadResult>) {
+async function canReplayAsset(c: Context<AppEnv>, asset: AssetMetadata) {
   const ctx = accessCtx(c);
-  if (!(await authorizeAsset(ctx, result.asset, "create_asset")).ok ||
-      !(await authorizeAsset(ctx, result.asset, "read_asset")).ok) return nothingToComplete(c);
-
-  return c.json(toUploadResponse(result), 201);
+  return (await authorizeAsset(ctx, asset, "create_asset")).ok && (await authorizeAsset(ctx, asset, "read_asset")).ok;
 }
 
 async function completedUpload(c: Context<AppEnv>, uploadId: string): Promise<Response> {
   if (denyAnonymousUpload(c)) return nothingToComplete(c);
   const version = await c.get("versions").find(uploadId);
+  if (version && isOriginal(version)) return nothingToComplete(c);
+  const asset = await getAssetMetadata(c.get("metadata"), version?.assetId ?? uploadId);
+  if (!asset) return nothingToComplete(c);
+  const allowed = version ? (await authorizeAsset(accessCtx(c), asset, "create_asset")).ok : await canReplayAsset(c, asset);
+  if (!allowed) return nothingToComplete(c);
+
+  const body = await completionParts(c);
+  if (body instanceof Response) return body;
   if (!version) {
-    const asset = await getAssetMetadata(c.get("metadata"), uploadId);
-    return asset ? replayAsset(c, assetUploadResult(asset, c.get("baseUrl"), c.get("siteHostSuffix"))) : nothingToComplete(c);
+    const result = assetUploadResult(asset, c.get("baseUrl"), c.get("siteHostSuffix"));
+    return c.json(toUploadResponse(result), 201);
   }
-  const asset = !isOriginal(version) && await getAssetMetadata(c.get("metadata"), version.assetId);
-  if (!asset || !(await authorizeAsset(accessCtx(c), asset, "create_asset")).ok) return nothingToComplete(c);
   const result = versionUploadResult(version, c.get("baseUrl"), c.get("siteHostSuffix"));
   return c.json({ ...result, version: toVersionResponse(result.version) }, 201);
 }
@@ -153,6 +156,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
     }
 
     const { created, ...upload } = result;
-    return created ? c.json(toUploadResponse(upload), 201) : replayAsset(c, upload);
+    if (!created && !(await canReplayAsset(c, upload.asset))) return nothingToComplete(c);
+    return c.json(toUploadResponse(upload), 201);
   });
 }

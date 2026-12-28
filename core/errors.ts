@@ -65,12 +65,23 @@ export function invalidField(c: Context, field: string, detail: string, code = "
 
 const MAX_UNKNOWN_NAME_LENGTH = 128;
 
+function unknownName(key: string) {
+  if (key.length <= MAX_UNKNOWN_NAME_LENGTH) return key;
+  let prefix = "";
+  let length = 0;
+  for (const char of key) {
+    prefix += char;
+    if (++length === MAX_UNKNOWN_NAME_LENGTH) break;
+  }
+  return prefix;
+}
+
 export function invalidRequest(issues: { path: PropertyKey[]; code: string; message: string; keys?: string[] }[]) {
   const errors = [];
   for (const { path, code, message, keys } of issues) {
     if (code === "unrecognized_keys" && keys) {
       for (const key of keys.slice(0, MAX_FIELD_ERRORS - errors.length)) {
-        const field = [...path, key.slice(0, MAX_UNKNOWN_NAME_LENGTH)].join(".");
+        const field = [...path, unknownName(key)].join(".");
         errors.push({ field, code, detail: "Unknown field." });
       }
     } else {
