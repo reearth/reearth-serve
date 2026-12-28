@@ -5,12 +5,14 @@ import type { ReservedRoom } from "../usage/quota";
  * - `uploading`: a reservation. One upload may write the object, and only that
  *   upload's row may use it.
  * - `ready`: a blob whose bytes are stored and whose hash is confirmed.
+ * - `cancelled`: an upload that no row can come to use, while its link still
+ *   works. It holds its room under a quota like one that is `uploading`.
  * - `retired`: an object no row uses or can come to use, kept for its last
  *   readers and writers.
  * - `deleting`: a sweep is removing the object. Final: the row is dropped once
- *   the object is gone.
+ *   the object is gone, and an upload holds its room until then.
  */
-export type BlobState = "uploading" | "ready" | "retired" | "deleting";
+export type BlobState = "uploading" | "cancelled" | "ready" | "retired" | "deleting";
 
 /**
  * A row of the ledger (`blob_refs`, migration 0013). `scope` and `sha256` name
@@ -31,6 +33,9 @@ export interface BlobRef {
 
 /** An object the sweep has to delete. */
 export type Sweepable = Pick<BlobRef, "key" | "state">;
+
+/** A session's reserved key, and when the links that write it expired. */
+export type ExpiredUpload = { key: string; expiredAt: number };
 
 /**
  * The ledger of stored originals (ADR-017 §3, §5).
@@ -74,6 +79,19 @@ export interface BlobRefStore {
    * index of a classic zip goes with it, whether or not the caller knows of one.
    */
   giveUp(keys: string[], rowId: string, now: number): Promise<void>;
+  /**
+   * Closes `key`, which only the row `rowId` could use: `uploading` becomes
+   * `cancelled`, and `cancelled` and `deleting` stay. True when no row can use
+   * the object any more. False for any other key, and when that row is there: a
+   * release without the ledger writes one and leaves the state as it is.
+   */
+  cancel(key: string, rowId: string, now: number): Promise<boolean>;
+  /**
+   * The sessions that still hold room under a quota although their links
+   * expired at `before` or earlier, in no order. Direct uploads are not among
+   * them: they hold none, and may take longer than that.
+   */
+  listExpiredUploads(before: number, limit: number): Promise<ExpiredUpload[]>;
   /**
    * Take objects nothing references out of use: a row at zero references since
    * `zeroBefore` or earlier becomes `deleting`. Returns the keys taken. A key

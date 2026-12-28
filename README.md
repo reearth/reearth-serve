@@ -237,13 +237,15 @@ Prepare the bucket as follows:
   while `BLOB_STORAGE_ENABLED` is off. Without `s3:ListBucket`, S3 answers 403
   instead of 404 for a missing file, and Serve reports an error.
 - Add a lifecycle rule that aborts incomplete multipart uploads after 2 days or
-  more. Serve does not remove an upload that a client abandons, and upload URLs
+  more. Serve aborts an upload that a client abandons only under a storage
+  quota, and upload URLs
   can be valid for up to 24 hours.
 - If the bucket keeps object versions, add a lifecycle rule that removes
   noncurrent versions. Until it does, files that Serve deleted remain in the
   bucket.
 - A file that was uploaded with a presigned URL but never completed stays in the
-  bucket until the cleanup cron removes it, about a day after the URL expired.
+  bucket until the cleanup cron removes it, about a day after the URL expired,
+  or an hour after it under a storage quota.
 - If browsers use the presigned URLs, add a CORS rule that allows `PUT` from
   your page's origin with the `Content-Type`, `Content-Encoding`,
   `x-amz-checksum-sha256` and `If-None-Match` headers, and exposes `ETag`, which completing a
@@ -273,6 +275,7 @@ A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a large
 | `POST` | `/api/v1/assets/uploads` | Create presigned upload session (`sha256` required unless multipart) |
 | `POST` | `/api/v1/assets/:id/uploads` | Create presigned upload session for a new version of an asset (`sha256` required unless multipart) |
 | `POST` | `/api/v1/assets/uploads/:id/complete` | Complete upload session: answers with the new asset, or with the new version. The file may take `size` bytes, or `size + ceil(size / 7) + 1024` for a gzip upload. A larger one answers `422`, and the cleanup cron deletes it |
+| `DELETE` | `/api/v1/assets/uploads/:id` | Cancel an upload session that will not be completed. `503` when the object store did not confirm the abort of the parts |
 | `POST` | `/api/v1/assets/:id/extract` | Start archive extraction. `409` when its job changed meanwhile, `429` with `Retry-After` when it was started again three times this hour |
 | `POST` | `/api/v1/assets/:id/thumbnails` | Generate the asset's thumbnails again: of the current version, or of the asset when it has no versions. `202` when queued, `501` when this server cannot generate them |
 | `POST` | `/api/v1/assets/:id/versions/:versionId/thumbnails` | Generate one version's thumbnails again |
@@ -565,7 +568,7 @@ To generate thumbnails again, for example when they are missing, send `POST /api
 
 `totalSize` is the bytes of the uploaded files, every version included. Extracted files and thumbnails are not counted, and a file that is stored once by hash counts for each asset and version that has it. So the bucket can hold more or less than this. The field is `null` while nothing has been counted. The lists of projects and workspaces do not have it. Scheduled runs recount all counters, a part in each run, at most once a day.
 
-An operator can limit projects, workspaces and anonymous uploads with the three `STORAGE_QUOTA_*` settings [above](#running-on-node-api-only). All are off by default. An upload that does not fit answers `413` with `{"error":"Storage quota exceeded for this project"}` (or `this workspace`, or `anonymous uploads`). The GCS-compatible API answers its own `413`, and the S3-compatible API `403` with the code `QuotaExceeded`. What is stored already can still be read and deleted. See [ADR-004](./docs/adr/004-storage-usage-tracking.md).
+An operator can limit projects, workspaces and anonymous uploads with the three `STORAGE_QUOTA_*` settings [above](#running-on-node-api-only). All are off by default. An upload that does not fit answers `413` with `{"error":"Storage quota exceeded for this project"}` (or `this workspace`, or `anonymous uploads`). The GCS-compatible API answers its own `413`, and the S3-compatible API `403` with the code `QuotaExceeded`. What is stored already can still be read and deleted. A presigned upload holds the room for its declared size from its start. If nobody completes it, the cleanup gives the room back and deletes the bytes from an hour after its URLs expired, which is at least two hours after the start. An upload in parts that is cancelled gives it back at once. One anonymous upload can hold at most a quarter of the anonymous limit, rounded up. Set a limit only when no release without this rule uses the database, and do not go back to one afterwards. See [ADR-004](./docs/adr/004-storage-usage-tracking.md).
 
 ## Authorization
 

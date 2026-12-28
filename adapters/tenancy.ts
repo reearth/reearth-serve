@@ -1,6 +1,8 @@
 import type { KeyValue } from "../core/kv/port";
 import type { SqlClient } from "../core/sql/port";
+import type { UserCaller } from "../core/auth/types";
 import type { Tenancy } from "../core/tenancy/port";
+import { withServiceClients } from "../core/tenancy/service-clients";
 import { CerbosAuthorizer, type Authorizer } from "../core/auth/authorizer";
 import { logSlowDecisions, type OnDecision } from "../core/auth/decision-log";
 import { SimpleAuthorizer } from "../core/auth/permissions";
@@ -117,7 +119,7 @@ function httpUrl(value: string): URL | null {
 }
 
 export function buildTenancy(config: TenancyConfig, deps: { sql: SqlClient; kv: KeyValue }): Tenancy {
-  const tenancy = buildBackend(config, deps);
+  const tenancy = withServiceClients(buildBackend(config, deps), serviceAuthorizer(config));
   return config.slowDecisionMs === undefined ? tenancy : observed(tenancy, logSlowDecisions(config.slowDecisionMs));
 }
 
@@ -130,7 +132,7 @@ function observed(tenancy: Tenancy, onDecision: OnDecision): Tenancy {
   };
 }
 
-function buildBackend(config: Backend, deps: { sql: SqlClient; kv: KeyValue }): Tenancy {
+function buildBackend(config: Backend, deps: { sql: SqlClient; kv: KeyValue }): Tenancy<UserCaller> {
   switch (config.kind) {
     case "local":
       return new LocalTenancy(deps.sql, new SimpleAuthorizer());
@@ -145,8 +147,8 @@ export function serviceAuthorizer(config: TenancyConfig): Authorizer {
   return config.kind === "cerbos" ? new CerbosAuthorizer(config.endpoint) : new SimpleAuthorizer();
 }
 
-function lazyExternalDirectory(opts: { origin: string; issuer: string; kv: KeyValue }): Tenancy {
-  let loaded: Promise<Tenancy> | null = null;
+function lazyExternalDirectory(opts: { origin: string; issuer: string; kv: KeyValue }): Tenancy<UserCaller> {
+  let loaded: Promise<Tenancy<UserCaller>> | null = null;
   return {
     async enter(caller, options) {
       loaded ??= import("./external-directory").then(

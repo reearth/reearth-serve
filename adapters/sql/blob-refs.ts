@@ -11,7 +11,7 @@ import { detectArchiveFormat } from "../../core/asset/model";
 import type { BlobAdoption, OriginalSource } from "../../core/asset/repository";
 import { containerIndexKey } from "../../core/asset/usecase/shared";
 import { BLOB_GRACE_MS, BLOB_PREFIX, type BlobRefKey, type ClassicKey, type Retirement } from "../../core/blob/model";
-import type { BlobRef, BlobRefStore, BlobState, Sweepable } from "../../core/blob/repository";
+import type { BlobRef, BlobRefStore, BlobState, ExpiredUpload, Sweepable } from "../../core/blob/repository";
 import type { Row, SqlClient, SqlStatement, SqlValue } from "../../core/sql/port";
 import { NO_QUOTAS, type ReservedRoom, type StorageQuotas } from "../../core/usage/quota";
 import { queryAll, queryFirst } from "./helpers";
@@ -94,7 +94,7 @@ function useUp(key: string, now: number, guard: SqlGuard): SqlStatement[] {
 const ON_KNOWN_KEY =
   `ON CONFLICT(key) DO UPDATE SET
      state = 'retired', zero_since = MAX(zero_since, excluded.zero_since), updated_at = excluded.updated_at
-   WHERE state IN ('uploading', 'deleting')`;
+   WHERE state IN ('uploading', 'cancelled', 'deleting')`;
 
 /** Record an object no row uses for deletion after its grace period. */
 function retire({ key, since }: Retirement, now: number, guard: SqlGuard): SqlStatement {
@@ -295,7 +295,7 @@ function unclaimedIndexKey(key: string): string | undefined {
  */
 const RESERVATION_LATENESS_MS = 60 * 60 * 1000;
 
-const SWEEP_STATES = ["deleting", "ready", "retired", "uploading"] as const satisfies readonly BlobState[];
+const SWEEP_STATES = ["deleting", "ready", "retired", "uploading", "cancelled"] as const satisfies readonly BlobState[];
 
 export class SqlBlobRefStore implements BlobRefStore {
   private readonly holds: UploadHolds;
@@ -342,6 +342,20 @@ export class SqlBlobRefStore implements BlobRefStore {
     await this.db.batch(objects.map((key) => retire({ key, since: now }, now, noRow(rowId))));
   }
 
+  async cancel(key: string, rowId: string, now: number): Promise<boolean> {
+    const unused = noRow(rowId)(3);
+    const { rowsAffected } = await this.db.execute(
+      `UPDATE blob_refs SET state = CASE state WHEN 'uploading' THEN 'cancelled' ELSE state END, updated_at = ?2
+         WHERE key = ?1 AND state IN ('uploading', 'cancelled', 'deleting') AND ${unused.sql}`,
+      [key, now, ...unused.args],
+    );
+    return rowsAffected > 0;
+  }
+
+  listExpiredUploads(before: number, limit: number): Promise<ExpiredUpload[]> {
+    return this.holds.expired(before, limit);
+  }
+
   /**
    * The count alone decides by design (it moves with the rows). The lookups
    * are there because this step cannot be undone: a count that is wrong, or a
@@ -353,13 +367,14 @@ export class SqlBlobRefStore implements BlobRefStore {
    */
   async markDeleting(keys: string[], zeroBefore: number, now: number): Promise<string[]> {
     if (keys.length === 0) return [];
-    const [, taken] = await this.db.batch([
+    const results = await this.db.batch([
+      this.holds.dropRetired(SWEEP_KEYS, sweepKeys(keys)),
       {
         sql: `INSERT INTO blob_refs (key, ref_count, state, zero_since, created_at, updated_at)
                 SELECT json_extract(k.value, '$.index'), 0, 'retired', r.zero_since, ?3, ?3
                   FROM json_each(?1) k JOIN blob_refs r ON r.key = json_extract(k.value, '$.key')
                  WHERE json_extract(k.value, '$.index') IS NOT NULL
-                   AND r.ref_count = 0 AND r.state = 'uploading' AND r.zero_since <= ?2 AND r.key NOT IN (${USED_AS_CLASSIC})
+                   AND r.ref_count = 0 AND r.state IN ('uploading', 'cancelled') AND r.zero_since <= ?2 AND r.key NOT IN (${USED_AS_CLASSIC})
               ON CONFLICT(key) DO NOTHING`,
         args: [sweepKeys(keys), zeroBefore, now],
       },
@@ -374,7 +389,7 @@ export class SqlBlobRefStore implements BlobRefStore {
       },
       {
         sql: `DELETE FROM blob_refs
-                WHERE key IN (${SWEEP_KEYS}) AND state IN ('uploading', 'retired') AND zero_since <= ?2
+                WHERE key IN (${SWEEP_KEYS}) AND state IN ('uploading', 'cancelled', 'retired') AND zero_since <= ?2
                   AND key IN (${USED_AS_CLASSIC})`,
         args: [sweepKeys(keys), zeroBefore],
       },
@@ -384,7 +399,7 @@ export class SqlBlobRefStore implements BlobRefStore {
         args: [sweepKeys(keys), zeroBefore, now],
       },
     ]);
-    return taken.rows.map((r) => r.key as string);
+    return results[2]!.rows.map((r) => r.key as string);
   }
 
   async finishDeleting(gone: string[], refused: string[], now: number): Promise<void> {

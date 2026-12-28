@@ -1,17 +1,17 @@
 import type { Authorizer } from "../../core/auth/authorizer";
-import type { AuthUser, VerifiedCaller } from "../../core/auth/types";
+import type { AuthUser, UserCaller } from "../../core/auth/types";
 import type { SqlClient } from "../../core/sql/port";
 import type { Tenancy, TenantScope } from "../../core/tenancy/port";
 import { SqlMemberStore, SqlWorkspaceStore } from "./stores";
 
-export class LocalTenancy implements Tenancy {
+export class LocalTenancy implements Tenancy<UserCaller> {
   private readonly workspaces: SqlWorkspaceStore;
 
   constructor(private readonly sql: SqlClient, private readonly authorizer: Authorizer) {
     this.workspaces = new SqlWorkspaceStore(sql);
   }
 
-  async enter(caller: VerifiedCaller | null): Promise<{ user: AuthUser | null; scope: TenantScope }> {
+  async enter(caller: UserCaller | null): Promise<{ user: AuthUser | null; scope: TenantScope }> {
     const user = caller && { id: caller.sub, sub: caller.sub, email: caller.email, name: caller.name };
     const members = new SqlMemberStore(this.sql, user?.id ?? null);
     return {
@@ -32,7 +32,7 @@ if (import.meta.vitest) {
   const { SimpleAuthorizer } = await import("../../core/auth/permissions");
   const { BearerCredential } = await import("../../core/auth/types");
 
-  const caller: VerifiedCaller = {
+  const caller: UserCaller = {
     kind: "user", sub: "u1", email: { address: "u1@example.test", verified: false }, name: "U1", credential: new BearerCredential("t"),
   };
 

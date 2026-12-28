@@ -1,7 +1,7 @@
 import type { Context } from "hono";
 import { createMiddleware } from "hono/factory";
 import type { AppEnv } from "../types";
-import type { VerifiedCaller } from "../auth/types";
+import type { UserCaller, VerifiedCaller } from "../auth/types";
 import { TenancyUnavailableError, UnknownAccountError, type Tenancy, type TenancyAdmin } from "./port";
 
 export const TENANCY_RETRY_AFTER_SECONDS = 5;
@@ -30,8 +30,11 @@ export function tenancyMiddleware(tenancy: Tenancy) {
 }
 
 export function requireTenancyAdmin(c: Context<AppEnv>): TenancyAdmin | Response {
-  return c.get("tenancy").admin
-    ?? c.json({ error: "Workspaces and members are managed by an external directory" }, 405);
+  return c.get("tenancy").admin ?? c.json({
+    error: c.get("user")?.clientId
+      ? "A service client cannot manage workspaces or members"
+      : "Workspaces and members are managed by an external directory",
+  }, 405);
 }
 
 export function tenancyErrorResponse(err: Error, c: Context<AppEnv>): Response | null {
@@ -50,31 +53,32 @@ if (import.meta.vitest) {
   const { test, expect, vi, describe } = import.meta.vitest;
   const { Hono } = await import("hono");
   const { BearerCredential } = await import("../auth/types");
+  const { withServiceClients } = await import("./service-clients");
 
-  const caller: VerifiedCaller = { kind: "user", sub: "idp-1", credential: new BearerCredential("t0ken") };
+  const caller: UserCaller = { kind: "user", sub: "idp-1", credential: new BearerCredential("t0ken") };
   const stores = { find: vi.fn(), findMany: vi.fn(), list: vi.fn(), listForCaller: vi.fn(), save: vi.fn(), delete: vi.fn() };
   const admin: TenancyAdmin = { workspaces: stores, members: stores };
 
   function fakeTenancy(opts: { fail?: Error; admin?: TenancyAdmin | null } = {}) {
     return {
-      enter: vi.fn(async (who: VerifiedCaller | null) => {
+      enter: vi.fn(async (who: UserCaller | null) => {
         if (who && opts.fail) throw opts.fail;
         return {
           user: who ? { id: `dir-${who.sub}`, sub: who.sub } : null,
           scope: { workspaces: stores, members: stores, authorizer: { check: vi.fn() }, admin: opts.admin === undefined ? admin : opts.admin },
         };
       }),
-    } satisfies Tenancy;
+    } satisfies Tenancy<UserCaller>;
   }
 
-  function appWith(tenancy: Tenancy) {
+  function appWith(tenancy: Tenancy<UserCaller>) {
     const app = new Hono<AppEnv>();
     app.onError((err, c) => tenancyErrorResponse(err, c) ?? c.text("unexpected", 500));
     app.use("*", async (c, next) => {
       c.set("caller", caller);
       await next();
     });
-    app.use("*", tenancyMiddleware(tenancy));
+    app.use("*", tenancyMiddleware(withServiceClients(tenancy, { check: vi.fn() })));
     app.get("/api/v1/me", (c) => c.json({ user: c.get("user") }));
     app.get("/api/v1/health", (c) => c.json({ user: c.get("user") }));
     app.post("/api/v1/workspaces", (c) => {
