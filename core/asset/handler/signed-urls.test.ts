@@ -91,6 +91,20 @@ describe("refusals, in the ADR's order", () => {
     expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
   });
 
+  test.each([
+    ["application/json, text/plain", 415, "unsupported_media_type"],
+    ["application/json,", 415, "unsupported_media_type"],
+    ["application/json; charset=utf-8, text/plain", 400, "invalid_json"],
+  ] as const)("an empty request with Content-Type %s returns %i", async (type, status, code) => {
+    const { app, auth } = await mintFixture();
+    const res = await app.request(`/api/v1/assets/${ASSET_ID}/signed-urls`, {
+      method: "POST", headers: { ...auth, "Content-Type": type },
+    });
+    const body = await expectProblem(res, status, code);
+    if (status === 415) expect(body).toHaveProperty("detail", "Send JSON with Content-Type: application/json.");
+    expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
+  });
+
   test("broken JSON with the right media type is invalid_json", async () => {
     const { app, auth } = await mintFixture();
     const res = await app.request(`/api/v1/assets/${ASSET_ID}/signed-urls`, {
