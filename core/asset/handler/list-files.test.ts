@@ -7,6 +7,7 @@ import { siteFixture } from "../../../adapters/memory/site-fixture";
 import type { MemoryFileStorage } from "../../../adapters/memory/storage";
 import { writeZip } from "../../../adapters/memory/zip";
 import { toArchivePath } from "../../archive";
+import { expectProblem } from "../../errors.testing";
 import type { AssetMetadata } from "../model";
 import { entryLines, filterNdjsonByPrefix } from "./list-files";
 
@@ -21,8 +22,10 @@ async function put(storage: MemoryFileStorage, key: string, bytes: Uint8Array) {
 
 type Listed = Awaited<ReturnType<typeof siteFixture>>;
 
+const files = (f: Listed, query = "") => f.app.request(`/api/v1/assets/${ASSET_ID}/files${query}`, { headers: f.auth });
+
 async function listing(f: Listed, query = "") {
-  const res = await f.app.request(`/api/v1/assets/${ASSET_ID}/files${query}`, { headers: f.auth });
+  const res = await files(f, query);
   expect(res.status).toBe(200);
   expect(res.headers.get("Content-Type")).toContain("application/x-ndjson");
   return (await res.text()).split("\n").filter(Boolean).map((line) => JSON.parse(line));
@@ -108,6 +111,16 @@ describe("GET /api/v1/assets/:id/files on a zip nobody extracted", () => {
     expect(await listing(f)).toEqual(expected);
   });
 
+  test("an empty zip and an unmatched prefix both have a list", async () => {
+    const f = await unextracted("deflate.zip");
+    expect(await listing(f, "?prefix=absent")).toEqual([]);
+    const empty = writeZip([]);
+    const version = f.versions.versions.get(VERSION_ID)!;
+    f.versions.versions.set(VERSION_ID, { ...version, size: empty.length });
+    await put(f.storage, `assets/${ASSET_ID}/v/${VERSION_ID}/deflate.zip`, empty);
+    expect(await listing(f)).toEqual([]);
+  });
+
   test("filters by prefix", async () => {
     const f = await unextracted("deflate.zip");
     expect((await listing(f, "?prefix=dir/sub/")).map((e) => e.path)).toEqual(["dir/sub/c.bin"]);
@@ -139,35 +152,83 @@ describe("GET /api/v1/assets/:id/files on a zip nobody extracted", () => {
     const line = `${JSON.stringify({ path: "first-only.txt", size: 1, contentType: "text/plain" })}\n`;
     await put(f.storage, `assets/${ASSET_ID}/_archive/_manifest.jsonl`, new TextEncoder().encode(line));
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    expect(await listing(f)).toEqual([]);
+    await expectProblem(await files(f), 409, "files_not_ready");
     warn.mockRestore();
   });
 
-  test("answers an empty listing, and says why in the log, when the original is not a zip", async () => {
+  test("reports a pending extraction for a damaged zip", async () => {
     const f = await unextracted("deflate.zip");
     await put(f.storage, `assets/${ASSET_ID}/v/${VERSION_ID}/deflate.zip`, new Uint8Array(zipBytes("deflate.zip").byteLength));
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    expect(await listing(f)).toEqual([]);
+    await expectProblem(await files(f), 409, "files_not_ready");
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("(not-zip)"));
     warn.mockRestore();
   });
 });
 
-test("a zip with too many replaced entries lists nothing until it is extracted, and still serves them", async () => {
+test("a zip with too many replaced entries waits for extraction to list, and still serves them", async () => {
   const f = await unextracted("deflate.zip");
   const names = Array.from({ length: 700 }, (_, i) => `${String(i).padStart(6, "0")}${"x".repeat(60_000)}`);
   const bytes = writeZip([1, 2].flatMap((size) => names.map((name) => ({ name, data: new Uint8Array(size) }))));
   f.versions.versions.set(VERSION_ID, { ...f.versions.versions.get(VERSION_ID)!, size: bytes.byteLength });
   await put(f.storage, `assets/${ASSET_ID}/v/${VERSION_ID}/deflate.zip`, bytes);
+  await put(f.storage, `assets/${ASSET_ID}/v/${VERSION_ID}/_archive/_manifest.jsonl`, new Uint8Array());
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-  expect(await listing(f)).toEqual([]);
+  await expectProblem(await files(f), 409, "files_not_ready");
   expect(warn).toHaveBeenCalledWith(expect.stringContaining("too many replaced entries"));
   warn.mockRestore();
   const served = await f.app.request(`/files/${ASSET_ID}/${names[3]}`, { headers: f.auth });
   expect([served.status, (await served.arrayBuffer()).byteLength]).toEqual([200, 2]);
 }, 60_000);
 
-describe("GET /api/v1/assets/:id/files when the active version cannot be listed in place", () => {
+describe("GET /api/v1/assets/:id/files for the served version", () => {
+  test("a missing in-place zip checks the manifest without reopening the zip", async () => {
+    const f = await unextracted("deflate.zip");
+    const root = `assets/${ASSET_ID}/v/${VERSION_ID}`;
+    await f.storage.delete(`${root}/deflate.zip`);
+    const get = vi.spyOn(f.storage, "get");
+    await expectProblem(await files(f), 409, "files_not_ready");
+    expect(get.mock.calls.map(([key]) => key)).toEqual([`${root}/deflate.zip`, `${root}/_archive/_manifest.jsonl`]);
+  });
+
+  test("a skipped tar has no readable list even while the first upload is pending", async () => {
+    const f = await siteFixture();
+    f.metadata.assets.get(ASSET_ID)!.status = "pending";
+    const version = f.versions.versions.get(VERSION_ID)!;
+    f.versions.versions.set(VERSION_ID, { ...version, archiveFormat: "tar", status: undefined, fileCount: undefined });
+    await expectProblem(await files(f), 409, "files_not_readable");
+  });
+
+  test("the active version supplies the whole list while a newer upload waits", async () => {
+    const f = await unextracted("deflate.zip");
+    f.metadata.assets.get(ASSET_ID)!.activeVersionId = VERSION_ID;
+    const version = f.versions.versions.get(VERSION_ID)!;
+    version.status = "ready";
+    f.versions.versions.set("newer", { ...version, id: "newer", version: 2, archiveFormat: "tar", status: "pending" });
+    expect((await listing(f)).map(e => e.path)).toEqual(golden("deflate.zip").map(e => e.path));
+  });
+
+  test("an unavailable list stays hidden before any storage read", async () => {
+    const f = await siteFixture();
+    const get = vi.spyOn(f.storage, "get");
+    const read = (id: string) => f.app.request(`/api/v1/assets/${id}/files`);
+    const hidden = await read(ASSET_ID);
+    const missing = await read("a123456789abcdef");
+    expect(hidden.status).toBe(404);
+    expect(await hidden.text()).toBe(await missing.text());
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  test.each(["manifest", "original"])("a store failure reading the %s is a server error", async part => {
+    const f = await unextracted("deflate.zip");
+    const get = vi.spyOn(f.storage, "get");
+    if (part === "manifest") f.versions.versions.get(VERSION_ID)!.status = "ready";
+    get.mockRejectedValueOnce(new Error("store unavailable"));
+    const res = await files(f);
+    expect(res.status).toBe(500);
+    expect(await res.json()).toMatchObject({ code: "internal_error", detail: "Internal server error." });
+  });
+
   async function overFirstUpload(activeName: string, activeBytes: Uint8Array, archiveFormat: "zip" | "tar.gz") {
     const f = await unextracted("deflate.zip");
     const asset = f.metadata.assets.get(ASSET_ID)!;
@@ -179,16 +240,16 @@ describe("GET /api/v1/assets/:id/files when the active version cannot be listed 
     return f;
   }
 
-  test("a corrupt zip lists nothing, not the first upload's files", async () => {
+  test("a corrupt zip waits for its own extraction", async () => {
     const f = await overFirstUpload("broken.zip", new Uint8Array(400), "zip");
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    expect(await listing(f)).toEqual([]);
+    await expectProblem(await files(f), 409, "files_not_ready");
     warn.mockRestore();
   });
 
-  test("a tar.gz with no manifest lists nothing, not the first upload's files", async () => {
+  test("a tar.gz waits for its own manifest", async () => {
     const f = await overFirstUpload("data.tar.gz", new Uint8Array(400), "tar.gz");
-    expect(await listing(f)).toEqual([]);
+    await expectProblem(await files(f), 409, "files_not_ready");
   });
 
   test("a manifest the extractor wrote under the asset's own prefix still answers", async () => {
@@ -199,15 +260,16 @@ describe("GET /api/v1/assets/:id/files when the active version cannot be listed 
   });
 });
 
-test("an extracted archive's manifest still answers first, byte for byte", async () => {
+test("a zip switches to its manifest when extraction finishes", async () => {
   const f = await unextracted("deflate.zip");
   const manifest = JSON.stringify({
     path: "a.txt", size: 6600, contentType: "text/plain; charset=utf-8",
     hash: "md5:00112233445566778899aabbccddeeff", sha256: "a".repeat(64), integrity: "verified",
   }) + "\n";
   await f.storage.put(`assets/${ASSET_ID}/v/${VERSION_ID}/_archive/_manifest.jsonl`, new Blob([manifest]).stream(), "application/x-ndjson", manifest.length);
-  const res = await f.app.request(`/api/v1/assets/${ASSET_ID}/files`, { headers: f.auth });
-  expect(await res.text()).toBe(manifest);
+  expect(await listing(f)).toHaveLength(golden("deflate.zip").length);
+  f.versions.versions.get(VERSION_ID)!.status = "ready";
+  expect(await (await files(f)).text()).toBe(manifest);
 });
 
 test("a listing that fails part way breaks off, and does not end as a complete one", async () => {
@@ -243,7 +305,7 @@ describe("the filter of a stored list", () => {
   const [a, b, c, d] = [line("dir/a.txt"), line("other/dir/b.txt"), line("dir/日本.txt"), line("dir/d.txt")];
   const broken = '{"path":"dir/broken';
   const noPath = '{"size":1}';
-  const stored = [a, "", b, broken, noPath, c, d].join("\n");
+  const stored = [a, "", b, c, d].join("\n");
   const inBlocksOf = (text: string, size: number) =>
     Array.from({ length: Math.ceil(text.length / size) }, (_, i) => text.slice(i * size, (i + 1) * size));
 
@@ -260,7 +322,7 @@ describe("the filter of a stored list", () => {
   }
 
   test.each([
-    ["everything as stored, broken lines too, without the empty ones", "", false, [a, b, broken, noPath, c, d], []],
+    ["all nonempty lines", "", false, [a, b, c, d], []],
     ["the readable lines under a prefix", "dir/", false, [a, c, d], []],
     ["the readable lines, when somebody asks for the paths", "", true, [a, b, c, d], ["dir/a.txt", "other/dir/b.txt", "dir/日本.txt", "dir/d.txt"]],
     ["both a prefix and the paths under it", "dir/", true, [a, c, d], ["dir/a.txt", "dir/日本.txt", "dir/d.txt"]],
@@ -274,6 +336,19 @@ describe("the filter of a stored list", () => {
         expect([size, pieces.join(""), told]).toEqual([size, want, paths]);
       }
     }
+  });
+
+  test.each(["", "dir/", "none/"])("an incomplete entry breaks the list with prefix %s", async prefix => {
+    await expect(filtered([a, "\n", broken], prefix)).rejects.toThrow("Invalid file list entry");
+    await expect(filtered([a, "\n", noPath, "\n", b], prefix, vi.fn())).rejects.toThrow("Invalid file list entry");
+  });
+
+  test("only an unfiltered block passes a damaged line through to the client", async () => {
+    const block = [a, broken, b, ""].join("\n");
+    expect(await filtered([block], "")).toEqual([block]);
+    await expect(filtered([block], "dir/")).rejects.toThrow("Invalid file list entry");
+    await expect(filtered([block], "", vi.fn())).rejects.toThrow("Invalid file list entry");
+    await expect(filtered(['{"path":"partial"}'], "")).rejects.toThrow("Invalid file list entry");
   });
 
   test("hands on the lines of a block as one piece, and no empty piece", async () => {

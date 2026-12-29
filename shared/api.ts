@@ -672,6 +672,7 @@ export const ERROR_CODES = {
   invalid_parts: 400, checksum_mismatch: 422, upload_under_verification: 409, verification_stopped: 409, blob_unavailable: 409,
   route_not_found: 404, method_not_allowed: 405, invalid_json: 400, invalid_request: 400,
   body_incomplete: 400, body_timeout: 408, body_too_large: 413, server_busy: 503, internal_error: 500,
+  files_not_ready: 409, files_not_readable: 409,
 } as const satisfies Record<string, number>;
 
 export const MAX_FIELD_ERRORS = 20;
