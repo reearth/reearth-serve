@@ -1,3 +1,4 @@
+import { expectProblem } from "../../core/errors.testing";
 // Two writers of one job's state, where the second one read the state before
 // the first one wrote it.
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -207,7 +208,7 @@ describe("an extract request for an asset that changes meanwhile", () => {
       const updatedAt = Date.now();
       vi.setSystemTime(updatedAt + offset);
       between(() => handleScheduled(runtime.deps));
-      expect((await extract()).status).toBe(409);
+      await expectProblem(await extract(), 409, "concurrent_change");
       expect(await state()).toEqual(["completed", "ready"]);
       expect((await runtime.deps.jobs.find("a1"))?.updatedAt).toBe(updatedAt + advance);
       expect((await runtime.deps.metadata.find("a1"))?.fileCount).toBe(3);
@@ -229,7 +230,8 @@ describe("an extract request for an asset that changes meanwhile", () => {
 
   test("leaves an extraction as it is that completed between the two reads", async () => {
     betweenReads(() => report({ status: "completed", fileCount: 3 }));
-    expect((await extract()).status).toBe(400);
+    const problem = await expectProblem(await extract(), 409, "already_extracted");
+    expect(problem).toMatchObject({ detail: "The asset's first upload was already extracted." });
     expect(await runtime.deps.metadata.find("a1")).toMatchObject({ status: "ready", fileCount: 3 });
     expect((await runtime.deps.jobs.find("a1"))?.status).toBe("completed");
     expect(sent).toEqual([]);
@@ -257,7 +259,7 @@ describe("an extract request for an asset that changes meanwhile", () => {
     else await runtime.deps.jobs.save({ ...(await runtime.deps.jobs.find("a1"))!, status: "failed" });
     const before = await runtime.deps.jobs.find("a1");
     deleteBeforeSave();
-    expect((await extract()).status).toBe(409);
+    await expectProblem(await extract(), 409, "concurrent_change");
     expect(await runtime.deps.jobs.find("a1")).toEqual(before);
     expect(sent).toEqual([]);
   });

@@ -1,4 +1,4 @@
-import { withDetail } from "../../errors.testing";
+import { expectProblem, withDetail } from "../../errors.testing";
 /**
  * `POST /api/v1/assets/{id}/signed-urls` through the real app (ADR-014 §4
  * Mint): the check order, the response, and the route's CORS.
@@ -67,27 +67,36 @@ describe("a member", () => {
 describe("refusals, in the ADR's order", () => {
   test("no codec is 501 before the body or the caller is looked at", async () => {
     const { mint } = await mintFixture({ deps: { deliveryTokens: null } });
-    expect((await mint(ASSET_ID, { expiresIn: 1 }, {})).status).toBe(501);
+    await expectProblem(await mint(ASSET_ID, { expiresIn: 1 }, {}), 501, "delivery_tokens_unavailable");
   });
 
   test("an invalid body is 400 before the caller is looked at", async () => {
     const { mint } = await mintFixture();
     const stranger = { Authorization: `Bearer ${await token("stranger")}` };
     for (const body of [{ expiresIn: 59 }, { expiresIn: 604_801 }, { expiresIn: 60.5 }, { prefix: "tiles/../x" }, { prefix: "a\\b" }]) {
-      expect((await mint(ASSET_ID, body, stranger)).status, JSON.stringify(body)).toBe(400);
+      await expectProblem(await mint(ASSET_ID, body, stranger), 400, "invalid_request", "prefix" in body ? "prefix" : "expiresIn");
     }
     expect((await mint(ASSET_ID, { expiresIn: 60 })).status).toBe(200);
     expect((await mint(ASSET_ID, { expiresIn: 604_800 })).status).toBe(200);
   });
 
-  test("a body that is not JSON is 400, not a default token", async () => {
+  test("a non-JSON media type identifies the Content-Type header", async () => {
     const { app, auth } = await mintFixture();
     const res = await app.request(`/api/v1/assets/${ASSET_ID}/signed-urls`, {
       method: "POST",
       headers: { ...auth, "Content-Type": "text/plain" },
       body: JSON.stringify({ prefix: "tiles/" }),
     });
-    expect(res.status).toBe(400);
+    const problem = await expectProblem(res, 400, "invalid_request", "Content-Type");
+    expect(problem).toMatchObject({ errors: [{ code: "invalid_format" }] });
+  });
+
+  test("broken JSON with the right media type is invalid_json", async () => {
+    const { app, auth } = await mintFixture();
+    const res = await app.request(`/api/v1/assets/${ASSET_ID}/signed-urls`, {
+      method: "POST", headers: { ...auth, "Content-Type": "application/json" }, body: "{",
+    });
+    await expectProblem(res, 400, "invalid_json");
   });
 
   test("no body at all mints with the defaults", async () => {
@@ -106,17 +115,39 @@ describe("refusals, in the ADR's order", () => {
     }
   });
 
-  test("a password asset is 400", async () => {
+  test.each([{}, { versionId: VERSION_ID }, { versionId: "ffffffffffffffff" }])("a password asset refuses a token for %j", async (body) => {
     const { mint, metadata } = await mintFixture();
     await protect(metadata, ASSET_ID, "correct-horse-battery");
-    expect((await mint(ASSET_ID, {})).status).toBe(400);
+    await expectProblem(await mint(ASSET_ID, body), 400, "asset_password_protected");
   });
 
-  test("a versionId that is not a version of the asset, or differs from the URL's, is 400", async () => {
+  test("missing versions and versions of another asset return identical 404 responses", async () => {
     const { mint } = await mintFixture();
-    expect((await mint(ASSET_ID, { versionId: "ffffffffffffffff" })).status).toBe(400);
-    expect((await mint(SINGLE_FILE_ID, { versionId: VERSION_ID })).status).toBe(400);
-    expect((await mint(VERSION_ID, { versionId: "ffffffffffffffff" })).status).toBe(400);
+    const missing = await mint(SINGLE_FILE_ID, { versionId: "ffffffffffffffff" });
+    const foreign = await mint(SINGLE_FILE_ID, { versionId: VERSION_ID });
+    for (const res of [missing, foreign]) {
+      expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
+      await expectProblem(res.clone(), 404, "version_not_found");
+    }
+    expect(await foreign.arrayBuffer()).toEqual(await missing.arrayBuffer());
+  });
+
+  test("the caller needs access before the server looks up the requested version", async () => {
+    const { mint, versions } = await mintFixture();
+    const find = vi.spyOn(versions, "find");
+    const stranger = { Authorization: `Bearer ${await token("stranger")}` };
+    const res = await mint(SINGLE_FILE_ID, { versionId: VERSION_ID }, stranger);
+    await expectProblem(res, 404, "asset_not_found");
+    expect(find).not.toHaveBeenCalled();
+  });
+
+  test("a different version of the same asset conflicts with the URL", async () => {
+    const { mint, versions } = await mintFixture();
+    const other = "ffffffffffffffff";
+    versions.versions.set(other, { ...versions.versions.get(VERSION_ID)!, id: other, version: 2 });
+    const res = await mint(VERSION_ID, { versionId: other });
+    expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
+    await expectProblem(res, 400, "invalid_request", "versionId");
   });
 });
 

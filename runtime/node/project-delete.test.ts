@@ -123,7 +123,7 @@ describe.each([["sql", sqlDeps], ["memory", memoryDeps]] as const)("project dele
     const refused = await f.deleteProject();
 
     expect(refused.status).toBe(409);
-    expect(await refused.json()).toEqual(withDetail("Project still has assets"));
+    expect(await refused.json()).toEqual(withDetail("Project still has assets", 409, "project_not_empty"));
     expect((await f.call("GET", `/api/v1/projects/${PROJECT}`)).status).toBe(200);
     expect((await f.assets()).map((a) => a.id)).toEqual([asset.id]);
     expect(await f.deps.compat.listBuckets(PROJECT)).toHaveLength(1);

@@ -206,7 +206,7 @@ describe("uploads against a project quota of 100 bytes", () => {
     await arrive(uploadId, 50);
     // Two at once, and one more: the hold ends once.
     await Promise.all([1, 2].map(() => call("POST", `/assets/uploads/${uploadId}/complete`)));
-    expect((await call("POST", `/assets/uploads/${uploadId}/complete`)).status).toBe(404);
+    expect((await call("POST", `/assets/uploads/${uploadId}/complete`)).status).toBe(201);
     expect(await usage()).toEqual([70, 2]);
     expect(await upload(31)).toMatchObject(REFUSED);
     expect((await upload(30)).status).toBe(201);

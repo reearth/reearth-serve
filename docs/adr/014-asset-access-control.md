@@ -193,7 +193,10 @@ The route answers the first failing check, in this order:
 3. A caller without `read_asset` on the asset is `404` through
    `deniedResponse`, the same answer as a missing ID.
 4. A `password` asset is `400`.
-5. A `versionId` that is not a version of the asset is `400`.
+5. An unknown `versionId` and one belonging to another asset both return
+   `404 version_not_found`.
+6. If the URL and body name different versions of the same asset, the
+   answer is `400 invalid_request` on `versionId`.
 
 Public and restricted assets mint, so a token minted before a switch to
 `restricted` works after it. The response is

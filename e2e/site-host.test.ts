@@ -201,14 +201,22 @@ describe.skipIf(!SUFFIX)("site hosts", () => {
     expect(archive.status).toBe(200);
     expect(archive.body).toContain("not really a zip");
 
+    const reserved = await fetch(`${BASE}/api/v1/assets/${assetId}/hosts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ hostname: "www" }),
+    });
+    expect(reserved.status).toBe(400);
+    expect(await reserved.json()).toMatchObject({ code: "name_reserved", detail: "name is reserved" });
+
     // The name is taken now.
     const again = await fetch(`${BASE}/api/v1/assets/${assetId}/hosts`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify({ hostname: name }),
     });
-    expect(again.status).toBe(400);
-    expect((await again.json() as { detail: string }).detail).toBe("name is taken");
+    expect(again.status).toBe(409);
+    expect(await again.json()).toMatchObject({ code: "name_taken", detail: "name is taken" });
 
     const listed = await fetch(`${BASE}/api/v1/assets/${assetId}/hosts`, {
       headers: { Authorization: `Bearer ${token}` },
@@ -232,8 +240,8 @@ describe.skipIf(!SUFFIX)("site hosts", () => {
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify({ hostname: name }),
     });
-    expect(reclaim.status).toBe(400);
-    expect((await reclaim.json() as { detail: string }).detail).toMatch(/on cooldown until/);
+    expect(reclaim.status).toBe(409);
+    expect(await reclaim.json()).toMatchObject({ code: "name_released", detail: expect.stringMatching(/on cooldown until/) });
   });
 
   // ADR-013 B3 through the delete batch (compliance#258 REL-11): deleting the
@@ -263,8 +271,8 @@ describe.skipIf(!SUFFIX)("site hosts", () => {
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify({ hostname: name }),
     });
-    expect(reclaim.status).toBe(400);
-    expect((await reclaim.json() as { detail: string }).detail).toMatch(/on cooldown until/);
+    expect(reclaim.status).toBe(409);
+    expect(await reclaim.json()).toMatchObject({ code: "name_released", detail: expect.stringMatching(/on cooldown until/) });
   });
 
   // Publish state (ADR-013 B3): the name is held either way, so the only thing
@@ -511,7 +519,7 @@ describe.skipIf(!SUFFIX)("site hosts", () => {
     test("a registered domain does not resolve until it is verified", async () => {
       const token = await signToken();
       const projectId = await createProjectForAuth(token, "e2e-custom-unverified");
-      const hostname = `unverified-${Date.now().toString(36)}.example.jp`;
+      const hostname = `unverified-${Date.now().toString(36)}.serve-e2e.test`;
       const { body } = await registerCustom(token, projectId, hostname);
 
       expect(body.host.kind).toBe("custom");
@@ -537,7 +545,7 @@ describe.skipIf(!SUFFIX)("site hosts", () => {
     test.skipIf(!MOCK_DOH)("the TXT record verifies the domain and it starts serving", async () => {
       const token = await signToken();
       const projectId = await createProjectForAuth(token, "e2e-custom-verify");
-      const hostname = `verified-${Date.now().toString(36)}.example.jp`;
+      const hostname = `verified-${Date.now().toString(36)}.serve-e2e.test`;
       const { assetId, body } = await registerCustom(token, projectId, hostname);
 
       const verify = () => fetch(
@@ -595,7 +603,7 @@ describe.skipIf(!SUFFIX)("site hosts", () => {
       const token = await signToken();
       const projectId = await createProjectForAuth(token, "e2e-custom-cli");
       const { assetId } = await claimedSite(token, projectId, "e2e-custom-cli");
-      const hostname = `cli-${Date.now().toString(36)}.example.jp`;
+      const hostname = `cli-${Date.now().toString(36)}.serve-e2e.test`;
 
       const configDir = mkdtempSync(join(tmpdir(), "serve-e2e-custom-config-"));
       writeFileSync(

@@ -3191,7 +3191,7 @@
         }
       },
       "MembershipChanged": {
-        "description": "The membership changed meanwhile",
+        "description": "The last owner must remain, or the membership changed meanwhile",
         "content": {
           "application/problem+json": {
             "schema": {
@@ -3241,7 +3241,7 @@
         }
       },
       "StorageCapacityExceeded": {
-        "description": "Upload exceeds storage capacity or a storage quota",
+        "description": "The server has insufficient storage space (`storage_capacity_exceeded`), or the upload exceeds a project, workspace or anonymous storage quota (`storage_quota_exceeded`).",
         "content": {
           "application/problem+json": {
             "schema": {
@@ -3282,6 +3282,16 @@
       },
       "ProjectOrWebhookNotFound": {
         "description": "Project or webhook not found",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "VerificationLimit": {
+        "description": "Too many verification attempts. Retry-After gives the wait in seconds.",
         "content": {
           "application/problem+json": {
             "schema": {
@@ -3331,7 +3341,7 @@
         }
       },
       "TenancyUnavailable": {
-        "description": "Authorization service unavailable",
+        "description": "Authorization service unavailable (`authorization_unavailable`)",
         "headers": {
           "Retry-After": {
             "description": "Seconds to wait before retrying",
@@ -3527,7 +3537,7 @@
             }
           },
           "400": {
-            "description": "Bad request (invalid body, no `sha256` for a single PUT, or X-Project-Id missing for an authenticated caller)",
+            "description": "Invalid JSON (`invalid_json`), invalid fields including a missing single PUT hash (`invalid_request`), or missing X-Project-Id (`project_required`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3553,7 +3563,7 @@
             }
           },
           "501": {
-            "description": "Presigned uploads not available",
+            "description": "Presigned uploads not available (`presigned_uploads_unavailable`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3575,7 +3585,7 @@
           "Assets"
         ],
         "summary": "Complete upload session",
-        "description": "Confirm the upload and create the asset, or the version when the session came from `POST /api/v1/assets/{id}/uploads`. For multipart uploads, send parts with ETags in JSON body. Completing a version's session again returns the same version. An upload whose content is refused (`400` or `422`) cannot be completed any more. Later calls get the same answer while the server has a record of the refusal. Without one, the file is checked again if the upload is still open, and the answer is `404` if it is not. Under a storage quota, an upload in parts then gives its room back as soon as its file is deleted, and an upload of a single file from an hour after its URL expired.",
+        "description": "Confirm the upload and create the asset, or the version when the session came from `POST /api/v1/assets/{id}/uploads`. For multipart uploads, send parts with ETags in JSON body. Repeat completion to get the same version or the current asset. An asset retry requires both create and read access. Correct the parts and retry after `400 invalid_parts`. An upload whose content is refused (`400` or `422`) cannot be completed any more. Later calls get the same answer while the server has a record of the refusal. Without one, the file is checked again if the upload is still open, and the answer is `404` if it is not. Under a storage quota, an upload in parts then gives its room back as soon as its file is deleted, and an upload of a single file from an hour after its URL expired.",
         "requestBody": {
           "required": false,
           "description": "Only read when Content-Type is application/json. Required for multipart sessions.",
@@ -3666,7 +3676,7 @@
             }
           },
           "400": {
-            "description": "The body is not valid, or the uploaded content is labelled gzip but is not gzip data. Such an upload is discarded",
+            "description": "Malformed JSON (`invalid_json`), an invalid body field (`invalid_request`), rejected parts (`invalid_parts`), or invalid gzip data (`not_gzip`). Invalid gzip data ends the upload.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3676,7 +3686,7 @@
             }
           },
           "404": {
-            "description": "Upload session not found, the caller may not complete it, or the file has not arrived",
+            "description": "Upload session not found, the caller may not complete it, or the file has not arrived (`upload_not_found`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3696,7 +3706,7 @@
             }
           },
           "413": {
-            "description": "The request body is too large, or the upload exceeds a storage quota. The session stays open, so completing it again works once space is freed.",
+            "description": "The request body is too large, or the upload exceeds a storage quota (`body_too_large`, `storage_quota_exceeded`). The session stays open, so completing it again works once space is freed.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3706,7 +3716,7 @@
             }
           },
           "422": {
-            "description": "The uploaded bytes do not match the declared SHA-256, or there are more of them than the declared size. No asset or version was created",
+            "description": "The uploaded bytes do not match the declared SHA-256 (`checksum_mismatch`), or there are more of them than the declared size (`declared_size_exceeded`). No asset or version was created",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3742,7 +3752,7 @@
             "$ref": "#/components/responses/UploadSessionNotFound"
           },
           "503": {
-            "description": "The object store did not confirm that it ended the upload. Cancel it again later; otherwise it ends by itself after its URLs expire",
+            "description": "The object store did not confirm that it ended the upload (`upload_cancel_unconfirmed`). Cancel it again later or let it expire. Authorization may also be unavailable (`authorization_unavailable`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3859,7 +3869,7 @@
             }
           },
           "400": {
-            "description": "Bad request (missing/invalid headers, or X-Project-Id missing for an authenticated caller)",
+            "description": "Invalid headers or body (`invalid_request`), missing X-Project-Id (`project_required`), wrong body length (`content_length_mismatch`), or invalid gzip data (`not_gzip`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4061,7 +4071,7 @@
           "Versions"
         ],
         "summary": "Delete a specific version",
-        "description": "Version 0 is the asset's first upload. Deleting the last later version makes the asset serve it again. The last remaining version cannot be deleted; to withdraw files for good, delete the asset.",
+        "description": "Version 0 is the asset's first upload. Deleting the last later version makes the asset serve it again. The last usable version cannot be deleted; to withdraw files for good, delete the asset. A version does not count as usable while its declared SHA-256 is still being verified.",
         "responses": {
           "204": {
             "description": "Version deleted"
@@ -4070,7 +4080,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "The asset's last version, or a first upload that is still being extracted",
+            "description": "No other version can take its place yet (`last_usable_version`), or extraction of the first upload is queued or running (`extraction_in_progress`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4177,7 +4187,7 @@
           "Assets"
         ],
         "summary": "Claim a site host for an asset",
-        "description": "Claims a name (ADR-013 B2) or registers a custom domain (B5). For `subdomain`, `hostname` may be the bare label or the full host. For `custom` it is the whole hostname the customer owns; the response carries the TXT record to publish and the CNAME target, and the host does not resolve until `POST …/verify` passes. A domain that another project claimed but did not verify can be claimed once this project's TXT record is published; until then the 400 names that record. Project archive assets only; editor or above; 20 active names per project.",
+        "description": "Claims a name (ADR-013 B2) or registers a custom domain (B5). For `subdomain`, `hostname` may be the bare label or the full host. For `custom` it is the whole hostname the customer owns; the response carries the TXT record to publish and the CNAME target, and the host does not resolve until `POST …/verify` passes. A domain that another project claimed but did not verify can be claimed once this project's TXT record is published. Until then the 409 names that record. Project archive assets only; editor or above; 20 active names per project.",
         "responses": {
           "201": {
             "description": "Host claimed",
@@ -4190,7 +4200,7 @@
             }
           },
           "400": {
-            "description": "Invalid, reserved, taken, on cooldown, or claimed by another project and not proven yet",
+            "description": "Invalid or reserved name, or the asset is not an archive in a project",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4202,10 +4212,23 @@
           "404": {
             "$ref": "#/components/responses/AssetNotFound"
           },
+          "409": {
+            "description": "Name taken, on cooldown, or project name limit reached",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
-          "503": {
+          "429": {
+            "$ref": "#/components/responses/VerificationLimit"
+          },
+          "501": {
             "description": "Site hosts are not enabled on this server",
             "content": {
               "application/problem+json": {
@@ -4214,6 +4237,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/TenancyUnavailable"
           }
         },
         "parameters": [
@@ -4406,14 +4432,7 @@
             }
           },
           "429": {
-            "description": "Too many verification attempts",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
+            "$ref": "#/components/responses/VerificationLimit"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -4515,13 +4534,20 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "description": "The asset's first upload is not an archive (`asset_not_archive`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "404": {
             "$ref": "#/components/responses/AssetNotFound"
           },
           "409": {
-            "description": "The extraction job changed meanwhile",
+            "description": "The asset or its job changed during the request (`concurrent_change`), the asset's first upload was already extracted (`already_extracted`), or the first upload was deleted (`original_deleted`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4589,7 +4615,7 @@
             }
           },
           "400": {
-            "description": "Invalid body or prefix, a password-protected asset, or a versionId that is not a version of this asset",
+            "description": "Malformed JSON (`invalid_json`), an invalid Content-Type or field including a `versionId` that conflicts with the URL (`invalid_request`), or a password-protected asset (`asset_password_protected`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4599,13 +4625,20 @@
             }
           },
           "404": {
-            "$ref": "#/components/responses/AssetNotFound"
+            "description": "Asset not found (`asset_not_found`) or the requested `versionId` does not belong to this asset (`version_not_found`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
           "501": {
-            "description": "Delivery tokens are not configured (`DELIVERY_TOKEN_KEYS` unset)",
+            "description": "Delivery tokens are not configured (`delivery_tokens_unavailable`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4889,7 +4922,14 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "description": "Invalid headers or body (`invalid_request`) or invalid gzip data (`not_gzip`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/UploadUnauthorized"
@@ -4937,7 +4977,7 @@
             }
           },
           "400": {
-            "description": "Protection, the SPA fallback or a later expiry is not available for this asset",
+            "description": "Invalid JSON (`invalid_json`) or fields (`invalid_request`), or the change requires an archive (`asset_not_archive`) or a project (`asset_without_project`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4952,8 +4992,8 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
-          "503": {
-            "description": "SIGNING_SECRET not configured (access `password` only)",
+          "501": {
+            "description": "Password protection is not configured (`password_protection_unavailable`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4961,6 +5001,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/TenancyUnavailable"
           }
         },
         "parameters": [
@@ -5157,7 +5200,7 @@
             }
           },
           "400": {
-            "description": "Bad request (invalid body, or no `sha256` for a single PUT)",
+            "description": "Invalid JSON (`invalid_json`) or invalid fields including a missing single PUT hash (`invalid_request`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5193,7 +5236,7 @@
             }
           },
           "501": {
-            "description": "Presigned uploads not available; upload the version with `POST /api/v1/assets/{id}`",
+            "description": "Presigned uploads not available (`presigned_uploads_unavailable`); upload the version with `POST /api/v1/assets/{id}`",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5300,21 +5343,11 @@
               }
             }
           },
-          "400": {
-            "description": "Job already completed, or nothing left to run",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
           "404": {
             "$ref": "#/components/responses/JobNotFound"
           },
           "409": {
-            "description": "The job changed meanwhile",
+            "description": "Job already completed, nothing left to run, or the job changed meanwhile",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6916,9 +6949,6 @@
           "204": {
             "description": "Member removed"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -7806,19 +7836,55 @@
   },
   "x-error-codes": {
     "project_required": 400,
+    "content_length_mismatch": 400,
+    "not_gzip": 400,
+    "asset_password_protected": 400,
+    "asset_not_archive": 400,
+    "asset_without_project": 400,
+    "already_extracted": 409,
+    "original_deleted": 409,
+    "concurrent_change": 409,
+    "last_usable_version": 409,
+    "extraction_in_progress": 409,
+    "storage_capacity_exceeded": 413,
+    "declared_size_exceeded": 422,
+    "presigned_uploads_unavailable": 501,
+    "delivery_tokens_unavailable": 501,
+    "password_protection_unavailable": 501,
+    "upload_cancel_unconfirmed": 503,
+    "workspace_required": 400,
+    "project_not_empty": 409,
+    "workspace_not_empty": 409,
+    "member_exists": 409,
+    "last_owner": 409,
+    "managed_externally": 405,
+    "not_for_service_clients": 405,
+    "job_completed": 409,
+    "nothing_to_run": 409,
+    "rate_limited": 429,
+    "thumbnails_unavailable": 501,
+    "thumbnail_unsupported": 422,
+    "source_missing": 409,
+    "thumbnail_queue_unavailable": 503,
     "limit_reached": 409,
     "name_taken": 409,
-    "rate_limited": 429,
     "cursor_ahead": 400,
     "webhooks_unavailable": 501,
     "webhook_url_refused": 400,
-    "host_lookup_failed": 503,
     "webhook_disabled": 409,
+    "host_lookup_failed": 503,
     "unknown_upstream": 400,
     "bucket_not_empty": 409,
     "bucket_without_upstream": 409,
     "project_without_workspace": 400,
     "storage_api_unavailable": 503,
+    "site_hosts_unavailable": 501,
+    "name_invalid": 400,
+    "name_reserved": 400,
+    "name_released": 409,
+    "domain_not_verified": 409,
+    "previews_unavailable": 400,
+    "not_custom_domain": 400,
     "authentication_required": 401,
     "invalid_token": 401,
     "unknown_account": 401,
@@ -7838,6 +7904,7 @@
     "credential_not_found": 404,
     "storage_quota_exceeded": 413,
     "authorization_unavailable": 503,
+    "invalid_parts": 400,
     "checksum_mismatch": 422,
     "upload_under_verification": 409,
     "verification_stopped": 409,

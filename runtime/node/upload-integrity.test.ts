@@ -1,3 +1,4 @@
+import { expectProblem } from "../../core/errors.testing";
 // Upload integrity end to end through the real routes, SQLite stores (with
 // migration 0012) and the in-memory object store (ADR-017 §1–§2, phase P1a).
 import { createHash } from "node:crypto";
@@ -47,12 +48,37 @@ beforeEach(async () => {
   sessionId = first.headers.get("X-Session-Id")!;
 });
 
+test.each([
+  ["X-Filename", "invalid_type", { "Content-Length": "1" }, "x"],
+  ["X-Filename", "invalid_format", { "X-Filename": "../a", "Content-Length": "1" }, "x"],
+  ["Content-Length", "invalid_type", { "X-Filename": "a" }, "x"],
+  ["Content-Length", "invalid_format", { "X-Filename": "a", "Content-Length": "bad" }, "x"],
+  ["Content-Length", "invalid_format", { "X-Filename": "a", "Content-Length": "-1" }, "x"],
+  ["Content-Length", "invalid_format", { "X-Filename": "a", "Content-Length": "0" }, "x"],
+  ["body", "invalid_type", { "X-Filename": "a", "Content-Length": "1" }, undefined],
+] as const)("%s identifies the field and reports %s for %j", async (field, code, headers, body) => {
+  const res = await app.request("/api/v1/assets", { method: "POST", headers, body });
+  const problem = await expectProblem(res, 400, "invalid_request", field);
+  expect(problem).toMatchObject({ errors: [{ code }] });
+});
+
+test.each(["1", "3"])("two bytes do not match Content-Length %s", async (length) => {
+  const res = await upload("/api/v1/assets", bytes("ab"), "a.txt", { "Content-Length": length });
+  await expectProblem(res, 400, "content_length_mismatch");
+});
+
+test("an upload beyond the store's capacity is refused", async () => {
+  const res = await upload("/api/v1/assets", bytes("a"), "a.txt", { "Content-Length": "4000000000" });
+  await expectProblem(res, 413, "storage_capacity_exceeded");
+});
+
 describe("POST /api/v1/assets with X-Content-SHA256", () => {
   test("a malformed header is 400 and stores nothing", async () => {
     const before = storage().size;
     for (const value of ["abc", "g".repeat(64), "a".repeat(65)]) {
       const res = await upload("/api/v1/assets", bytes("hello"), "a.txt", { "X-Content-SHA256": value });
-      expect(res.status, value).toBe(400);
+      const problem = await expectProblem(res, 400, "invalid_request", "X-Content-SHA256");
+      expect(problem).toMatchObject({ errors: [{ code: "invalid_format" }] });
     }
     expect(storage().size).toBe(before);
     expect(await assetCount()).toBe(1);
@@ -98,6 +124,11 @@ describe("POST /api/v1/assets/:id (new version) with X-Content-SHA256", () => {
     assetId = ((await res.json()) as { asset: { id: string } }).asset.id;
   });
 
+  test("a version beyond the store's capacity is refused", async () => {
+    const res = await upload(`/api/v1/assets/${assetId}`, bytes("a"), "a.txt", { "Content-Length": "4000000000" });
+    await expectProblem(res, 413, "storage_capacity_exceeded");
+  });
+
   test("a matching declared hash is recorded on the version", async () => {
     const body = bytes("v2 body");
     const res = await upload(`/api/v1/assets/${assetId}`, body, "a.txt", { "X-Content-SHA256": sha256(body) });
@@ -121,7 +152,8 @@ describe("POST /api/v1/assets/:id (new version) with X-Content-SHA256", () => {
 
   test("a malformed header is 400", async () => {
     const res = await upload(`/api/v1/assets/${assetId}`, bytes("v2"), "a.txt", { "X-Content-SHA256": "nope" });
-    expect(res.status).toBe(400);
+    const problem = await expectProblem(res, 400, "invalid_request", "X-Content-SHA256");
+    expect(problem).toMatchObject({ errors: [{ code: "invalid_format" }] });
   });
 
   test("without a declaration the version records the computed hash", async () => {

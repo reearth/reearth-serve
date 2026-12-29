@@ -12,7 +12,7 @@ import {
   SINGLE_FILE_ID, VERSION_ID,
 } from "../../adapters/memory/fixture";
 import { siteFixture, SUFFIX } from "../../adapters/memory/site-fixture";
-import { withDetail } from "../errors.testing";
+import { expectProblem, withDetail } from "../errors.testing";
 import { checkSpaChange } from "../asset/usecase";
 import type { AssetMetadata } from "../asset/model";
 import { looksLikeAssetPath } from "./locate";
@@ -309,8 +309,7 @@ describe("PATCH /api/v1/assets/:id { spa }", () => {
   test("site (archive) assets only", async () => {
     const { app, auth } = await siteFixture();
     const res = await patchAsset(app, auth, SINGLE_FILE_ID, { spa: true });
-    expect(res.status).toBe(400);
-    expect(await res.json()).toEqual(withDetail("SPA fallback is available for site (archive) assets only"));
+    expect(await expectProblem(res, 400, "asset_not_archive")).toEqual(withDetail("SPA fallback is available for site (archive) assets only"));
   });
 
   test("turning it off is allowed on any asset", async () => {
@@ -326,7 +325,7 @@ describe("PATCH /api/v1/assets/:id { spa }", () => {
     const demo = metadata.assets.get(ASSET_ID)!;
     expect(demo.projectId).toBeUndefined();
     expect(checkSpaChange(demo as AssetMetadata, true)).toEqual({
-      ok: false, status: 400, error: "SPA fallback requires a project asset",
+      ok: false, code: "asset_without_project", detail: "SPA fallback requires a project asset",
     });
   });
 

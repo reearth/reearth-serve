@@ -8,6 +8,7 @@
  * reserve words in, and `map.city.example.jp` is not.
  */
 
+import type { Refusal } from "../errors";
 import type { SiteHost } from "./repository";
 
 /** The label the TXT record is published under. */
@@ -33,7 +34,10 @@ export const CUSTOM_HOST_ERRORS = {
 
 export type CustomHostCheck =
   | { ok: true; hostname: string }
-  | { ok: false; error: string };
+  | Refusal;
+
+const invalid: Refusal = { ok: false, code: "name_invalid", detail: CUSTOM_HOST_ERRORS.format };
+const reserved: Refusal = { ok: false, code: "name_reserved", detail: CUSTOM_HOST_ERRORS.reserved };
 
 const LABEL = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
 
@@ -54,27 +58,23 @@ export function validateCustomHostname(
   // header never carries one, so the row must not either.
   const hostname = input.trim().toLowerCase().replace(/\.$/, "");
 
-  if (hostname.length < 1 || hostname.length > 253) return bad(CUSTOM_HOST_ERRORS.format);
+  if (hostname.length < 1 || hostname.length > 253) return invalid;
   const labels = hostname.split(".");
   // A single label is a host on somebody's internal network, not a domain the
   // public internet can reach, and it cannot carry a `_verify` record we can
   // read.
-  if (labels.length < 2) return bad(CUSTOM_HOST_ERRORS.format);
+  if (labels.length < 2) return invalid;
   if (labels.some((label) => label.length < 1 || label.length > 63 || !LABEL.test(label))) {
-    return bad(CUSTOM_HOST_ERRORS.format);
+    return invalid;
   }
 
-  if (opts.suffix && hostname.endsWith(opts.suffix)) return bad(CUSTOM_HOST_ERRORS.reserved);
+  if (opts.suffix && hostname.endsWith(opts.suffix)) return reserved;
   // The suffix without its leading dot is the wildcard's own parent; a row for
   // it would answer on the zone apex.
-  if (opts.suffix && hostname === opts.suffix.slice(1)) return bad(CUSTOM_HOST_ERRORS.reserved);
-  if (opts.apexHost && hostname === opts.apexHost.toLowerCase()) return bad(CUSTOM_HOST_ERRORS.reserved);
+  if (opts.suffix && hostname === opts.suffix.slice(1)) return reserved;
+  if (opts.apexHost && hostname === opts.apexHost.toLowerCase()) return reserved;
 
   return { ok: true, hostname };
-}
-
-function bad(error: string): CustomHostCheck {
-  return { ok: false, error };
 }
 
 /** `_reearth-serve-verify.map.city.example.jp` */
@@ -128,7 +128,9 @@ if (import.meta.vitest) {
     validateCustomHostname(input, { suffix: SUFFIX, apexHost: "serve.example.com" });
   const errorOf = (input: string) => {
     const r = check(input);
-    return r.ok ? null : r.error;
+    if (r.ok) return null;
+    expect(r.code).toBe(r.detail === CUSTOM_HOST_ERRORS.format ? "name_invalid" : "name_reserved");
+    return r.detail;
   };
 
   describe("validateCustomHostname accepts", () => {
@@ -184,7 +186,7 @@ if (import.meta.vitest) {
       expect(errorOf("serve.example.com")).toBe(CUSTOM_HOST_ERRORS.reserved);
       expect(
         validateCustomHostname("api.example.com", { apexHost: "api.example.com" }),
-      ).toEqual({ ok: false, error: CUSTOM_HOST_ERRORS.reserved });
+      ).toEqual({ ok: false, code: "name_reserved", detail: CUSTOM_HOST_ERRORS.reserved });
     });
 
     test("but a lookalike that merely starts the same is fine", () => {

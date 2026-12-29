@@ -16,7 +16,7 @@
  * update), so a viewer can list names but not claim or release one.
  */
 
-import { notFoundResponse, problem } from "../errors";
+import { notFoundResponse, problem, type Refusal } from "../errors";
 import type { Hono } from "hono";
 import { jsonError } from "../openapi";
 import { describeRoute, resolver } from "hono-openapi";
@@ -29,7 +29,7 @@ import type { SiteHost as SiteHostRow } from "./repository";
 import {
   claimSiteHost, cnameTarget, getAssetSiteHost, listAssetSiteHosts,
   listProjectSiteHosts, refreshCertificateStatus, releaseSiteHost, siteHostUrl,
-  updateSiteHost, verifySiteHost, type SiteHostDeps,
+  updateSiteHost, verifySiteHost, VERIFY_ATTEMPT_WINDOW_SECONDS, type SiteHostDeps,
 } from "./usecase";
 import { customHostInstructions, type CustomHostInstructions } from "./custom";
 import type { SiteHost as SiteHostDto } from "../../shared/api";
@@ -99,6 +99,11 @@ function pendingInstructions(
   return customHostInstructions(host, cnameTarget(deps));
 }
 
+function hostProblem(c: Context<AppEnv>, refusal: Refusal) {
+  if (refusal.code === "rate_limited") c.header("Retry-After", String(VERIFY_ATTEMPT_WINDOW_SECONDS));
+  return problem(c, refusal.code, refusal.detail);
+}
+
 export function registerAssetHostRoutes(app: Hono<AppEnv>) {
   app.get("/:id/hosts",
     describeRoute({
@@ -130,13 +135,15 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
         "hostname the customer owns; the response carries the TXT record to publish and " +
         "the CNAME target, and the host does not resolve until `POST …/verify` passes. " +
         "A domain that another project claimed but did not verify can be claimed once this " +
-        "project's TXT record is published; until then the 400 names that record. " +
+        "project's TXT record is published. Until then the 409 names that record. " +
         "Project archive assets only; editor or above; 20 active names per project.",
       responses: {
         201: { description: "Host claimed", content: { "application/json": { schema: resolver(siteHostResponseSchema) } } },
-        400: jsonError("Invalid, reserved, taken, on cooldown, or claimed by another project and not proven yet"),
+        400: jsonError("Invalid or reserved name, or the asset is not an archive in a project"),
         404: jsonError("Asset not found"),
-        503: jsonError("Site hosts are not enabled on this server"),
+        409: jsonError("Name taken, on cooldown, or project name limit reached"),
+        429: jsonError("Too many verification attempts. Retry-After gives the wait in seconds."),
+        501: jsonError("Site hosts are not enabled on this server"),
       },
     }),
     param(idParamSchema),
@@ -154,7 +161,7 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
         kind: body.kind,
         userId: c.get("user")?.id ?? null,
       });
-      if (!result.ok) return "code" in result ? problem(c, result.code, result.detail) : c.json({ error: result.error }, result.status);
+      if (!result.ok) return hostProblem(c, result);
 
       const host = toSiteHostDto(result.host, c.get("baseUrl"));
       return c.json(
@@ -211,7 +218,7 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
         400: jsonError("Not a custom domain"),
         404: jsonError("Asset or host not found"),
         409: { description: "The verification record was not found", content: { "application/problem+json": { schema: resolver(siteHostVerificationFailedSchema) } } },
-        429: jsonError("Too many verification attempts"),
+        429: jsonError("Too many verification attempts. Retry-After gives the wait in seconds."),
       },
     }),
     param(siteHostParamSchema),
@@ -226,17 +233,9 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
       const deps = siteHostDeps(c);
       const result = await verifySiteHost(deps, { assetId: asset.id, hostname });
       if (!result.ok) {
-        if ("code" in result) return problem(c, result.code, result.detail);
-        // A 409 repeats the instructions: the caller is standing at their DNS
-        // console and should not have to go and fetch the record again.
-        if (result.status === 409) {
-          const row = await getAssetSiteHost(deps, { assetId: asset.id, hostname });
-          return c.json(
-            { error: result.error, ...(row ? customHostInstructions(row, cnameTarget(deps)) : {}) },
-            409,
-          );
-        }
-        return c.json({ error: result.error }, result.status);
+        if (result.code !== "domain_not_verified") return hostProblem(c, result);
+        const row = await getAssetSiteHost(deps, { assetId: asset.id, hostname });
+        return problem(c, result.code, result.detail, row ? customHostInstructions(row, cnameTarget(deps)) : undefined);
       }
 
       const host = toSiteHostDto(result.host, c.get("baseUrl"));
@@ -278,7 +277,7 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
         disabled: body.disabled,
         previews: body.previews,
       });
-      if (!result.ok) return "code" in result ? problem(c, result.code, result.detail) : c.json({ error: result.error }, result.status);
+      if (!result.ok) return problem(c, result.code, result.detail);
 
       const host = toSiteHostDto(result.host, c.get("baseUrl"));
       return c.json({ host, siteUrl: host.url }, 200);

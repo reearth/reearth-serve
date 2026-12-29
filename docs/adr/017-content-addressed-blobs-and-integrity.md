@@ -326,15 +326,19 @@ otherwise have the sweep delete an object in use.
 - **A session** records its key before the client gets any URL, and its grace
   period starts when the last URL expires. That time is taken from the
   lifetime the URLs are signed with. One completion uses the reservation up.
-  Another one that runs at the same time gets the same answer, and usage and
-  references are counted once. One that comes after the asset was deleted is
-  refused, also when the client has stored the object again.
+  A concurrent completion returns the version or the current asset if the
+  caller still has permission. Usage and references are counted once.
+  A completion after deletion is refused even if the client stored the object again.
 - **Who may complete a session.** A project's session needs the permission to
   create assets in it, checked again at completion. An anonymous one needs the
   anonymous session that started it. The upload ID is random and not
   published, but it is part of every upload URL, so knowing it is not taken as
   proof of who the caller is. A logged-in caller has no anonymous session and
   is refused.
+  For a new asset the upload ID becomes its ID.
+  A repeat returns the asset only to a caller who can still create and read
+  it. A rejected part list (`400 invalid_parts`) leaves the session and
+  reservation open for a corrected list.
 - **Deleting an asset** retires its classic key in the same batch, with a
   grace period that starts no earlier than the last possible expiry of a URL
   for it, an hour after the upload began. Until then a client can still put an
