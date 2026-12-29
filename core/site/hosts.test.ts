@@ -16,7 +16,8 @@ import {
 import { ENTRY_CACHE_CONTROL, PINNED_CACHE_CONTROL } from "../file/caching";
 import { SITE_PREVIEW_HEADER } from "./middleware";
 import { cooldownError, NAME_ERRORS } from "./names";
-import { RELEASE_COOLDOWN_MS, SITE_HOST_ERRORS, SITE_HOST_QUOTA, claimSiteHost, purgeReleasedSiteHosts } from "./usecase";
+import { SITE_HOST_QUOTA } from "./repository";
+import { RELEASE_COOLDOWN_MS, SITE_HOST_ERRORS, claimSiteHost, purgeReleasedSiteHosts } from "./usecase";
 
 type App = SiteApp;
 
@@ -211,6 +212,26 @@ describe("POST /assets/:id/hosts", () => {
     expect(await raced.json()).toEqual(await later.json());
   });
 
+  test.each([
+    ["harbor", 0, 409, "name_taken", NAME_ERRORS.taken],
+    ["harbor", 19, 409, "name_taken", NAME_ERRORS.taken],
+    ["inlet", 19, 404, "asset_not_found", "Asset not found"],
+  ])("refuses harbor after %s joins %i names and the target asset is deleted", async (name, count, status, code, detail) => {
+    const { app, auth, siteHosts, metadata } = await siteFixture();
+    const other = "00000000000000b2";
+    metadata.assets.set(other, { ...metadata.assets.get(ASSET_ID)!, id: other });
+    const add = (hostname: string) => claim(app, auth, { hostname }, other);
+    for (let i = 0; i < count; i++) await add(`site-${i}`);
+    vi.spyOn(siteHosts, "find").mockImplementationOnce(async () => {
+      expect((await add(name)).status).toBe(201);
+      metadata.assets.delete(ASSET_ID);
+      return null;
+    });
+    const res = await claim(app, auth, { hostname: "harbor" });
+    expect(res.status).toBe(status);
+    expect(await res.json()).toEqual(withDetail(detail, status, code));
+  });
+
   test("several names may point at one asset", async () => {
     const { app, auth } = await siteFixture();
     expect((await claim(app, auth, { hostname: "harbor" })).status).toBe(201);
@@ -219,6 +240,16 @@ describe("POST /assets/:id/hosts", () => {
     expect((list as { hosts: SiteHost[] }).hosts.map((h) => h.hostname)).toEqual([
       `harbor${SUFFIX}`, `flood-map${SUFFIX}`,
     ]);
+  });
+
+  test("the last slot goes to one of two concurrent claims", async () => {
+    const { siteHosts: hosts, metadata } = await siteFixture();
+    const asset = metadata.assets.get(ASSET_ID)!;
+    const add = (hostname: string) => claimSiteHost({ hosts, suffix: SUFFIX }, { asset, hostname, userId: USER });
+    for (let i = 1; i < SITE_HOST_QUOTA; i++) await add(`site-${i}`);
+    const results = await Promise.all([add("harbor"), add("inlet")]);
+    expect(results.map((r) => r.ok || r.code)).toEqual([true, "limit_reached"]);
+    expect(hosts.hosts.size).toBe(20);
   });
 
   test("the per-project quota bounds squatting", async () => {
@@ -677,6 +708,20 @@ describe("asset deletion and the cleanup cron", () => {
       .toEqual([`flood-map${SUFFIX}`]);
     expect(siteHosts.hosts.size).toBe(0);
     expect((await app.request(...site("flood-map"))).status).toBe(404);
+  });
+
+  test("a claim succeeds when cleanup purges the released row during the claim", async () => {
+    const { app, auth, siteHosts } = await siteFixture();
+    const hostname = `flood-map${SUFFIX}`;
+    await claim(app, auth, { hostname });
+    await siteHosts.release(hostname, ASSET_ID, Date.now() - RELEASE_COOLDOWN_MS - 1);
+    vi.spyOn(siteHosts, "find").mockImplementationOnce(async () => {
+      const seen = siteHosts.hosts.get(hostname)!;
+      expect(await purgeReleasedSiteHosts({ hosts: siteHosts, suffix: SUFFIX })).toEqual([hostname]);
+      return seen;
+    });
+    expect((await claim(app, auth, { hostname })).status).toBe(201);
+    expect(await siteHosts.find(hostname)).toMatchObject({ assetId: ASSET_ID, releasedAt: null });
   });
 
   test("a claim after the cooldown has run out succeeds even before the cron sweeps", async () => {

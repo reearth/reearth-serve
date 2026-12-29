@@ -360,8 +360,9 @@ are the same table, so one resolver serves both.
 
 **Who may.** Project `editor` or above on the asset's project — the same
 rule as `asset update`. **Only project assets**: demo-mode assets expire in
-an hour and must not hold names. Per-project quota (default 20 hosts) keeps
-squatting bounded; raised per plan later.
+an hour and must not hold names. Each project can hold 20 active names, including disabled
+names. Serve checks the limit before a DNS lookup and again in the statement
+that stores the claim.
 
 **Several names per asset** are allowed (a short one and a formal one); one
 asset per name is enforced by the primary key. Names point at assets, never
@@ -448,9 +449,8 @@ states: they are capability URLs and stay reachable while the asset exists.
   answers `410`, not `503`.
 - The cleanup cron purges released rows past the cooldown
   (`purgeReleasedSiteHosts`, 100 per tick). A claim that arrives after the
-  cooldown has run out but before the cron sweeps also purges the stale row,
-  so a free name is claimable immediately rather than on the cron's
-  schedule.
+  cooldown has run out but before the cron sweeps replaces the released
+  row in the same statement that stores the new claim.
 - **Asset deletion releases.** The asset's names are released by one
   `UPDATE … RETURNING`, so a concurrent claim cannot slip between a read and
   a write, and that statement runs inside `AtomicWrites.deleteAsset`'s
@@ -461,11 +461,10 @@ states: they are capability URLs and stay reachable while the asset exists.
   custom domains run only after the batch commits. Expiry removes an asset through
   the same batch, so it releases the names too, and the certificate retry in
   the same cron tick gives up their certificates.
-- **A claim cannot outlive its asset.** The claim reads the asset, then
-  inserts; a delete can commit in between. The insert is
-  `INSERT … SELECT … WHERE EXISTS (asset)`, one statement, so it serialises
-  with the delete batch: a claim that loses the race inserts nothing and
-  answers 404 instead of leaving an active name on a deleted asset.
+- **A claim requires an existing asset.** The write checks the asset in
+  the same statement. If a different claim holds the name at that point,
+  Serve returns 409 `name_taken`. Otherwise a missing asset returns
+  404 `asset_not_found`. Either refusal leaves the current row unchanged.
 - Releasing frees a slot against the per-project quota immediately, even
   though the row is still held.
 
@@ -591,9 +590,9 @@ domain, API and CLI are shared with B2 and B3.
   a claim looks the record up. With the record there, the new claim replaces
   the old one, and its owner runs verify as usual. Without it, the `409 name_taken` response
   names the record to publish. The quota is checked before any lookup. Rows
-  claimed earlier keep the random token they were given. Removal
-  names the exact row it read, so a claim that is verified or replaced in
-  between is left alone. Update and release name the hostname and the asset.
+  claimed earlier keep the random token they were given. Replacement
+  requires the same asset, project, creation time, verification time and
+  release time that the claim read. Update and release name the hostname and the asset.
   A verified claim is never replaced, also when the domain changes owner:
   the project that holds it, or the operator, has to release it.
 - **The TXT record stands for as long as it is published.** While it is in
