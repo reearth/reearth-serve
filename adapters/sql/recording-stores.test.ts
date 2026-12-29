@@ -129,9 +129,9 @@ test("site hosts, and their release with the asset", async () => {
   await stores.writes.createAsset({ asset: asset() });
   await events();
   const name = siteHost().hostname;
-  expect(await stores.siteHosts.insert(siteHost())).toBe(true);
-  expect(await stores.siteHosts.insert(siteHost())).toBe(false);
-  expect(await stores.siteHosts.insert(siteHost({ hostname: "x.test", assetId: "gone" }))).toBe(false);
+  expect(await stores.siteHosts.insert(siteHost())).toBe("claimed");
+  expect(await stores.siteHosts.insert(siteHost())).toBe("name_taken");
+  expect(await stores.siteHosts.insert(siteHost({ hostname: "x.test", assetId: "gone" }))).toBe("asset_not_found");
   await stores.siteHosts.update(name, "a1", { disabledAt: 5 });
   await stores.siteHosts.update(name, "a1", { disabledAt: 6 });
   await stores.siteHosts.update(name, "a1", { disabledAt: null, previews: true });
@@ -163,20 +163,21 @@ test("a name that goes to another project is released in the log of the one that
   await stores.siteHosts.insert(held);
   await events();
   const { siteHosts } = stores.recordAs({ type: "user", userId: "u2" });
-  for (const other of [{ verifiedAt: 7 }, { projectId: "p9" }, { releasedAt: 5 }, { createdAt: 9 }]) await siteHosts.remove({ ...held, ...other });
-  expect(await siteHosts.find(held.hostname)).not.toBeNull();
-  expect(await events()).toEqual([]);
-  await siteHosts.remove(held);
-  expect(await events()).toEqual([["site_host.released", { kind: "custom" }]]);
-  expect((await db.execute("SELECT actor_type, actor_id FROM events ORDER BY seq DESC LIMIT 1")).rows).toEqual([{ actor_type: "system", actor_id: null }]);
+  await db.execute("INSERT INTO projects (id, name, created_at, updated_at, owner_id) VALUES ('p2', 'Q', 1, 1, 'u2')");
+  await stores.writes.createAsset({ asset: asset({ id: "a2", projectId: "p2" }) });
+  const next = { ...held, assetId: "a2", projectId: "p2", createdBy: "u2" };
+  await siteHosts.insert(next, { ...held, verifiedAt: 7 });
   expect((await db.execute("SELECT * FROM event_actors WHERE user_id = 'u2'")).rows).toEqual([]);
-
-  await siteHosts.insert(held);
-  await siteHosts.release(held.hostname, "a1", 8);
-  await events();
-  await siteHosts.remove({ ...held, assetId: null, releasedAt: 8 });
-  expect(await events()).toEqual([]);
-  expect(await siteHosts.find(held.hostname)).toBeNull();
+  await siteHosts.insert(next, held);
+  const { rows } = await db.execute(
+    `SELECT type, project_id, asset_id, actor_type, actor_id, data FROM events WHERE seq > ?1 AND type LIKE 'site_host.%' ORDER BY seq`, [seen]);
+  expect(rows.map((row) => ({ ...row, data: JSON.parse(String(row.data)) }))).toEqual([
+    { type: "site_host.released", project_id: "p1", asset_id: "a1", actor_type: "system", actor_id: null,
+      data: { assetId: "a1", kind: "custom" } },
+    { type: "site_host.claimed", project_id: "p2", asset_id: "a2", actor_type: "user", actor_id: expect.any(String),
+      data: { assetId: "a2", kind: "custom" } },
+  ]);
+  expect((await db.execute("SELECT project_id FROM event_actors WHERE user_id = 'u2'")).rows).toEqual([{ project_id: "p2" }]);
 });
 
 test("a demo asset leaves no event", async () => {
