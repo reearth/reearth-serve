@@ -268,7 +268,8 @@
         },
         "required": [
           "name"
-        ]
+        ],
+        "additionalProperties": false
       },
       "Member": {
         "type": "object",
@@ -301,7 +302,8 @@
         "type": "object",
         "properties": {
           "userId": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 255
           },
           "role": {
             "$ref": "#/components/schemas/Role"
@@ -310,7 +312,8 @@
         "required": [
           "userId",
           "role"
-        ]
+        ],
+        "additionalProperties": false
       },
       "UpdateMemberRoleRequest": {
         "type": "object",
@@ -321,7 +324,8 @@
         },
         "required": [
           "role"
-        ]
+        ],
+        "additionalProperties": false
       },
       "Project": {
         "type": "object",
@@ -367,7 +371,8 @@
         },
         "required": [
           "name"
-        ]
+        ],
+        "additionalProperties": false
       },
       "StorageUsage": {
         "type": "object",
@@ -937,7 +942,8 @@
         },
         "required": [
           "hostname"
-        ]
+        ],
+        "additionalProperties": false
       },
       "UpdateSiteHostRequest": {
         "type": "object",
@@ -948,7 +954,8 @@
           "previews": {
             "type": "boolean"
           }
-        }
+        },
+        "additionalProperties": false
       },
       "PresignedUploadSession": {
         "type": "object",
@@ -1043,7 +1050,8 @@
         "required": [
           "partNumber",
           "etag"
-        ]
+        ],
+        "additionalProperties": false
       },
       "Job": {
         "type": "object",
@@ -1210,7 +1218,8 @@
         "required": [
           "filename",
           "size"
-        ]
+        ],
+        "additionalProperties": false
       },
       "CompleteUploadSessionRequest": {
         "type": "object",
@@ -1228,7 +1237,8 @@
               }
             ]
           }
-        }
+        },
+        "additionalProperties": false
       },
       "UpdateAssetRequest": {
         "type": "object",
@@ -1265,7 +1275,8 @@
           "spa": {
             "type": "boolean"
           }
-        }
+        },
+        "additionalProperties": false
       },
       "UpdateVersionRequest": {
         "type": "object",
@@ -1277,7 +1288,8 @@
             },
             "additionalProperties": {}
           }
-        }
+        },
+        "additionalProperties": false
       },
       "SetActiveVersionRequest": {
         "type": "object",
@@ -1291,7 +1303,8 @@
         },
         "required": [
           "versionId"
-        ]
+        ],
+        "additionalProperties": false
       },
       "CreateSignedUrlRequest": {
         "type": "object",
@@ -1312,7 +1325,8 @@
             "minimum": 60,
             "maximum": 604800
           }
-        }
+        },
+        "additionalProperties": false
       },
       "SignedUrl": {
         "type": "object",
@@ -2006,6 +2020,29 @@
           "upstream"
         ]
       },
+      "CreateCompatMountRule": {
+        "type": "object",
+        "properties": {
+          "prefix": {
+            "type": "string"
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8
+          },
+          "strip": {
+            "$ref": "#/components/schemas/CompatStripRule"
+          }
+        },
+        "required": [
+          "prefix",
+          "depth",
+          "strip"
+        ],
+        "additionalProperties": false,
+        "description": "How a key maps to the folder that names one asset: `depth` path segments after `prefix`."
+      },
       "CreateCompatBucketRequest": {
         "type": "object",
         "properties": {
@@ -2014,7 +2051,7 @@
             "description": "GCS bucket name rules: 3 to 63 lowercase letters, digits, '-', '_' and '.'. Unique across the server."
           },
           "mount": {
-            "$ref": "#/components/schemas/CompatMountRule"
+            "$ref": "#/components/schemas/CreateCompatMountRule"
           },
           "defaultObjectAccess": {
             "$ref": "#/components/schemas/CompatObjectAccess"
@@ -2035,7 +2072,8 @@
         },
         "required": [
           "name"
-        ]
+        ],
+        "additionalProperties": false
       },
       "UpdateCompatBucketRequest": {
         "type": "object",
@@ -2057,7 +2095,8 @@
               }
             ]
           }
-        }
+        },
+        "additionalProperties": false
       },
       "QueueCompatImportsRequest": {
         "type": "object",
@@ -2075,7 +2114,8 @@
         },
         "required": [
           "keys"
-        ]
+        ],
+        "additionalProperties": false
       },
       "CompatImportSummary": {
         "type": "object",
@@ -2191,6 +2231,7 @@
           "bucket",
           "role"
         ],
+        "additionalProperties": false,
         "description": "`role` is `viewer` or `editor`: a credential acts on assets only, so `admin` and `owner` are refused with 400."
       },
       "CompatKeyFile": {
@@ -2738,7 +2779,8 @@
         "required": [
           "url",
           "events"
-        ]
+        ],
+        "additionalProperties": false
       },
       "UpdateWebhookRequest": {
         "type": "object",
@@ -2773,7 +2815,8 @@
             "description": "Turning an endpoint off ends the deliveries it is still owed. Turning it on clears its failure count.",
             "type": "boolean"
           }
-        }
+        },
+        "additionalProperties": false
       },
       "TestWebhookRequest": {
         "type": "object",
@@ -2784,7 +2827,8 @@
         },
         "required": [
           "type"
-        ]
+        ],
+        "additionalProperties": false
       },
       "ReplayWebhookRequest": {
         "type": "object",
@@ -2814,9 +2858,11 @@
             },
             "required": [
               "status"
-            ]
+            ],
+            "additionalProperties": false
           }
         },
+        "additionalProperties": false,
         "description": "Either `eventIds` or `filter`. One call replays at most 100 events, oldest first; call again for the rest."
       },
       "Event": {

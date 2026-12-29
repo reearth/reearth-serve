@@ -255,6 +255,26 @@ test("the workspace hint follows the code and retains the status", { timeout: 60
   });
 });
 
+test("unknown fields suggest an older server once in text and JSON", { timeout: 60_000 }, async () => {
+  const errors = [
+    { field: "name", code: "too_small", detail: "Too short" },
+    { field: "color", code: "unrecognized_keys", detail: "Unknown field" },
+    { field: "size", code: "unrecognized_keys", detail: "Unknown field." },
+  ];
+  reply = { status: 400, body: JSON.stringify({ code: "invalid_request", detail: "Invalid request", errors }) };
+  const error = "400: Invalid request: name: Too short; color: Unknown field; size: Unknown field. The server may be older than this client.";
+  expect(await cli("project", "create", "map")).toEqual({ code: 1, stdout: "", stderr: `Error: ${error}\n` });
+  expect(await failure("project", "create", "map", "--json")).toEqual({ ok: false, status: 400, code: "invalid_request", error, errors });
+});
+
+test("other field codes give no server version hint even with the same detail", { timeout: 60_000 }, async () => {
+  const errors = [{ field: "name", code: "invalid_value", detail: "Unknown field." }];
+  reply = { status: 400, body: JSON.stringify({ code: "invalid_request", detail: "Invalid request", errors }) };
+  expect(await failure("project", "create", "map", "--json")).toEqual({
+    ok: false, status: 400, code: "invalid_request", error: "400: Invalid request: name: Unknown field.", errors,
+  });
+});
+
 test("field messages include paths and omit the submitted data", { timeout: 60_000 }, async () => {
   const errors = [{ field: "items.0", code: "too_small", detail: "Too short" }, { field: "size", code: "invalid", detail: "Invalid" }];
   const error = "items.0: Too short; size: Invalid";
