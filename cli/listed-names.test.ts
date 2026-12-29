@@ -15,6 +15,12 @@ test.each(["/dest", "/dest/", "dest", ".", "", "..", "/"])("names below %j", (de
   for (const name of [...INSIDE, "a\\b", "..\\x", "C:x"]) expect(check(posix, dest, name), name).not.toThrow();
 });
 
+test("a name for the destination itself is refused when that is the root", () => {
+  const atRoot = { ...posix, resolve: (...paths: string[]) => posix.resolve("/", ...paths) };
+  for (const name of ["", ".", "a/.."]) expect(check(atRoot, ".", name), name).toThrow(JSON.stringify(name));
+  expect(check(atRoot, ".", "x")).not.toThrow();
+});
+
 test("a folder whose name starts with that of the destination is outside", () => {
   expect(check(posix, "/dest", "../dest2/x")).toThrow();
 });
