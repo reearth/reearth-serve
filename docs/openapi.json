@@ -3290,6 +3290,16 @@
           }
         }
       },
+      "VerificationLimit": {
+        "description": "Too many verification attempts. Retry-After gives the wait in seconds.",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
       "WebhookDisabled": {
         "description": "The webhook is disabled",
         "content": {
@@ -4167,7 +4177,7 @@
           "Assets"
         ],
         "summary": "Claim a site host for an asset",
-        "description": "Claims a name (ADR-013 B2) or registers a custom domain (B5). For `subdomain`, `hostname` may be the bare label or the full host. For `custom` it is the whole hostname the customer owns; the response carries the TXT record to publish and the CNAME target, and the host does not resolve until `POST …/verify` passes. A domain that another project claimed but did not verify can be claimed once this project's TXT record is published; until then the 400 names that record. Project archive assets only; editor or above; 20 active names per project.",
+        "description": "Claims a name (ADR-013 B2) or registers a custom domain (B5). For `subdomain`, `hostname` may be the bare label or the full host. For `custom` it is the whole hostname the customer owns; the response carries the TXT record to publish and the CNAME target, and the host does not resolve until `POST …/verify` passes. A domain that another project claimed but did not verify can be claimed once this project's TXT record is published. Until then the 409 names that record. Project archive assets only; editor or above; 20 active names per project.",
         "responses": {
           "201": {
             "description": "Host claimed",
@@ -4180,7 +4190,7 @@
             }
           },
           "400": {
-            "description": "Invalid, reserved, taken, on cooldown, or claimed by another project and not proven yet",
+            "description": "Invalid or reserved name, or the asset is not an archive in a project",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4192,10 +4202,23 @@
           "404": {
             "$ref": "#/components/responses/AssetNotFound"
           },
+          "409": {
+            "description": "Name taken, on cooldown, or project name limit reached",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
-          "503": {
+          "429": {
+            "$ref": "#/components/responses/VerificationLimit"
+          },
+          "501": {
             "description": "Site hosts are not enabled on this server",
             "content": {
               "application/problem+json": {
@@ -4204,6 +4227,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/TenancyUnavailable"
           }
         },
         "parameters": [
@@ -4396,14 +4422,7 @@
             }
           },
           "429": {
-            "description": "Too many verification attempts",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
+            "$ref": "#/components/responses/VerificationLimit"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -7848,6 +7867,13 @@
     "bucket_without_upstream": 409,
     "project_without_workspace": 400,
     "storage_api_unavailable": 503,
+    "site_hosts_unavailable": 501,
+    "name_invalid": 400,
+    "name_reserved": 400,
+    "name_released": 409,
+    "domain_not_verified": 409,
+    "previews_unavailable": 400,
+    "not_custom_domain": 400,
     "authentication_required": 401,
     "invalid_token": 401,
     "unknown_account": 401,

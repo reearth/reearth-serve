@@ -661,6 +661,8 @@ export const ERROR_CODES = {
   cursor_ahead: 400, webhooks_unavailable: 501, webhook_url_refused: 400, webhook_disabled: 409,
   unknown_upstream: 400, bucket_not_empty: 409, bucket_without_upstream: 409,
   project_without_workspace: 400, storage_api_unavailable: 503,
+  site_hosts_unavailable: 501, name_invalid: 400, name_reserved: 400, name_released: 409,
+  domain_not_verified: 409, previews_unavailable: 400, not_custom_domain: 400,
   authentication_required: 401, invalid_token: 401, unknown_account: 401, invalid_session: 401,
   permission_denied: 403, address_blocked: 403,
   asset_not_found: 404, version_not_found: 404, upload_not_found: 404, project_not_found: 404,
