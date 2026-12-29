@@ -109,32 +109,13 @@ export type EventRecord<T extends EventType = EventType> = {
 /** `asset.version.created`, or a prefix ending in `.*`, or `*` for everything. */
 export type EventFilter = string;
 
-export const EVENT_RENAMES: ReadonlyMap<string, EventType> = new Map([
-  ["asset.access.changed", "asset.access_changed"],
-  ["asset.active_version.changed", "asset.active_version_changed"],
-]);
-
-export const STORED_EVENT_TYPES = [...EVENT_TYPES, ...EVENT_RENAMES.keys()];
-
-export function currentEventName(name: string): string {
-  return EVENT_RENAMES.get(name) ?? name;
-}
-
-function matchesName(filter: EventFilter, name: string): boolean {
-  return filter.endsWith(".*") ? name.startsWith(filter.slice(0, -1)) : filter === name;
-}
-
 export function isEventFilter(value: string): boolean {
-  return value === "*" || STORED_EVENT_TYPES.some((name) => matchesName(value, name));
+  return EVENT_TYPES.some((type) => matchesFilter(value, type));
 }
 
 export function matchesFilter(filter: EventFilter, type: string): boolean {
-  if (filter === "*" || matchesName(filter, type)) return true;
-  for (const [old, current] of EVENT_RENAMES) {
-    if (type === current) return matchesName(filter, old);
-    if (type === old) return matchesName(filter, current);
-  }
-  return false;
+  if (filter === "*") return true;
+  return filter.endsWith(".*") ? type.startsWith(filter.slice(0, -1)) : filter === type;
 }
 
 export function newActorId(): string {

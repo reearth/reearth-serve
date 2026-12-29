@@ -77,14 +77,13 @@ describe("listing", () => {
     expect(cursor).toBeUndefined();
   });
 
-  test.each(["access", "active_version"])("follows both spellings of %s across pages", async (field) => {
-    const old = `asset.${field}.changed`;
+  test.each(["access", "active_version"])("follows %s changes across pages", async (field) => {
     const current = `asset.${field}_changed`;
     await insertEvents(db, [
-      { id: "first", type: old, at: AT }, { id: "other", at: AT }, { id: "second", type: current, at: AT },
+      { id: "first", type: current, at: AT }, { id: "other", type: "webhook.created", at: AT }, { id: "second", type: current, at: AT },
     ]);
     const { list } = await client();
-    for (const type of [old, current, `asset.${field}.*`]) {
+    for (const type of [current, "asset.*"]) {
       const desc = { type, order: "desc", limit: "1" };
       const latest = await list(desc);
       expect(latest.events).toMatchObject([{ id: "second", type: current }]);
@@ -144,6 +143,10 @@ describe("listing", () => {
   });
 
   test.each([
+    ["type", "asset.access.changed", "Unknown event type"],
+    ["type", "asset.access.*", "Unknown event type"],
+    ["type", "asset.active_version.changed", "Unknown event type"],
+    ["type", "asset.active_version.*", "Unknown event type"],
     ["type", "asset", "Unknown event type"],
     ["cursor", "latest", "cursor=latest needs order=asc"],
     ["cursor", "x", "Invalid cursor"],
