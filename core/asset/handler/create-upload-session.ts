@@ -17,7 +17,7 @@ import {
 } from "../../../shared/openapi";
 import type { Project } from "../../project/model";
 import type { CreateUploadSessionBody } from "../../../shared/api";
-import { jsonError, jsonResponse, projectIdHeaderParam, schemaRef } from "../../openapi";
+import { jsonError, jsonResponse, projectIdHeaderParam, schemaRef, startedSessionHeaders } from "../../openapi";
 
 const HASH_REQUIRED = "sha256 is required for an upload in one part. Without it, send the file in the request body instead";
 
@@ -54,7 +54,7 @@ export function registerCreateUploadSessionRoute(app: Hono<AppEnv>) {
         content: { "application/json": { schema: schemaRef(createUploadSessionBodySchema), examples: createUploadSessionExamples } },
       },
       responses: {
-        201: jsonResponse("Upload session created", uploadSessionResponseSchema, uploadSessionExamples),
+        201: { ...jsonResponse("Upload session created", uploadSessionResponseSchema, uploadSessionExamples), headers: startedSessionHeaders },
         400: jsonError("Invalid JSON (`invalid_json`), invalid fields including a missing single PUT hash (`invalid_request`), or missing X-Project-Id (`project_required`)"),
         401: jsonError("Anonymous upload disabled, or invalid token / session ID"),
         404: jsonError("Project not found"),

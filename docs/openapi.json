@@ -3595,6 +3595,15 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "X-Session-Id": {
+                "description": "ID of the anonymous session that this request started. Absent when the caller is authenticated or sent the ID of an existing session. The ID is a credential. Keep it secret, and send it in the X-Session-Id request header to read, change or delete what the session owns.",
+                "required": false,
+                "schema": {
+                  "type": "string"
+                }
+              }
             }
           },
           "400": {
@@ -3934,6 +3943,15 @@
                       "url": "https://serve.example.com/files/5d1e7b0c2a9f4e38/buildings.geojson"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "X-Session-Id": {
+                "description": "ID of the anonymous session that this request started. Absent when the caller is authenticated or sent the ID of an existing session. The ID is a credential. Keep it secret, and send it in the X-Session-Id request header to read, change or delete what the session owns.",
+                "required": false,
+                "schema": {
+                  "type": "string"
                 }
               }
             }

@@ -45,7 +45,7 @@ By default, `upload` and `asset create` print only the URLs. With `--json`, the 
 ### Upload a file (API)
 
 ```bash
-curl -X POST http://localhost:5173/api/v1/assets \
+curl -i -X POST http://localhost:5173/api/v1/assets \
   -H "Content-Type: application/geo+json" \
   -H "X-Filename: myfile.geojson" \
   -H "Content-Length: $(wc -c < myfile.geojson)" \
@@ -56,8 +56,9 @@ When calling with `Authorization: Bearer <jwt>`, add
 `X-Project-Id: <projectId>` — authenticated uploads must be project-scoped
 and the caller needs `create_asset` on that project (see [Authorization](#authorization)). Anonymous
 (demo-mode) uploads omit both headers and are tracked by `X-Session-Id`. Read
-that ID from the response header of the first upload and keep it secret.
-Asset and version responses do not include it.
+that ID from the response headers of the first upload, which `-i` prints, and
+keep it secret. Send it in `X-Session-Id` on later requests. Response bodies for
+assets and versions do not include it.
 
 **Asset and version responses.** Unset fields are left out, including in `currentVersion`. A missing `expiresAt` means the asset never expires. A missing `activeVersionId` means no version is pinned. Values inside `userMeta` stay as sent, including `null`.
 
