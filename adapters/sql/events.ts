@@ -11,6 +11,7 @@ import type { SqlClient, SqlResult, SqlStatement, SqlValue } from "../../core/sq
  */
 export type EventDraft = {
   type: EventType;
+  system?: true;
   /** SQL expressions over `from`. `data` must build a JSON object. */
   projectId: string;
   assetId: string;
@@ -64,7 +65,7 @@ export class EventRecorder {
         plain.push(statements.push(step) - 1);
       } else if (this.options) {
         const idPrefix = newEventIdPrefix(now);
-        statements.push(...eventStatements(step, this.actor, idPrefix, now));
+        statements.push(...eventStatements(step, step.system ? SYSTEM_ACTOR : this.actor, idPrefix, now));
         if (this.options.webhooks) deliveries.push(statements.push(deliveryStatement(idPrefix, now)) - 1);
       }
     }
