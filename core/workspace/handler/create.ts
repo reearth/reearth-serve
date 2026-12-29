@@ -22,7 +22,7 @@ export function registerCreateRoute(app: Hono<AppEnv>) {
     }),
     jsonBody(createWorkspaceBodySchema),
     async (c) => {
-      const admin = requireTenancyAdmin(c);
+      const admin = requireTenancyAdmin(c, "");
       if (admin instanceof Response) return admin;
 
       const user = c.get("user");

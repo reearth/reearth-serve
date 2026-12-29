@@ -1,3 +1,4 @@
+import { problem } from "../../errors";
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { param } from "../../request";
@@ -23,9 +24,9 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
       responses: {
         200: jsonResponse("Existing extraction job", jobResponseSchema),
         201: jsonResponse("Extraction job created", jobResponseSchema),
-        400: jsonError("Bad request"),
+        400: jsonError("The asset's first upload is not an archive (`asset_not_archive`)"),
         404: jsonError("Asset not found"),
-        409: jsonError("The extraction job changed meanwhile"),
+        409: jsonError("The asset or its job changed during the request (`concurrent_change`), the asset's first upload was already extracted (`already_extracted`), or the first upload was deleted (`original_deleted`)"),
         429: tooManyStartsSpec("extraction job"),
       },
     }),
@@ -46,14 +47,14 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
     if (!access.ok) return deniedResponse(c, access, { notFound: "asset_not_found" });
     const asset = access.value;
 
-    if (asset.originalDeleted) return c.json({ error: "The asset's first upload was deleted" }, 400);
+    if (asset.originalDeleted) return problem(c, "original_deleted", "The asset's first upload was deleted");
 
     if (asset.type !== "archive" || !asset.archiveFormat) {
-      return c.json({ error: "Asset is not an archive" }, 400);
+      return problem(c, "asset_not_archive", "The asset's first upload is not an archive.");
     }
 
     if (extractionCompleted(asset)) {
-      return c.json({ error: "Archive already extracted" }, 400);
+      return problem(c, "already_extracted", "The asset's first upload was already extracted.");
     }
 
     // If a job already exists and is pending/running, return it
@@ -87,7 +88,9 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
     if (!start.ok) {
       const current = await jobs.find(id);
       if (current && isOpen(current)) return c.json({ job: current });
-      return start.reason === "limited" ? tooManyStarts(c, start.retryAfterSeconds) : c.json({ error: "The job changed meanwhile" }, 409);
+      return start.reason === "limited"
+        ? tooManyStarts(c, start.retryAfterSeconds)
+        : problem(c, "concurrent_change", "The asset or its job changed meanwhile. Send the request again.");
     }
 
     // Enqueue

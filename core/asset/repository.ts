@@ -469,6 +469,13 @@ export interface PresignedPutOptions {
   createOnly?: boolean;
 }
 
+export class InvalidPartsError extends Error {
+  constructor() {
+    super("Check the uploaded parts, their order and their ETags, then complete the upload again.");
+    this.name = "InvalidPartsError";
+  }
+}
+
 export interface PresignedUrlGenerator {
   /**
    * `options.sha256` (lowercase hex) asks the store to verify the upload

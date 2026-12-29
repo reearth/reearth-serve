@@ -18,6 +18,7 @@ import { applyVersionVerificationResult, versionVerificationMessageForJob } from
 import { isSha256Hex } from "../asset/integrity";
 import type { Context } from "hono";
 import { startOf } from "../container/grant";
+import { problem } from "../errors";
 import { jsonError, jsonResponse } from "../openapi";
 import { classify, failMirror } from "./failure-class";
 import type { Job } from "./model";
@@ -94,17 +95,14 @@ jobRoutes.get("/:id",
   },
 );
 
-const JOB_CHANGED = "The job changed meanwhile";
-
 jobRoutes.post("/:id/retry",
   describeRoute({
     tags: ["Jobs"],
     summary: "Retry a stalled job",
     responses: {
       200: jsonResponse("Job restarted", jobSchema),
-      400: jsonError("Job already completed, or nothing left to run"),
       404: jsonError("Job not found"),
-      409: jsonError("The job changed meanwhile"),
+      409: jsonError("Job already completed, nothing left to run, or the job changed meanwhile"),
       429: tooManyStartsSpec("job"),
     },
   }),
@@ -116,13 +114,13 @@ jobRoutes.post("/:id/retry",
     if (!access.ok) return deniedResponse(c, access, { notFound: "job_not_found" });
     const job = access.value;
     if (job.status === "completed") {
-      return c.json({ error: "Job already completed" }, 400);
+      return problem(c, "job_completed", "Job already completed");
     }
     const restarted: Job = { ...job, status: "pending", retryCount: 0, restarts: 0, updatedAt: Date.now() };
     const refuseOrSave = async () => {
       const start = await startOver(c.get("requestLimits"), job.id, () => jobs.replace(job, restarted));
       if (start.ok) return null;
-      return start.reason === "limited" ? tooManyStarts(c, start.retryAfterSeconds) : c.json({ error: JOB_CHANGED }, 409);
+      return start.reason === "limited" ? tooManyStarts(c, start.retryAfterSeconds) : problem(c, "concurrent_change", "The job changed meanwhile");
     };
 
     if (job.type === VERIFICATION_JOB_TYPE) {
@@ -131,7 +129,7 @@ jobRoutes.post("/:id/retry",
       const message = job.versionId
         ? await versionVerificationMessageForJob(job, c.get("versions"))
         : await verificationMessageForJob(job, c.get("metadata"));
-      if (!message) return c.json({ error: "Nothing left to verify" }, 400);
+      if (!message) return problem(c, "nothing_to_run", "Nothing left to verify");
       const refused = await refuseOrSave();
       if (refused) return refused;
       await c.get("verificationQueue")?.send(message);
@@ -142,7 +140,7 @@ jobRoutes.post("/:id/retry",
       // A row that is gone or already hashed has nothing to backfill. A job
       // closed because the object was missing can be re-armed here.
       const message = await backfillMessageForJob(job, c.get("metadata"), c.get("versions"));
-      if (!message) return c.json({ error: "Nothing left to verify" }, 400);
+      if (!message) return problem(c, "nothing_to_run", "Nothing left to verify");
       const refused = await refuseOrSave();
       if (refused) return refused;
       await c.get("backfillQueue")?.send(message);
@@ -150,7 +148,7 @@ jobRoutes.post("/:id/retry",
     }
 
     const message = await extractionMessageForJob(job, c.get("metadata"), c.get("versions"));
-    if (!message) return c.json({ error: "Nothing left to extract" }, 400);
+    if (!message) return problem(c, "nothing_to_run", "Nothing left to extract");
     const refused = await refuseOrSave();
     if (refused) return refused;
     await c.get("extractionQueue")?.send(message);

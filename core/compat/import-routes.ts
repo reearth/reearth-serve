@@ -1,4 +1,4 @@
-import { notFoundResponse, problem } from "../errors";
+import { invalidField, notFoundResponse, problem } from "../errors";
 import type { Context, Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { param, jsonBody } from "../request";
@@ -64,9 +64,9 @@ export function registerImportRoutes(app: Hono<AppEnv>) {
       const bucket = await administered(c, id, raw);
       if (bucket instanceof Response) return bucket;
       const keys = c.req.valid("json").keys.map(parseObjectKey);
-      if (keys.some((key) => key === null)) return c.json({ error: "Invalid object key" }, 400);
+      if (keys.some((key) => key === null)) return invalidField(c, "keys", "Invalid object key");
       if (bucket.upstream === null || !c.get("compatUpstreams")?.find(bucket.upstream, bucket.projectId)) {
-        return c.json({ error: "The bucket has no upstream" }, 409);
+        return problem(c, "bucket_without_upstream", "The bucket has no upstream");
       }
       const { imports } = c.get("compat");
       await imports.enqueue(bucket.name, [...new Set(keys as ObjectKey[])], Date.now(), true);
