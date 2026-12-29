@@ -310,10 +310,12 @@ export class SqlJobStore implements JobStore {
          WHERE type IN ('archive-extraction', 'integrity-verification', 'integrity-backfill')
            AND status IN ('pending', 'running', 'failed')
            AND (retry_count <= ?1 OR status <> 'failed'
-                OR COALESCE(json_extract(meta, '$.fileCount'), 0) >
-                   COALESCE(json_extract(meta, '$.retryFileCount'), 0)
-                OR COALESCE(json_extract(meta, '$.extractedSize'), 0) >
-                   COALESCE(json_extract(meta, '$.retryExtractedSize'), 0))
+                OR CASE WHEN json_valid(meta) THEN
+                     COALESCE(json_extract(meta, '$.fileCount'), 0) >
+                       COALESCE(json_extract(meta, '$.retryFileCount'), 0)
+                     OR COALESCE(json_extract(meta, '$.extractedSize'), 0) >
+                       COALESCE(json_extract(meta, '$.retryExtractedSize'), 0)
+                   END)
            AND (status = 'failed'
                 OR (status IN ('pending', 'running') AND updated_at < ?2))
          ORDER BY MAX(updated_at, COALESCE(CASE WHEN json_valid(meta) THEN json_extract(meta, '$.triedAt') END, 0)) ASC, random()
