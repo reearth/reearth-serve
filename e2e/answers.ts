@@ -14,7 +14,7 @@ const COMPARED = [
   "$ref", "type", "format int64", "format binary", "properties", "required", "additionalProperties", "items", "maxItems",
   "anyOf", "const", "enum", "x-extensible-enum", "minimum", "maximum", "exclusiveMinimum",
 ];
-/** Text, and the type of the keys of an object, which JSON leaves no choice about. */
+/** `propertyNames` may only say that keys are strings, which JSON leaves no choice about. */
 const WITHOUT_EFFECT = ["description", "propertyNames"];
 const KEYWORDS = new Set([...COMPARED, ...WITHOUT_EFFECT]);
 
@@ -47,8 +47,10 @@ export function answerChecker(doc: Document) {
       if (!KEYWORDS.has(keyword)) throw new Error(`${at}: the comparison does not know the schema keyword ${keyword}`);
     }
     if (schema.$ref) requireKnownKeywords(schemaOf(schema.$ref), schema.$ref, seen);
-    const { items, propertyNames, additionalProperties: rest, anyOf = [], properties = {} } = schema;
-    for (const child of [items, propertyNames, rest, ...anyOf]) if (typeof child === "object") requireKnownKeywords(child, at, seen);
+    const { items, propertyNames = {}, additionalProperties: rest, anyOf = [], properties = {} } = schema;
+    const keyRule = Object.keys(propertyNames).find((key) => key !== "type");
+    if (keyRule) throw new Error(`${at}: the comparison does not know the schema keyword ${keyRule} of propertyNames`);
+    for (const child of [items, rest, ...anyOf]) if (typeof child === "object") requireKnownKeywords(child, at, seen);
     for (const [name, child] of Object.entries(properties)) requireKnownKeywords(child, `${at}.${name}`, seen);
   }
   const seen = new Set<Schema>();
@@ -60,6 +62,7 @@ export function answerChecker(doc: Document) {
     }
   }
 
+  // `{path}` is the only parameter that can hold slashes.
   const routes = Object.entries(doc.paths).map(([path, methods]) => {
     const parts = path.split("/").map((part) => part === "{path}" ? ".+" : part.startsWith("{") ? "[^/]+" : part);
     return { path, methods, pattern: new RegExp("^" + parts.join("/") + "$"), params: path.split("{").length };

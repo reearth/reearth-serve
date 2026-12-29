@@ -16,7 +16,7 @@ const item = { type: "object", required: ["status"], properties: {
 } };
 const check = answerChecker({
   paths: {
-    "/api/v1/items/{id}": { get: { responses: { 200: { $ref: "#/components/responses/Items" }, 204: {} } } },
+    "/api/v1/items/{id}": { get: { responses: { 200: { $ref: "#/components/responses/Items" }, 204: {}, 404: media(item, "application/problem+json") } } },
     "/api/v1/items/list": { get: { responses: { 200: media(item, "application/x-ndjson") } } },
     "/files/{id}/{path}": { get: { responses: { 200: media({ type: "string", format: "binary" }, "*/*"), 304: {}, 416: {} } } },
   },
@@ -54,6 +54,12 @@ test.each([
   expect(issue).toContain("GET /api/v1/items/{id} 200");
   expect(issue).toContain(place);
   expect(issue).not.toContain(secret);
+});
+
+test("compares the body of an error", async () => {
+  const problem = (body: unknown) => check("GET", path, 404, "application/problem+json", () => Response.json(body));
+  expect(await problem(valid)).toBeUndefined();
+  expect(await problem({ ...valid, extra: secret })).toBe("GET /api/v1/items/{id} 404 $.extra: undocumented field");
 });
 
 test("an undocumented key that is no field name is not quoted", async () => {
@@ -120,7 +126,8 @@ test("every schema keyword the document uses for an answer is one the comparison
   expect(load({ type: "string" })).not.toThrow();
   for (const [schema, keyword] of [
     [{ type: "string", pattern: "^a$" }, "pattern"], [{ type: "string", format: "date-time" }, "format date-time"],
-    [{ type: "object", propertyNames: { type: "string", maxLength: 3 } }, "maxLength"],
+    [{ type: "object", propertyNames: { type: "string", maxLength: 3 } }, "maxLength of propertyNames"],
+    [{ type: "object", propertyNames: { type: "string", enum: ["a"] } }, "enum of propertyNames"],
     [{ type: "object", additionalProperties: { oneOf: [] } }, "oneOf"],
   ] as const) expect(load(schema)).toThrow(`does not know the schema keyword ${keyword}`);
 
