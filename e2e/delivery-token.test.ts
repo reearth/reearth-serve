@@ -3,6 +3,7 @@ import { execSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { expectProblem } from "../core/errors.testing";
 import { BASE, createProjectForAuth, fetchRetrying, MOCK_OIDC, rewriteUrl, signToken, uploadFileWithAuth } from "./helpers";
 
 /**
@@ -114,6 +115,9 @@ describe("delivery tokens", { skip: !mockOidcAvailable }, () => {
   });
 
   test("the mint route's refusals are readable cross-origin", async () => {
+    const invalid = await mint(assetId, { prefix: "../tiles" });
+    expect(invalid.headers.get("Access-Control-Allow-Origin")).toBe("*");
+    await expectProblem(invalid, 400, "invalid_request", "prefix");
     const refused = await mint(assetId, {}, { Authorization: "Bearer not-a-jwt" });
     expect(refused.status).toBe(401);
     expect(refused.headers.get("Access-Control-Allow-Origin")).toBe("*");

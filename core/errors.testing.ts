@@ -2,10 +2,19 @@ import { expect } from "vitest";
 import { ERROR_CODES } from "../shared/api";
 import policy from "./route-policy.snapshot.json";
 
-export const withDetail = (detail: string, status?: number) => expect.toSatisfy((body) =>
+export const withDetail = (detail: string, status?: number, code?: string) => expect.toSatisfy((body) =>
   body !== null && typeof body === "object" && !("error" in body) && expect.objectContaining({
-    detail, code: expect.any(String), status: status ?? expect.any(Number), title: expect.any(String),
+    detail, code: code ?? expect.any(String), status: status ?? expect.any(Number), title: expect.any(String),
   }).asymmetricMatch(body));
+
+export async function expectProblem(res: Response, status: number, code: string, field?: string) {
+  const body = await res.json();
+  expect(res.status).toBe(status);
+  expect(body).toEqual(withDetail(expect.any(String), status));
+  expect(body).toMatchObject({ code });
+  if (field) expect(body).toMatchObject({ errors: [{ field, code: expect.any(String), detail: expect.any(String) }] });
+  return body;
+}
 
 type RequestRoute = (path: string, init: RequestInit) => Promise<Response>;
 
