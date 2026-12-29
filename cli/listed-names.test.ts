@@ -5,7 +5,7 @@ import { requireNamesInside } from "./listed-names";
 const check = (path: typeof posix, dest: string, name: string) =>
   () => requireNamesInside(dest, [{ path: "good" }, { path: name }], undefined, path);
 
-const OUTSIDE = ["", ".", "..", "../x", "a/..", "a/../../x", "/x"];
+const OUTSIDE = ["", ".", "..", "../x", "a/..", "a/../../x", "/x", "x/", "a/b/"];
 const INSIDE = ["x", "a/b", "a..b", "...", "..a", ".../x", "a/../b", " "];
 
 test.each(["/dest", "/dest/", "dest", ".", "", "..", "/"])("names below %j", (dest) => {
@@ -23,6 +23,13 @@ test.each(["C:\\dest", "C:/dest/", "dest", "\\\\server\\share\\dest"])("Windows 
   const drives = ["C:x", "D:x", "D:\\x", "\\x", "//server/share/x", "\\\\.\\COM1", "//./COM1"];
   for (const name of [...OUTSIDE, "..\\x", "a\\..\\..\\x", ...drives]) expect(check(win32, dest, name), name).toThrow(JSON.stringify(name));
   for (const name of [...INSIDE, "a\\b"]) expect(check(win32, dest, name), name).not.toThrow();
+  expect(check(win32, dest, "x\\")).toThrow();
+});
+
+test("a drive without a slash as the destination means its root", () => {
+  expect(win32.resolve("C:")).not.toBe("C:\\");
+  expect(check(win32, "C:", "x")).not.toThrow();
+  expect(check(win32, "C:", "D:x")).toThrow();
 });
 
 test.each(["COM1", "sub/NUL", "aux.txt"])("the device name %s is an ordinary file below a Windows folder", (name) => {
