@@ -5,6 +5,7 @@
 // store does it in-process on Node.
 import { createHash } from "node:crypto";
 import { beforeAll, describe, expect, test } from "vitest";
+import { expectProblem } from "../core/errors.testing";
 import { BASE, MOCK_OIDC, rewriteUrl, signToken } from "./helpers";
 
 const sha256 = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
@@ -24,6 +25,7 @@ async function upload(path: string, content: Uint8Array, filename: string, heade
 
 describe("X-Content-SHA256 on direct uploads", () => {
   let sessionId: string;
+  let assetId: string;
   const body = new TextEncoder().encode("integrity e2e body");
 
   beforeAll(async () => {
@@ -32,6 +34,7 @@ describe("X-Content-SHA256 on direct uploads", () => {
     const first = await upload("/api/v1/assets", new TextEncoder().encode("seed"), "seed.txt");
     expect(first.status).toBe(201);
     sessionId = first.headers.get("X-Session-Id")!;
+    assetId = ((await first.json()) as { asset: { id: string } }).asset.id;
   });
 
   test("a declared hash is verified, recorded and served back", async () => {
@@ -73,12 +76,13 @@ describe("X-Content-SHA256 on direct uploads", () => {
     expect(entry).toMatchObject({ path: "listed.txt", sha256: sha256(body), integrity: "verified" });
   });
 
-  test("a malformed hash is 400", async () => {
-    const res = await upload("/api/v1/assets", body, "malformed.txt", {
+  test.each(["asset", "version"])("a malformed hash identifies the header for %s uploads", async (kind) => {
+    const path = kind === "asset" ? "/api/v1/assets" : `/api/v1/assets/${assetId}`;
+    const res = await upload(path, body, "malformed.txt", {
       "X-Session-Id": sessionId,
       "X-Content-SHA256": "not-a-hash",
     });
-    expect(res.status).toBe(400);
+    await expectProblem(res, 400, "invalid_request", "X-Content-SHA256");
   });
 
   test("without a declaration the server records the hash it computed", async () => {

@@ -24,5 +24,5 @@ index ef7f4d2a..b8e89bd6 100644
 +    const asset = await getAssetMetadata(metadata, id);
 +    if (!asset) return notFoundResponse(c, "asset_not_found");
  
-     if (asset.originalDeleted) return c.json({ error: "The asset's first upload was deleted" }, 400);
+     if (asset.originalDeleted) return problem(c, "original_deleted", "The asset's first upload was deleted");
  

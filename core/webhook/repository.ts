@@ -54,14 +54,13 @@ export type Settlement =
 
 export type DeliveryStatus = "pending" | "succeeded" | "failed";
 
-export type ManualRefusal = "disabled" | "rate_limited";
+export type ManualRefusal = "disabled" | "rate_limited" | "not_found";
 export type ReplaySelection = { eventIds: string[] } | { failedSince: number };
 
 export type ListedDelivery = { deliveries: WebhookDelivery[]; cursor?: string };
 
 export interface WebhookStore {
-  /** False when the project is gone or already has `ENDPOINTS_PER_PROJECT`. */
-  create(endpoint: NewEndpoint, actor: Actor): Promise<boolean>;
+  create(endpoint: NewEndpoint, actor: Actor): Promise<"created" | "too_many" | "project_gone">;
   list(projectId: string): Promise<WebhookEndpoint[]>;
   find(projectId: string, id: string): Promise<WebhookEndpoint | null>;
   /** `fields` are the names that change. Nothing already owed is sent once it is disabled, also after it is enabled again; `endOwedToDisabled` ends the rows. */

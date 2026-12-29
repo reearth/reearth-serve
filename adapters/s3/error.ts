@@ -1,3 +1,8 @@
+export function invalidParts(status: number | null, code: string | undefined): boolean {
+  return (status === 400 || status === 200) &&
+    (code === "InvalidPart" || code === "InvalidPartOrder" || code === "EntityTooSmall");
+}
+
 export const MISSING_BUCKET = "NoSuchBucket";
 
 /**
