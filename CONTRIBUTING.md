@@ -191,6 +191,7 @@ CI runs on push/PR to `main`:
 - TypeScript type check + unit tests
 - Production build
 - Go lint + tests for containers
+- SQL and blob tests against a libSQL server in Docker (`npm run test:libsql`)
 - Migration checks (`npm run db:check`)
 
 To compare the API locally, install oasdiff 1.46.0 and run both checks from the repository root after `npm run openapi:update`.
@@ -273,7 +274,7 @@ Set via `npx wrangler secret put <NAME>`:
 \* Required for presigned URL uploads and archive extraction containers.
 
 ‡ Required only to protect a site. Unset, an asset cannot be given a password
-(`503` on the PATCH) and one that already has one answers `503` instead of
+(`501` on the PATCH) and one that already has one answers `503` instead of
 serving its bytes — fail closed, the same rule `INTERNAL_API_SECRET` follows.
 
 † Both or neither. With both, a verified custom domain is registered on the

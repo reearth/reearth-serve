@@ -530,7 +530,9 @@ describe("cancelling an upload", () => {
     await startWorkspace();
     const { uploadId } = (await open(inParts(80))).body;
     vi.spyOn(runtime.deps.presignedUrls!, "abortMultipartUpload").mockRejectedValueOnce(new Error("503"));
-    expect(await cancel(uploadId)).toBe(503);
+    expect(await call("DELETE", `/assets/uploads/${uploadId}`)).toMatchObject({
+      status: 503, body: { status: 503, code: "upload_cancel_unconfirmed" },
+    });
     await expectRoom(20);
     expect(await cancel(uploadId)).toBe(204);
     await expectRoom(100);

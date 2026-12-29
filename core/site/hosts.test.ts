@@ -5,7 +5,7 @@ import { withDetail } from "../errors.testing";
  * the resolver all take part, so a change that breaks the wiring fails here
  * rather than in e2e.
  */
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 // The API's view of a row (with `url`, without the internal columns), not the
 // store's — these assertions are about what a caller receives.
 import type { SiteHost } from "../../shared/api";
@@ -15,8 +15,9 @@ import {
 } from "../../adapters/memory/site-fixture";
 import { ENTRY_CACHE_CONTROL, PINNED_CACHE_CONTROL } from "../file/caching";
 import { SITE_PREVIEW_HEADER } from "./middleware";
-import { NAME_ERRORS } from "./names";
-import { RELEASE_COOLDOWN_MS, SITE_HOST_ERRORS, SITE_HOST_QUOTA, claimSiteHost, purgeReleasedSiteHosts } from "./usecase";
+import { cooldownError, NAME_ERRORS } from "./names";
+import { SITE_HOST_QUOTA } from "./repository";
+import { RELEASE_COOLDOWN_MS, SITE_HOST_ERRORS, claimSiteHost, purgeReleasedSiteHosts } from "./usecase";
 
 type App = SiteApp;
 
@@ -80,10 +81,13 @@ describe("POST /assets/:id/hosts", () => {
 
   test("a viewer cannot claim; an editor can", async () => {
     const viewer = await siteFixture({ role: "viewer" });
+    const lookup = vi.spyOn(viewer.siteHosts, "find");
     const denied = await claim(viewer.app, viewer.auth, { hostname: "flood-map" });
     // 404, not 403: the same answer the rest of the asset API gives, so it
     // does not confirm the asset to someone who may not act on it.
     expect(denied.status).toBe(404);
+    expect(await denied.json()).toEqual(withDetail("Asset not found", denied.status, "asset_not_found"));
+    expect(lookup).not.toHaveBeenCalled();
     expect(viewer.siteHosts.hosts.size).toBe(0);
 
     const editor = await siteFixture({ role: "editor" });
@@ -111,29 +115,34 @@ describe("POST /assets/:id/hosts", () => {
       body: JSON.stringify({ hostname: "flood-map" }),
     });
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual(withDetail(SITE_HOST_ERRORS.projectRequired));
+    expect(await res.json()).toEqual(withDetail(SITE_HOST_ERRORS.projectRequired, res.status, "asset_without_project"));
   });
 
   test("a single-file asset has no site, so it cannot be named", async () => {
     const { app, auth } = await siteFixture();
     const res = await claim(app, auth, { hostname: "some-geojson" }, SINGLE_FILE_ID);
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual(withDetail(SITE_HOST_ERRORS.archiveRequired));
+    expect(await res.json()).toEqual(withDetail(SITE_HOST_ERRORS.archiveRequired, res.status, "asset_not_archive"));
   });
 
   test("claiming is unavailable where the server has no site-host suffix", async () => {
     const { app, auth } = await siteFixture({ suffix: undefined });
     const res = await claim(app, auth, { hostname: "flood-map" });
-    expect(res.status).toBe(503);
-    expect(await res.json()).toEqual(withDetail(SITE_HOST_ERRORS.notEnabled));
+    expect(res.status).toBe(501);
+    expect(await res.json()).toEqual(withDetail(SITE_HOST_ERRORS.notEnabled, res.status, "site_hosts_unavailable"));
     // Reading still works — enabling the feature later must not lose rows.
     expect((await app.request(`/api/v1/assets/${ASSET_ID}/hosts`, { headers: auth })).status).toBe(200);
   });
 
   test("the validation errors reach the caller verbatim", async () => {
     const { app, auth } = await siteFixture();
-    const errorFor = async (hostname: string) =>
-      (await (await claim(app, auth, { hostname })).json() as { detail: string }).detail;
+    const errorFor = async (hostname: string) => {
+      const res = await claim(app, auth, { hostname });
+      expect(res.status).toBe(400);
+      const { code, detail } = await res.json() as { code: string; detail: string };
+      expect(code).toBe(detail === NAME_ERRORS.format ? "name_invalid" : "name_reserved");
+      return detail;
+    };
 
     expect(await errorFor("ab")).toBe(NAME_ERRORS.format);
     expect(await errorFor("v3--map")).toBe(NAME_ERRORS.format);
@@ -148,8 +157,79 @@ describe("POST /assets/:id/hosts", () => {
     const { app, auth } = await siteFixture();
     expect((await claim(app, auth, { hostname: "flood-map" })).status).toBe(201);
     const again = await claim(app, auth, { hostname: "flood-map" });
-    expect(again.status).toBe(400);
-    expect(await again.json()).toEqual(withDetail(NAME_ERRORS.taken));
+    expect(again.status).toBe(409);
+    expect(await again.json()).toEqual(withDetail(NAME_ERRORS.taken, again.status, "name_taken"));
+  });
+
+  test.each(["free", "active", "disabled", "cooldown", "expired", "same project", "verified custom"] as const)(
+    "a name outside the asset is hidden on asset routes (%s)", async (state) => {
+      const { app, auth, siteHosts } = await siteFixture();
+      const custom = state === "verified custom";
+      const hostname = custom ? "map.example.test" : `harbor${SUFFIX}`;
+      const kind = custom ? "custom" : "subdomain";
+      const path = `/api/v1/assets/${ASSET_ID}/hosts/${hostname}`;
+      const releasedAt = state === "expired" ? 1 : state === "cooldown" ? Date.now() : null;
+      if (state !== "free") {
+        siteHosts.hosts.set(hostname, {
+          hostname, kind, projectId: state === "same project" ? PROJECT_ID : "p2",
+          assetId: releasedAt === null ? "00000000000000b2" : null, releasedAt,
+          disabledAt: state === "disabled" ? 1 : null, previews: false, createdAt: 1, createdBy: null,
+          verifiedAt: custom ? 1 : null, verificationToken: custom ? "example" : null, certificateStatus: null,
+        });
+      }
+      const headers = { ...auth, "Content-Type": "application/json" };
+      for (const response of [
+        await app.request(path, { headers }),
+        await app.request(path, { headers, method: "PATCH", body: JSON.stringify({ previews: true }) }),
+        await app.request(path + "/verify", { headers, method: "POST" }),
+        await app.request(path, { headers, method: "DELETE" }),
+      ]) {
+        expect(response.status).toBe(404);
+        expect(await response.json()).toEqual({ title: "Not Found", status: 404, code: "host_not_found", detail: "Host not found" });
+      }
+      const res = await claim(app, auth, { hostname, kind });
+      if (state === "free" || state === "expired") {
+        expect(res.status).toBe(201);
+      } else {
+        expect(res.status).toBe(409);
+        expect(res.headers.has("Retry-After")).toBe(false);
+        expect(await res.json()).toEqual({
+          title: "Conflict", status: 409, code: releasedAt ? "name_released" : "name_taken",
+          detail: releasedAt ? cooldownError(releasedAt + RELEASE_COOLDOWN_MS) : NAME_ERRORS.taken,
+        });
+      }
+    },
+  );
+
+  test("a concurrent claim and a later claim receive the same conflict", async () => {
+    const { app, auth, siteHosts } = await siteFixture();
+    const body = { hostname: "harbor" };
+    expect((await claim(app, auth, body)).status).toBe(201);
+    vi.spyOn(siteHosts, "find").mockResolvedValueOnce(null);
+    const raced = await claim(app, auth, body);
+    const later = await claim(app, auth, body);
+    expect(raced.status).toBe(409);
+    expect(await raced.json()).toEqual(await later.json());
+  });
+
+  test.each([
+    ["harbor", 0, 409, "name_taken", NAME_ERRORS.taken],
+    ["harbor", 19, 409, "name_taken", NAME_ERRORS.taken],
+    ["inlet", 19, 404, "asset_not_found", "Asset not found"],
+  ])("refuses harbor after %s joins %i names and the target asset is deleted", async (name, count, status, code, detail) => {
+    const { app, auth, siteHosts, metadata } = await siteFixture();
+    const other = "00000000000000b2";
+    metadata.assets.set(other, { ...metadata.assets.get(ASSET_ID)!, id: other });
+    const add = (hostname: string) => claim(app, auth, { hostname }, other);
+    for (let i = 0; i < count; i++) await add(`site-${i}`);
+    vi.spyOn(siteHosts, "find").mockImplementationOnce(async () => {
+      expect((await add(name)).status).toBe(201);
+      metadata.assets.delete(ASSET_ID);
+      return null;
+    });
+    const res = await claim(app, auth, { hostname: "harbor" });
+    expect(res.status).toBe(status);
+    expect(await res.json()).toEqual(withDetail(detail, status, code));
   });
 
   test("several names may point at one asset", async () => {
@@ -162,14 +242,24 @@ describe("POST /assets/:id/hosts", () => {
     ]);
   });
 
+  test("the last slot goes to one of two concurrent claims", async () => {
+    const { siteHosts: hosts, metadata } = await siteFixture();
+    const asset = metadata.assets.get(ASSET_ID)!;
+    const add = (hostname: string) => claimSiteHost({ hosts, suffix: SUFFIX }, { asset, hostname, userId: USER });
+    for (let i = 1; i < SITE_HOST_QUOTA; i++) await add(`site-${i}`);
+    const results = await Promise.all([add("harbor"), add("inlet")]);
+    expect(results.map((r) => r.ok || r.code)).toEqual([true, "limit_reached"]);
+    expect(hosts.hosts.size).toBe(20);
+  });
+
   test("the per-project quota bounds squatting", async () => {
     const { app, auth, siteHosts } = await siteFixture();
     for (let i = 0; i < SITE_HOST_QUOTA; i++) {
       expect((await claim(app, auth, { hostname: `site-number-${i}` })).status).toBe(201);
     }
     const over = await claim(app, auth, { hostname: "one-too-many" });
-    expect(over.status).toBe(400);
-    expect(await over.json()).toEqual(withDetail(SITE_HOST_ERRORS.quota));
+    expect(over.status).toBe(409);
+    expect(await over.json()).toEqual(withDetail(SITE_HOST_ERRORS.quota, over.status, "limit_reached"));
 
     // Releasing one frees a slot even though the row is still held.
     await app.request(`/api/v1/assets/${ASSET_ID}/hosts/site-number-0${SUFFIX}`, {
@@ -292,7 +382,7 @@ describe("the site host itself", () => {
 
     // …and the name cannot be claimed again while the cooldown runs.
     const again = await claim(app, auth, { hostname: "flood-map" });
-    expect(again.status).toBe(400);
+    expect(again.status).toBe(409);
     expect((await again.json() as { detail: string }).detail)
       .toMatch(/^name was recently released and is on cooldown until \d{4}-/);
 
@@ -362,7 +452,7 @@ describe("PATCH /assets/:id/hosts/:hostname", () => {
 
     // The name is still held: nobody else may claim it while it is down.
     const taken = await claim(app, auth, { hostname: "flood-map" });
-    expect(taken.status).toBe(400);
+    expect(taken.status).toBe(409);
     expect(await taken.json()).toEqual(withDetail(NAME_ERRORS.taken));
 
     // The ID host and /files/ are capability URLs, unaffected by publish state.
@@ -406,7 +496,7 @@ describe("PATCH /assets/:id/hosts/:hostname", () => {
 
     const res = await patch(app, auth, { disabled: false });
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual(withDetail(SITE_HOST_ERRORS.released));
+    expect(await res.json()).toEqual(withDetail(SITE_HOST_ERRORS.released, res.status, "name_released"));
     // Still released: the 410 page, not the site.
     expect(siteHosts.hosts.get(`flood-map${SUFFIX}`)?.releasedAt).toEqual(expect.any(Number));
     expect((await app.request(...site("flood-map"))).status).toBe(410);
@@ -618,6 +708,20 @@ describe("asset deletion and the cleanup cron", () => {
       .toEqual([`flood-map${SUFFIX}`]);
     expect(siteHosts.hosts.size).toBe(0);
     expect((await app.request(...site("flood-map"))).status).toBe(404);
+  });
+
+  test("a claim succeeds when cleanup purges the released row during the claim", async () => {
+    const { app, auth, siteHosts } = await siteFixture();
+    const hostname = `flood-map${SUFFIX}`;
+    await claim(app, auth, { hostname });
+    await siteHosts.release(hostname, ASSET_ID, Date.now() - RELEASE_COOLDOWN_MS - 1);
+    vi.spyOn(siteHosts, "find").mockImplementationOnce(async () => {
+      const seen = siteHosts.hosts.get(hostname)!;
+      expect(await purgeReleasedSiteHosts({ hosts: siteHosts, suffix: SUFFIX })).toEqual([hostname]);
+      return seen;
+    });
+    expect((await claim(app, auth, { hostname })).status).toBe(201);
+    expect(await siteHosts.find(hostname)).toMatchObject({ assetId: ASSET_ID, releasedAt: null });
   });
 
   test("a claim after the cooldown has run out succeeds even before the cron sweeps", async () => {

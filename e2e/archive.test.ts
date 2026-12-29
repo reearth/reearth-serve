@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, test, expect, beforeAll } from "vitest";
+import { expectProblem } from "../core/errors.testing";
 import { BASE, buildMiniZip, crc32, internalHeaders, rawGet, rewriteUrl, uploadFile } from "./helpers";
 
 const containerAvailable = process.env.E2E_CONTAINER === "true";
@@ -136,6 +137,8 @@ describe("Archive & Job", () => {
       expect(assetAfter.asset.status).toBe("ready");
       expect(assetAfter.asset.fileCount).toBe(1);
       expect(assetAfter.asset.extractedSize).toBe(5);
+      const repeat = await fetch(`${BASE}/api/v1/assets/${assetId}/extract`, { method: "POST", headers });
+      await expectProblem(repeat, 409, "already_extracted");
     });
 
     // The next two report a failure themselves, which a running container would contradict.
@@ -211,7 +214,8 @@ describe("Archive & Job", () => {
       }
 
       const retryRes = await fetch(`${BASE}/api/v1/jobs/${version.jobId}/retry`, { method: "POST", headers });
-      expect(retryRes.status).toBe(400);
+      expect(retryRes.status).toBe(409);
+      expect(await retryRes.json()).toMatchObject({ code: "job_completed" });
     });
 
     test("Container extraction: upload ZIP, wait for extraction, verify files", { timeout: 120_000, skip: !containerAvailable }, async () => {

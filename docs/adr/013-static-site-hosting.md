@@ -360,8 +360,9 @@ are the same table, so one resolver serves both.
 
 **Who may.** Project `editor` or above on the asset's project — the same
 rule as `asset update`. **Only project assets**: demo-mode assets expire in
-an hour and must not hold names. Per-project quota (default 20 hosts) keeps
-squatting bounded; raised per plan later.
+an hour and must not hold names. Each project can hold 20 active names, including disabled
+names. Serve checks the limit before a DNS lookup and again in the statement
+that stores the claim.
 
 **Several names per asset** are allowed (a short one and a formal one); one
 asset per name is enforced by the primary key. Names point at assets, never
@@ -377,12 +378,11 @@ addressed through it.
   `core/site/usecase.ts` everything that needs the table.
 - **Only archives may be named.** The ADR said "project assets"; a name on a
   single-file asset would promise a site that does not exist (B1 already
-  withholds `siteUrl` from one), so a non-archive is `400 "names require an
-  archive asset"`.
+  withholds `siteUrl` from one). A demo asset returns `400 asset_without_project`
+  and a single file in a project returns `400 asset_not_archive`.
 - **Claiming needs `SITE_HOST_SUFFIX`.** Rows store the full host, so with no
-  suffix configured there is no host to store: `POST` answers `503 "site
-  hosts are not enabled on this server"`. Reading and listing work either
-  way, so enabling the feature later does not lose rows.
+  suffix configured, `POST` answers `501 site_hosts_unavailable`.
+  Reading and listing work with or without a suffix.
 - The authorization action is `manage_hosts` in ADR-016's `POLICY`
   (`core/auth/permissions.ts`), at `editor`, the bar the ADR names. It is a
   project action checked through `authorizeAsset`, and a caller who fails it
@@ -437,7 +437,7 @@ states: they are capability URLs and stay reachable while the asset exists.
   `noindex` out of indexes, but neither tells a crawler when to come back;
   an hour is long enough to stop it hammering a host whose owner has
   deliberately taken it down.
-- **A released name cannot be disabled or enabled: `409`.** It has no asset
+- **A released name cannot be disabled or enabled: `409 name_released`.** It has no asset
   and is living out its cooldown, so the state change would be one nobody
   could observe — and answering `404` would say the name is free, which is
   the one thing release exists not to say. Ownership of a released row is
@@ -449,9 +449,8 @@ states: they are capability URLs and stay reachable while the asset exists.
   answers `410`, not `503`.
 - The cleanup cron purges released rows past the cooldown
   (`purgeReleasedSiteHosts`, 100 per tick). A claim that arrives after the
-  cooldown has run out but before the cron sweeps also purges the stale row,
-  so a free name is claimable immediately rather than on the cron's
-  schedule.
+  cooldown has run out but before the cron sweeps replaces the released
+  row in the same statement that stores the new claim.
 - **Asset deletion releases.** The asset's names are released by one
   `UPDATE … RETURNING`, so a concurrent claim cannot slip between a read and
   a write, and that statement runs inside `AtomicWrites.deleteAsset`'s
@@ -462,11 +461,10 @@ states: they are capability URLs and stay reachable while the asset exists.
   custom domains run only after the batch commits. Expiry removes an asset through
   the same batch, so it releases the names too, and the certificate retry in
   the same cron tick gives up their certificates.
-- **A claim cannot outlive its asset.** The claim reads the asset, then
-  inserts; a delete can commit in between. The insert is
-  `INSERT … SELECT … WHERE EXISTS (asset)`, one statement, so it serialises
-  with the delete batch: a claim that loses the race inserts nothing and
-  answers 404 instead of leaving an active name on a deleted asset.
+- **A claim requires an existing asset.** The write checks the asset in
+  the same statement. If a different claim holds the name at that point,
+  Serve returns 409 `name_taken`. Otherwise a missing asset returns
+  404 `asset_not_found`. Either refusal leaves the current row unchanged.
 - Releasing frees a slot against the per-project quota immediately, even
   though the row is still held.
 
@@ -590,11 +588,11 @@ domain, API and CLI are shared with B2 and B3.
   is not a secret: the proof is that the domain's DNS carries it, and it
   counts for that project only. When another project's claim is unverified,
   a claim looks the record up. With the record there, the new claim replaces
-  the old one, and its owner runs verify as usual. Without it, the `400`
+  the old one, and its owner runs verify as usual. Without it, the `409 name_taken` response
   names the record to publish. The quota is checked before any lookup. Rows
-  claimed earlier keep the random token they were given. Removal
-  names the exact row it read, so a claim that is verified or replaced in
-  between is left alone. Update and release name the hostname and the asset.
+  claimed earlier keep the random token they were given. Replacement
+  requires the same asset, project, creation time, verification time and
+  release time that the claim read. Update and release name the hostname and the asset.
   A verified claim is never replaced, also when the domain changes owner:
   the project that holds it, or the operator, has to release it.
 - **The TXT record stands for as long as it is published.** While it is in
@@ -637,8 +635,11 @@ domain, API and CLI are shared with B2 and B3.
   running verify again. **One matching TXT record among the domain's many is
   the proof** — a real domain has SPF and other vendors' records at the same
   name. Lookups are limited to 10 per project and hostname per hour through
-  the `KeyValue` port; a fixed-window counter, deliberately minimal, since
-  the port has no atomic increment to build anything stronger on.
+  the `KeyValue` port. The counter is deliberately minimal, since the port
+  has no atomic increment to build anything stronger on. It starts again one
+  hour after the last counted lookup. At the limit, claim and verify return
+  `429 rate_limited` with `Retry-After: 3600`, the longest wait, because the
+  counter does not store the remaining time.
 - **A provider outage never blocks the domain.** The TXT check is what
   verification *means*, so a `provision` that throws stores `pending` and the
   single-row `GET` retries `status` while it is not `active`; a `deprovision`
@@ -652,13 +653,14 @@ domain, API and CLI are shared with B2 and B3.
   when it cannot confirm the hostname is gone and treats an already-missing
   hostname as success, so a retry is safe.
 - **`POST …/hosts/:hostname/verify`** and **`GET …/hosts/:hostname`** are the
-  two new routes; the 409 from verify repeats the record to publish, since the
-  caller is standing at their DNS console. The instructions are withheld once
+  routes for verifying and reading a host. Verify returns `400 not_custom_domain` for a
+  subdomain. A missing TXT record returns `409 domain_not_verified` with
+  `verification` and `cname`. The instructions are withheld once
   the row is verified, because there is nothing left to publish. `verified_at` and
   `certificate_status` are now shown on the row (B6 said `verified_at` stayed
   internal; it is how a custom domain reports whether it resolves, so it had
   to come out). The token itself never appears as a column.
-- **`PATCH {previews: true}` on a `custom` row is `400`**, not a silently
+- **`PATCH {previews: true}` on a `custom` row is `400 previews_unavailable`**, not a silently
   ignored flag: the API would otherwise claim previews are on for hosts that
   will never answer. `{previews: false}` is allowed — it is already the truth.
   B4's resolver already forced `previews` off for `custom` rows.
@@ -695,6 +697,11 @@ PATCH  /api/v1/assets/:id/hosts/:hostname            {disabled, previews}
 DELETE /api/v1/assets/:id/hosts/:hostname            release (starts cooldown)
 GET    /api/v1/projects/:id/hosts                    list across the project
 ```
+
+For both kinds of host, a claim returns `400` for `name_invalid` or
+`name_reserved`. A conflict returns `409` with `name_taken`, `name_released`
+(the detail gives the end of the cooldown) or `limit_reached` (20 names
+per project).
 
 **CLI.** `asset host add|remove <id> <name>`, `asset host list <id>`, `asset host
 disable|enable <id> <name>` or `<id> --all`, `asset host update <id> <name>
@@ -928,7 +935,7 @@ every URL form, cookie/Basic proof, `private` caching, credentialed CORS
 - **`SIGNING_SECRET`** is the cookie secret. It is set in both composition
   roots. Delivery tokens have their own key ring, `DELIVERY_TOKEN_KEYS`
   (ADR-014 §4), so the two rotate apart. Unset, or under 32 characters,
-  `PATCH` to `password` is `503` and a protected asset answers `503
+  `PATCH` to `password` is `501` and a protected asset answers `503
   "SIGNING_SECRET not configured"` rather than serving its bytes, and the
   GCS token endpoint (ADR-019) answers `503` too. A short one is logged
   without its value. A visitor has a cookie signed with the secret and could

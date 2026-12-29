@@ -8,6 +8,8 @@
  * checked in the use case.
  */
 
+import type { Refusal } from "../errors";
+
 /** Asset and version IDs: 16 lowercase hex characters (B1). */
 export const ID_LABEL = /^[0-9a-f]{16}$/;
 
@@ -37,7 +39,10 @@ export function cooldownError(until: number): string {
 
 export type NameCheck =
   | { ok: true; name: string }
-  | { ok: false; error: string };
+  | Refusal;
+
+const invalid: Refusal = { ok: false, code: "name_invalid", detail: NAME_ERRORS.format };
+const reserved: Refusal = { ok: false, code: "name_reserved", detail: NAME_ERRORS.reserved };
 
 /**
  * Take the bare label out of whatever the caller sent.
@@ -65,26 +70,22 @@ export function toSiteName(input: string, suffix: string | undefined): string {
 export function validateSiteName(input: string): NameCheck {
   const name = input.trim().toLowerCase();
 
-  if (name.length < 3 || name.length > 50) return bad(NAME_ERRORS.format);
-  if (!/^[a-z0-9-]+$/.test(name)) return bad(NAME_ERRORS.format);
-  if (name.startsWith("-") || name.endsWith("-")) return bad(NAME_ERRORS.format);
+  if (name.length < 3 || name.length > 50) return invalid;
+  if (!/^[a-z0-9-]+$/.test(name)) return invalid;
+  if (name.startsWith("-") || name.endsWith("-")) return invalid;
   // Anywhere, not just at positions 3–4 where IDNA forbids it: B4 splits on
   // the first `--`, so a name containing one would make the split ambiguous.
-  if (name.includes("--")) return bad(NAME_ERRORS.format);
+  if (name.includes("--")) return invalid;
 
-  if (/^[0-9a-f]{16,}$/.test(name)) return bad(NAME_ERRORS.reserved);
-  if (/^v[0-9]+$/.test(name)) return bad(NAME_ERRORS.reserved);
+  if (/^[0-9a-f]{16,}$/.test(name)) return reserved;
+  if (/^v[0-9]+$/.test(name)) return reserved;
   // Hyphen-delimited parts too, so `api-v2` and `login-portal` are out. Cheap,
   // and it removes the obvious phishing shapes.
   if (name.split("-").some((part) => RESERVED_NAMES.has(part))) {
-    return bad(NAME_ERRORS.reserved);
+    return reserved;
   }
 
   return { ok: true, name };
-}
-
-function bad(error: string): NameCheck {
-  return { ok: false, error };
 }
 
 if (import.meta.vitest) {
@@ -93,7 +94,9 @@ if (import.meta.vitest) {
   const ok = (input: string) => validateSiteName(input);
   const errorOf = (input: string) => {
     const r = validateSiteName(input);
-    return r.ok ? null : r.error;
+    if (r.ok) return null;
+    expect(r.code).toBe(r.detail === NAME_ERRORS.format ? "name_invalid" : "name_reserved");
+    return r.detail;
   };
 
   describe("validateSiteName accepts", () => {
