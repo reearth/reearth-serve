@@ -27,9 +27,10 @@ test.each(["C:\\dest", "C:/dest/", "dest", "\\\\server\\share\\dest"])("Windows 
 });
 
 test("a drive without a slash as the destination means its root", () => {
-  expect(win32.resolve("C:")).not.toBe("C:\\");
-  expect(check(win32, "C:", "x")).not.toThrow();
-  expect(check(win32, "C:", "D:x")).toThrow();
+  const inWork = { ...win32, resolve: (...paths: string[]) => win32.resolve("C:\\work", ...paths) };
+  expect(inWork.resolve("C:")).toBe("C:\\work");
+  expect(check(inWork, "C:", "x")).not.toThrow();
+  expect(check(inWork, "C:", "D:x")).toThrow();
 });
 
 test.each(["COM1", "sub/NUL", "aux.txt"])("the device name %s is an ordinary file below a Windows folder", (name) => {

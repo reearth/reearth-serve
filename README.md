@@ -759,7 +759,7 @@ For files stored with gzip, sync can skip an unchanged gzip tile when the listin
 
 With a nonempty listing, `file sync --delete` removes extra local files. After the downloads, it keeps listed files and all hard links to them. A replacement is a new file, so a hard link to the old one can be removed. All symbolic links stay, even dangling ones, but an unlisted link does not protect its target.
 
-`file sync` and `file cp -r` check every name in the listing before they download, write or delete anything. If one name is not a file inside the destination folder, the command stops with an error that shows the name, and nothing changes. A symbolic link that is already in the folder is still followed.
+Before downloading files, `file sync` and `file cp -r` check that each local path points below the destination folder. If the check rejects a name, the command stops with an error that shows the name and leaves the folder unchanged. Existing symbolic links are still followed.
 
 Before fetching the list, `--delete` refuses an empty destination argument. It also refuses if a symbolic link before `..` makes it unclear which folder is meant and at least one of the two folders exists. Give the folder directly, or use `.` for the current directory.
 
