@@ -1,5 +1,6 @@
 import type { Context } from "hono";
 import type { RequestLimits } from "../limits/port";
+import { problem } from "../errors";
 import { jsonError } from "../openapi";
 import type { AppEnv } from "../types";
 
@@ -29,7 +30,7 @@ export async function startOver(limits: RequestLimits, jobId: string, save: () =
 
 export function tooManyStarts(c: Context<AppEnv>, retryAfterSeconds: number) {
   c.header("Retry-After", String(retryAfterSeconds));
-  return c.json({ error: "The job was started again too often; wait for Retry-After" }, 429);
+  return problem(c, "rate_limited", "The job was started again too often; wait for Retry-After");
 }
 
 export const tooManyStartsSpec = (job: "job" | "extraction job") => ({

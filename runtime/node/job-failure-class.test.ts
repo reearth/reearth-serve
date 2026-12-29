@@ -225,6 +225,6 @@ describe("POST /api/v1/assets/:id/extract", () => {
   test("refuses a zip whose extraction completed", async () => {
     const id = await uploadAsset("a.zip");
     await report(id, { status: "completed", fileCount: 1, extractedSize: 8 });
-    expect((await extract(id)).status).toBe(400);
+    expect((await extract(id)).status).toBe(409);
   });
 });

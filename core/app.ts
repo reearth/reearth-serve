@@ -229,7 +229,7 @@ function openApiSpec(app: Hono<AppEnv>): ReturnType<typeof buildSpec> {
 }
 
 const TENANCY_UNAVAILABLE_RESPONSE = {
-  description: "Authorization service unavailable",
+  description: "Authorization service unavailable (`authorization_unavailable`)",
   headers: {
     "Retry-After": {
       description: "Seconds to wait before retrying",

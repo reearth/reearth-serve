@@ -723,8 +723,8 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
       if (decision.kind === "refuse") return fail({ code: decision.error });
       if (decision.kind === "unchanged") return { ok: true, value: { info, public: decision.public } };
       const set = await setAssetAccess(deps.metadata, r.asset, { access: decision.access }, { signingSecret: undefined, from: decision.from });
-      if (!set.ok && set.status === 409) return fail({ code: "busy" });
-      if (!set.ok) throw new Error(`setting ${r.asset.id} ${decision.access}: ${set.error}`);
+      if (!set.ok && set.code === "access_changed") return fail({ code: "busy" });
+      if (!set.ok) throw new Error(`setting ${r.asset.id} ${decision.access}: ${set.detail}`);
       return { ok: true, value: { info, public: decision.access === "public" } };
     },
 
