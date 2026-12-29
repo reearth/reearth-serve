@@ -6,6 +6,7 @@ import { handleScheduled } from "../../core/cleanup/handler";
 import { cleanupExpiredAssets, SubrequestBudget } from "../../core/cleanup/usecase";
 import { initialHashState } from "../../core/compat/hash";
 import type { BucketName, CredentialId, ObjectKey, UploadId, UploadPhase } from "../../core/compat/model";
+import type { SqlClient } from "../../core/sql/port";
 import { runCron } from "./cron";
 import { buildNodeRuntime, type NodeRuntime } from "./deps";
 
@@ -94,6 +95,15 @@ describe("expired assets with a waiting extraction", () => {
     await tick();
     expect(await runtime.deps.metadata.find(asset.id)).toBeNull();
   });
+});
+
+test.each([{ message: "old" }, 7])("a job at its retry limit is closed when its stored error is %j", async (error) => {
+  const { asset } = await upload("a.tar");
+  const job = (await runtime.deps.jobs.find(asset.id))!;
+  await runtime.deps.jobs.save({ ...job, status: "failed", retryCount: 5, error: error as unknown as string });
+  later(1);
+  await tick();
+  expect(await runtime.deps.jobs.find(asset.id)).toMatchObject({ status: "failed", retryCount: 6, error: "Max retries (5) exceeded" });
 });
 
 describe("a store that refuses a prefix", () => {
@@ -355,6 +365,22 @@ test("a job that cannot be closed does not hold up the ones behind it", async ()
   later(25 * HOUR);
   await expect(tick()).rejects.toThrow(AggregateError);
   expect((await runtime.deps.jobs.find(ids[1]))?.status).toBe("failed");
+});
+
+test("a job at its limit with damaged meta stays as it is, and the others start again", async () => {
+  const ids: string[] = [];
+  for (const [name, retryCount] of [["a.tar", 6], ["b.tar", 0]] as const) {
+    const { asset } = await upload(name);
+    ids.push(asset.id);
+    const job = (await runtime.deps.jobs.find(asset.id))!;
+    await runtime.deps.jobs.save({ ...job, status: "failed", retryCount });
+  }
+  const { db } = runtime.deps.eventLog.store as unknown as { db: SqlClient };
+  await db.execute("UPDATE jobs SET meta = '{damaged' WHERE id = ?1", [ids[0]]);
+  const send = vi.spyOn(runtime.deps.extractionQueue!, "send").mockResolvedValue();
+  await tick();
+  expect(send.mock.calls.map(([{ jobId }]) => jobId)).toEqual([ids[1]]);
+  expect((await db.execute("SELECT meta FROM jobs WHERE id = ?1", [ids[0]])).rows).toEqual([{ meta: "{damaged" }]);
 });
 
 describe("jobs that never settle, as many as one run takes,", () => {
