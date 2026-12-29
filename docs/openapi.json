@@ -5471,14 +5471,7 @@
             }
           },
           "400": {
-            "description": "Bad request, or the project has reached its limit of buckets",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5490,7 +5483,7 @@
             "$ref": "#/components/responses/ProjectNotFound"
           },
           "409": {
-            "description": "Bucket name is taken",
+            "description": "Bucket name is taken or the project has reached its limit of buckets",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6063,7 +6056,7 @@
             "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "$ref": "#/components/responses/ProjectNotFound"
+            "$ref": "#/components/responses/ProjectOrWebhookNotFound"
           },
           "409": {
             "description": "The project has the maximum number of webhooks",
@@ -7844,6 +7837,17 @@
     "thumbnail_unsupported": 422,
     "source_missing": 409,
     "thumbnail_queue_unavailable": 503,
+    "limit_reached": 409,
+    "name_taken": 409,
+    "cursor_ahead": 400,
+    "webhooks_unavailable": 501,
+    "webhook_url_refused": 400,
+    "webhook_disabled": 409,
+    "unknown_upstream": 400,
+    "bucket_not_empty": 409,
+    "bucket_without_upstream": 409,
+    "project_without_workspace": 400,
+    "storage_api_unavailable": 503,
     "authentication_required": 401,
     "invalid_token": 401,
     "unknown_account": 401,
