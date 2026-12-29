@@ -79,7 +79,7 @@ describe("S3 access keys", () => {
     await off.call("POST", "/compat/buckets", { name: "media" });
     const body = { bucket: "media", role: "viewer", protocol: "s3" };
     const unavailable = await off.call("POST", "/compat/credentials", body);
-    expect(unavailable.status).toBe(503);
+    expect(unavailable.status).toBe(501);
     expect(await unavailable.json()).toEqual(withDetail("The S3 API is not configured", unavailable.status, "storage_api_unavailable"));
     expect((await off.call("POST", "/compat/credentials", { ...body, protocol: "azure" })).status).toBe(400);
 
@@ -111,7 +111,7 @@ describe("compat management routes", () => {
     const { call } = await compatApp("admin", new MemoryCompatStore(), { compatApiHost: undefined });
     expect((await call("POST", "/compat/buckets", { name: "media" })).status).toBe(201);
     const res = await call("POST", "/compat/credentials", { bucket: "media", role: "viewer" });
-    expect(res.status).toBe(503);
+    expect(res.status).toBe(501);
     expect(await res.json()).toEqual(withDetail("Storage compatibility API is not configured", res.status, "storage_api_unavailable"));
   });
 

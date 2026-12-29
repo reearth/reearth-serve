@@ -1,5 +1,5 @@
 import { expect } from "vitest";
-import { ERROR_CODES } from "../shared/api";
+import { ERROR_CODES, problemSchema } from "../shared/api";
 import policy from "./route-policy.snapshot.json";
 
 export const withDetail = (detail: string, status?: number, code?: string) => expect.toSatisfy((body) =>
@@ -7,10 +7,19 @@ export const withDetail = (detail: string, status?: number, code?: string) => ex
     detail, code: code ?? expect.any(String), status: status ?? expect.any(Number), title: expect.any(String),
   }).asymmetricMatch(body));
 
+export function expectRegisteredProblem(res: Response, body: unknown, route: string) {
+  expect(res.headers.get("Content-Type"), route).toBe("application/problem+json");
+  const { code, status } = problemSchema.parse(body);
+  const codes: Record<string, number> = ERROR_CODES;
+  expect(body, route).not.toHaveProperty("error");
+  expect(status, route).toBe(res.status);
+  expect(codes[code], route).toBe(status);
+}
+
 export async function expectProblem(res: Response, status: number, code: string, field?: string) {
   const body = await res.json();
   expect(res.status).toBe(status);
-  expect(body).toEqual(withDetail(expect.any(String), status));
+  expectRegisteredProblem(res, body, code);
   expect(body).toMatchObject({ code });
   if (field) expect(body).toMatchObject({ errors: [{ field, code: expect.any(String), detail: expect.any(String) }] });
   return body;
@@ -48,7 +57,6 @@ export async function checkApiErrors(request: RequestRoute, owner: Record<string
   const doc = await response.json() as {
     paths: Record<string, Record<string, { requestBody?: { content: Record<string, unknown> } }>>;
   };
-  const codes: Record<string, number> = ERROR_CODES;
   const routes = Object.keys(policy.api).filter((route) => route.includes(" /api/v1/"));
   expect(routes.length).toBeGreaterThan(0);
   expect(jsonRoutes.size).toBeGreaterThan(0);
@@ -70,13 +78,11 @@ export async function checkApiErrors(request: RequestRoute, owner: Record<string
     async function check(init: RequestInit, status: number, code: string, target = path) {
       const res = await request(target, init);
       expect(res.status, route).toBe(status);
-      expect(res.headers.get("Content-Type"), route).toBe("application/problem+json");
       const body = await res.json() as { code: string };
-      expect(body, route).toEqual(withDetail(expect.any(String), res.status));
+      expectRegisteredProblem(res, body, route);
       expect(body.code, route).toBe(code);
       expect(body).not.toHaveProperty("type");
       expect(body).not.toHaveProperty("data");
-      expect(codes[body.code], route).toBe(status);
       if (code === "invalid_request") {
         expect(body).toMatchObject({ errors: [expect.objectContaining({ field: expect.any(String), code: expect.any(String), detail: expect.any(String) })] });
       }

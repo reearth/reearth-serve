@@ -233,7 +233,7 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
         401: jsonError("Authentication required"),
         403: jsonError("Forbidden"),
         404: jsonError("Project not found, or the bucket is not in it"),
-        503: jsonError("The host of the chosen protocol is not configured"),
+        501: jsonError("The host of the chosen protocol is not configured"),
       },
     }),
     param(idParamSchema),
