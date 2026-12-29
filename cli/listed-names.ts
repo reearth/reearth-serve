@@ -16,7 +16,7 @@ export function requireNamesInside(
     const local = path.join(dest, name);
     const target = path.resolve(local);
     // parse().root also finds a Windows drive without a slash, which isAbsolute() does not.
-    if (path.parse(name).root || local.endsWith(path.sep) || target === folder || !target.startsWith(inside)) {
+    if (path.parse(name).root || local.endsWith(path.sep) || !target.startsWith(inside)) {
       throw new Error(`The file list names ${JSON.stringify(entry.path)}, which is not a file inside the destination folder. Nothing was changed.`);
     }
   }
