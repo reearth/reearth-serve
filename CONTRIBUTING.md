@@ -214,9 +214,9 @@ A run uses the scripts of its own commit, so do not rerun a run on `main` from b
 
 CI stops a pull request that breaks clients of the API. To break the API on purpose, add a file to [`docs/api-breaks/`](docs/api-breaks/README.md) that says so. A push to `main` only reports breaks, but it fails, and does not deploy, when the comparison itself fails.
 
-CI merges the pull request into `main` and compares the result with that `main`. A stacked pull request also shows the breaks of the ones below it that are not on `main` yet, together with the files that accept them. A change of its base branch starts no new CI run, so after the pull request below it is merged, merge `main` into the branch and push, or every check still shows its old result.
+CI merges the pull request into `main` and compares the result with that `main`. A stacked pull request also shows the breaks of the ones below it that are not on `main` yet, together with the files that accept them. A change of its base branch starts no new CI run, so after the pull request below it is merged, change the base to `main`, then merge `main` into the branch and push. Otherwise every check still shows its old result.
 
-A local run compares your branch with the commit where it left `main`, so merge `main` first to get the result of CI. Install jq and oasdiff 1.46.0, run `npm run openapi:update`, commit, and run this from the repository root:
+A local run compares your branch with the commit where it left `main`, so merge `main` first to get the result of CI. Install Node 22 or later, jq and [oasdiff 1.46.0](https://github.com/oasdiff/oasdiff/releases/tag/v1.46.0), run `npm run openapi:update`, commit, and run this from the repository root:
 
 ```sh
 git fetch --no-tags origin main
@@ -226,7 +226,7 @@ bash scripts/openapi-findings.sh "$base" > "$findings"
 node --experimental-strip-types scripts/openapi-breaks.ts check "$findings" "$base"
 ```
 
-No output means that the check passes. If it stops at a break that you want, and your branch has no file for it yet, write one:
+No output means that the check passes. If it stops at a break that you want, and neither your branch nor one below it has a file yet, write one:
 
 ```sh
 node --experimental-strip-types scripts/openapi-breaks.ts draft "$findings" > docs/api-breaks/short-name.md
