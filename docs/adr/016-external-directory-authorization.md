@@ -259,7 +259,7 @@ To measure on Workers, an operator:
 
 1. sets `AUTHORIZATION_SLOW_LOG_MS` to `0` on a deployment that uses an external directory and has normal traffic;
 2. collects the `authorization_decision` lines from Workers Logs for a day, and takes the median and the 95th percentile of `ms` for `outcome` `allowed`;
-3. sets it to a limit above that 95th percentile, so that only slow decisions stay in the log.
+3. takes the setting out, or sets it to a limit above that 95th percentile, so that only slow decisions stay in the log.
 
 A Worker's clock moves only when it waits for I/O. `ms` there is the time spent waiting for the directory.
 
