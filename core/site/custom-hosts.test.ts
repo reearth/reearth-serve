@@ -16,8 +16,8 @@ import { PROJECT_ID, siteFixture, SUFFIX, type SiteApp } from "../../adapters/me
 import { INDEX_HTML } from "../../adapters/memory/fixture";
 import { CUSTOM_HOST_ERRORS, verificationRecordName, verificationToken } from "./custom";
 import { NAME_ERRORS } from "./names";
-import { releaseOutstandingCertificates, SITE_HOST_ERRORS, SITE_HOST_QUOTA, VERIFY_ATTEMPT_LIMIT, VERIFY_ATTEMPT_WINDOW_SECONDS } from "./usecase";
-import { CERTIFICATE_RELEASED } from "./repository";
+import { releaseOutstandingCertificates, SITE_HOST_ERRORS, VERIFY_ATTEMPT_LIMIT, VERIFY_ATTEMPT_WINDOW_SECONDS } from "./usecase";
+import { CERTIFICATE_RELEASED, SITE_HOST_QUOTA } from "./repository";
 
 const CUSTOM = "map.city.example.jp";
 const VERIFY_RECORD = verificationRecordName(CUSTOM);
@@ -222,18 +222,28 @@ describe("a domain another project claimed", () => {
     expect(siteHosts.hosts.get(CUSTOM)?.projectId).toBe(PROJECT_ID);
   });
 
-  test("a claim verified during the lookup is not replaced", async () => {
-    const { claimOther, dns, publish, siteHosts } = await contested();
+  test.each([
+    ["unchanged", "deleted", 404],
+    ["verified", "present", 409], ["verified", "deleted", 409],
+    ["released", "present", 409], ["released", "deleted", 409],
+  ])("keeps the %s claim when the target asset is %s", async (change, target, status) => {
+    const { claimOther, dns, publish, siteHosts, metadata } = await contested();
     await publish();
+    const current = await siteHosts.find(CUSTOM);
     const records = await dns.lookupTxt(VERIFY_RECORD);
-    vi.spyOn(dns, "lookupTxt").mockImplementation(async () => {
-      siteHosts.hosts.set(CUSTOM, { ...siteHosts.hosts.get(CUSTOM)!, verifiedAt: 1 });
+    vi.spyOn(dns, "lookupTxt").mockImplementationOnce(async () => {
+      if (change === "verified") await siteHosts.update(CUSTOM, ASSET_ID, { verifiedAt: 7 });
+      if (change === "released") await siteHosts.release(CUSTOM, ASSET_ID, 8);
+      if (target === "deleted") metadata.assets.delete(OTHER_ASSET);
       return records;
     });
-    const raced = await claimOther();
-    expect(raced.status).toBe(409);
-    expect(await raced.json()).toEqual(await (await claimOther()).json());
-    expect(siteHosts.hosts.get(CUSTOM)?.projectId).toBe(PROJECT_ID);
+    const res = await claimOther();
+    expect(res.status).toBe(status);
+    expect(await res.json()).toEqual(status === 404
+      ? { title: "Not Found", status, code: "asset_not_found", detail: "Asset not found" }
+      : { title: "Conflict", status, code: "name_taken", detail: NAME_ERRORS.taken });
+    const patch = change === "verified" ? { verifiedAt: 7 } : change === "released" ? { releasedAt: 8, assetId: null } : {};
+    expect(await siteHosts.find(CUSTOM)).toEqual({ ...current, ...patch });
   });
 
   test("a verification that another project's claim overtook verifies nothing", async () => {
