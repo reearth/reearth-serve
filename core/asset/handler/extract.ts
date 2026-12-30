@@ -24,6 +24,7 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
         200: jsonResponse("Existing extraction job", jobResponseSchema),
         201: jsonResponse("Extraction job created", jobResponseSchema),
         400: jsonError("The asset's first upload is not an archive (`asset_not_archive`)"),
+        401: jsonError("Anonymous upload disabled, or invalid token / session ID"),
         404: jsonError("Asset not found"),
         409: jsonError("The asset or its job changed during the request (`concurrent_change`), the asset's first upload was already extracted (`already_extracted`), or the first upload was deleted (`original_deleted`)"),
         429: tooManyStartsSpec("extraction job"),

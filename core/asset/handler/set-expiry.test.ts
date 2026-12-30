@@ -1,6 +1,6 @@
 import { expectProblem, withDetail } from "../../errors.testing";
 import { describe, expect, test, vi } from "vitest";
-import { ASSET_ID, SINGLE_FILE_ID } from "../../../adapters/memory/fixture";
+import { ASSET_ID, SINGLE_FILE_ID, VERSION_ID } from "../../../adapters/memory/fixture";
 import { siteFixture } from "../../../adapters/memory/site-fixture";
 
 const NOW = Date.now();
@@ -24,6 +24,27 @@ async function assets(expiresAt: number) {
 }
 
 describe("the expiry of an asset of a project", () => {
+  test("asset and version lists can represent old sizes and deadlines", async () => {
+    const { metadata, versions, app, auth } = await siteFixture();
+    const asset = metadata.assets.get(ASSET_ID)!;
+    const version = versions.versions.get(VERSION_ID)!;
+    asset.expiresAt = 1e19;
+    asset.originalSize = 2 ** 63;
+    version.originalSize = 2 ** 63;
+    const list = await app.request("/api/v1/assets", { headers: auth });
+    const { assets } = await list.json() as { assets: { id: string }[] };
+    const shown = assets.find((a) => a.id === ASSET_ID);
+    expect(shown).toHaveProperty("expiresAt", Number.MAX_SAFE_INTEGER);
+    expect(shown).not.toHaveProperty("originalSize");
+    const history = await app.request(`/api/v1/assets/${ASSET_ID}/versions`, { headers: auth });
+    const page = await history.json() as { versions: { id: string }[] };
+    const first = page.versions.find((v) => v.id === VERSION_ID);
+    expect(first).toBeDefined();
+    expect(first).not.toHaveProperty("originalSize");
+    expect(asset).toMatchObject({ expiresAt: 1e19, originalSize: 2 ** 63 });
+    expect(version.originalSize).toBe(2 ** 63);
+  });
+
   // Node cannot read a larger number back from the database.
   test.each([2 ** 53, -(2 ** 53), 1.5])("cannot be %d, which is not a safe integer", async (expiresAt) => {
     const f = await assets(EXPIRES);

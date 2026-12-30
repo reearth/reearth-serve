@@ -22,6 +22,7 @@ export function registerAddMemberRoute(app: Hono<AppEnv>) {
         400: jsonError("Bad request"),
         401: jsonError("Authentication required"),
         403: jsonError("Forbidden"),
+        404: jsonError("Workspace not found"),
         405: jsonError("Members are managed by an external directory, or the caller is a service client"),
         409: jsonError("Conflict"),
       },

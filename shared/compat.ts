@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { component, enumComponent, responseEnum, roleSchema, roleValueSchema } from "./api";
+import { component, enumComponent, int64Schema, responseEnum, roleSchema, roleValueSchema } from "./api";
 
 export const compatStripRuleSchema = enumComponent("CompatStripRule", z.enum(["none", "skip-top"]));
 
@@ -26,7 +26,7 @@ export const compatBucketSchema = component("CompatBucket", z.object({
   name: z.string(),
   projectId: z.string(),
   mount: compatMountRuleSchema.nullable(),
-  createdAt: z.number(),
+  createdAt: int64Schema,
   defaultObjectAccess: responseEnum(compatObjectAccessSchema, "CompatObjectAccessValue"),
   upstream: z.string().nullable().describe("The operator's upstream profile that is read for a key this bucket has nothing under."),
 }));
@@ -57,9 +57,9 @@ export const queueCompatImportsBodySchema = component("QueueCompatImportsRequest
 
 export const compatImportSummarySchema = component("CompatImportSummary", z.object({
   counts: z.object({
-    queued: z.number(), running: z.number(), done: z.number(), skipped: z.number(), failed: z.number(),
+    queued: int64Schema, running: int64Schema, done: int64Schema, skipped: int64Schema, failed: int64Schema,
   }).describe("Steps by state. Nothing remains when `queued` and `running` are 0. A step is skipped when Serve already has the key or it was deleted."),
-  failures: z.array(z.object({ key: z.string(), error: z.string().nullable(), attempts: z.number(), updatedAt: z.number() }))
+  failures: z.array(z.object({ key: z.string(), error: z.string().nullable(), attempts: int64Schema, updatedAt: int64Schema }))
     .describe("The latest 100 failed steps. Post a key again to retry it."),
 }));
 
@@ -103,8 +103,8 @@ export const compatCredentialSchema = component("CompatCredential", z.object({
   clientEmail: z.string().nullable().describe("The service account of a `gcs` credential; null for an `s3` one."),
   label: z.string().nullable(),
   createdBy: z.string(),
-  createdAt: z.number(),
-  revokedAt: z.number().nullable(),
+  createdAt: int64Schema,
+  revokedAt: int64Schema.nullable(),
 }));
 
 export const compatCredentialListSchema = component("CompatCredentialList", z.object({

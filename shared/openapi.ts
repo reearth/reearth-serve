@@ -11,7 +11,7 @@ import {
   updateAssetBodySchema, updateVersionBodySchema, setActiveVersionBodySchema,
   siteHostSchema, siteHostVerificationSchema, claimSiteHostBodySchema,
   updateSiteHostBodySchema,
-  component,
+  component, int64Schema,
 } from "./api";
 
 // --- Response envelopes ---
@@ -55,7 +55,7 @@ export const versionResponseSchema = component("VersionResponse", z.object({ ver
 export const thumbnailRequestResponseSchema = component("ThumbnailRequestResponse", z.object({
   assetId: z.string(),
   versionId: z.string().optional().describe("Absent for a first upload that has no version 0"),
-  requestedAt: z.number(),
+  requestedAt: int64Schema,
 }));
 export type ThumbnailRequestResponse = z.infer<typeof thumbnailRequestResponseSchema>;
 export const versionListResponseSchema = component("VersionListResponse", z.object({
