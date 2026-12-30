@@ -34,8 +34,12 @@ projectRoutes.get("/",
   describeRoute({
     tags: ["Projects"],
     summary: "List projects",
+    description: "List projects you created that have no workspace or are in a workspace you still belong to. " +
+      "With workspaceId, list all projects in that workspace. Service clients must send workspaceId or they get an empty list. " +
+      "Newest first, then by descending ID. Unlike assets and jobs, the default and maximum page size is 200.",
     responses: {
       200: jsonResponse("Project list", projectListResponseSchema),
+      400: jsonError("Bad request"),
       401: jsonError("Authentication required"),
       404: jsonError("Workspace not found"),
     },
@@ -48,17 +52,17 @@ projectRoutes.get("/",
     }
 
     const projects = c.get("projects");
-    const { workspaceId } = c.req.valid("query");
+    const { workspaceId, ...page } = c.req.valid("query");
     if (workspaceId) {
       const access = await authorizeWorkspace(accessCtx(c), workspaceId, "read");
       if (!access.ok) return deniedResponse(c, access, { notFound: "workspace_not_found" });
-      const list = await listProjects(projects, { kind: "workspace", workspaceId });
-      return c.json({ projects: list });
+      return c.json(await listProjects(projects, { kind: "workspace", workspaceId }, page));
     }
     if (user.clientId) return c.json({ projects: [] });
     const memberOf = (await c.get("tenancy").members.listForCaller()).map((m) => m.workspaceId);
-    const list = await listProjects(projects, { kind: "created", ownerId: user.id, withoutWorkspace: ownerIdOf(user) !== null, memberOf });
-    return c.json({ projects: list });
+    return c.json(await listProjects(projects, {
+      kind: "created", ownerId: user.id, withoutWorkspace: ownerIdOf(user) !== null, memberOf,
+    }, page));
   },
 );
 

@@ -199,3 +199,96 @@ test("a query error treats hidden and absent resources alike", async () => {
     expect(await a.text()).toBe(await b.text());
   }
 });
+
+describe("project pages", () => {
+  const creator = asUser("creator");
+  const path = "/api/v1/projects";
+  const page = z.object({ projects: z.array(z.object({ id: z.string() })), cursor: z.string().optional() });
+  const id = (n: number) => "project-" + String(n).padStart(3, "0");
+
+  beforeAll(async () => {
+    // Give the planner a choice so that an index cannot supply a missing tie-breaker by accident.
+    await db.execute("CREATE INDEX by_workspace_time ON projects(workspace_id, created_at DESC)");
+    await db.execute("CREATE INDEX by_owner_time ON projects(owner_id, created_at DESC)");
+    await db.execute("INSERT INTO workspaces (id, name, created_at, updated_at) VALUES ('one', 'One', 1, 1), ('two', 'Two', 1, 1)");
+    await db.execute(`INSERT INTO members (workspace_id, user_id, role, created_at, updated_at)
+      VALUES ('one', 'creator', 'owner', 1, 1), ('two', 'other', 'owner', 1, 1), ('one', 'other', 'viewer', 1, 1)`);
+    await db.execute(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM seq WHERE n < 205)
+      INSERT INTO projects (id, name, owner_id, workspace_id, created_at, updated_at)
+      SELECT printf('project-%03d',n), 'P', 'creator', 'one', 1, 1 FROM seq`);
+    await db.execute(`INSERT INTO projects (id, name, owner_id, workspace_id, created_at, updated_at)
+      VALUES ('hidden', 'H', 'creator', 'two', 1, 1), ('mine', 'T', 'other', 'two', 1, 1)`);
+  });
+
+  test.each(["", "workspaceId=one"])("a page of 200 projects continues through tied creation times (%s)", async (scope) => {
+    const params = new URLSearchParams(scope);
+    const get = async () => page.parse(await (await creator.request(path + "?" + params)).json());
+    const first = await get();
+    expect(first.projects).toHaveLength(200);
+    params.set("cursor", z.string().parse(first.cursor));
+    const last = await get();
+    expect(last.cursor).toBeUndefined();
+    expect([...first.projects, ...last.projects].map(p => p.id)).toEqual(Array.from({ length: 205 }, (_, i) => id(205 - i)));
+  });
+
+  test.each([1, 7, 200])("each project appears once, newest first, at limit %i", async (limit) => {
+    const ownerId = "owner-" + limit;
+    const api = asUser(ownerId);
+    const workspaceId = "ws-" + limit;
+    const { admin } = (await deps.tenancy.enter(null)).scope;
+    await admin!.workspaces.create({ id: workspaceId, name: "W", createdAt: 0, updatedAt: 0 }, ownerId);
+    const rows = Array.from({ length: 250 }, (_, i) => ({ id: ownerId + "-" + id(i), createdAt: i % 13 }));
+    for (const row of rows) await deps.projects.save({ ...row, name: "P", ownerId, workspaceId, updatedAt: 0 });
+    const expected = rows.sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id)).map(p => p.id);
+    for (const scope of ["", "workspaceId=" + workspaceId]) {
+      const params = new URLSearchParams(scope);
+      params.set("limit", String(limit));
+      for (let i = 0; i < rows.length; i += limit) {
+        const res = await api.request(path + "?" + params);
+        expect(res.status).toBe(200);
+        const body = page.parse(await res.json());
+        expect(body.projects.map(p => p.id)).toEqual(expected.slice(i, i + limit));
+        if (i + limit < rows.length) params.set("cursor", z.string().parse(body.cursor));
+        else expect(body.cursor).toBeUndefined();
+      }
+    }
+  });
+
+  test("the caller and current membership determine each page", async () => {
+    const other = asUser("other");
+    const first = page.parse(await (await creator.request(path + "?workspaceId=one&limit=1")).json());
+    const cursor = new URLSearchParams({ cursor: z.string().parse(first.cursor) });
+    const assets = await (await app.request("/api/v1/assets?limit=1")).json();
+    const fromAssets = z.object({ cursor: z.string() }).parse(assets);
+    for (const position of [cursor, new URLSearchParams({ cursor: btoa("2:x") }), new URLSearchParams(fromAssets)]) {
+      expect(page.parse(await (await other.request(path + "?" + position)).json()).projects).toEqual([{ id: "mine" }]);
+      const two = await other.request(path + "?workspaceId=two&" + position);
+      expect(page.parse(await two.json()).projects).toEqual([{ id: "mine" }, { id: "hidden" }]);
+    }
+    const second = () => creator.request(path + "?workspaceId=one&" + cursor);
+    expect((await second()).status).toBe(200);
+    const owned = () => creator.request(path + "?" + cursor);
+    expect(page.parse(await (await owned()).json()).projects).toHaveLength(200);
+    await db.execute("DELETE FROM members WHERE workspace_id = 'one' AND user_id = 'creator'");
+    expect(await (await owned()).json()).toEqual({ projects: [] });
+    expect((await second()).status).toBe(404);
+    await db.execute("INSERT INTO members (workspace_id, user_id, role, created_at, updated_at) VALUES ('one', 'creator', 'owner', 1, 1)");
+    for (const suffix of ["", "&" + cursor, "&cursor=!"]) {
+      const get = (ws: string) => creator.request(path + "?workspaceId=" + ws + suffix);
+      const hidden = await get("two");
+      expect(hidden.status).toBe(suffix === "&cursor=!" ? 400 : 404);
+      const missing = await get("missing");
+      expect(missing.status).toBe(hidden.status);
+      expect(await missing.text()).toBe(await hidden.text());
+    }
+    const anonymous = createApp(deps);
+    expect((await anonymous.request(path + "?" + cursor)).status).toBe(401);
+    expect((await anonymous.request(path + "?cursor=!")).status).toBe(400);
+  });
+
+  test.each(["limit=0", "limit=201", "limit=", "limit=text", "cursor=!"])("rejects %s", async (query) => {
+    const problem = await expectProblem(await creator.request(path + "?" + query), 400, "invalid_request", query.split("=")[0]);
+    expect(problem).toMatchObject({ errors: [{ detail: query.startsWith("limit")
+      ? "Use an integer from 1 to 200." : "Use the cursor from the previous page." }] });
+  });
+});

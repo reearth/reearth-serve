@@ -15,10 +15,12 @@ let server: Server;
 let origin: string;
 let requests: string[];
 let reply: { status: number; body: string; files?: string[]; prefix?: string; interrupt?: true | ServerResponse[] };
+let pages: (typeof reply)[] | undefined;
 
 beforeEach(async () => {
   configDir = mkdtempSync(join(tmpdir(), "serve-cli-"));
   requests = [];
+  pages = undefined;
   reply = { status: 404, body: "" };
   server = createServer((req, res) => {
     requests.push(`${req.method} ${req.url}`);
@@ -45,7 +47,12 @@ beforeEach(async () => {
       else reply.interrupt.push(res);
       return;
     }
-    res.writeHead(reply.status).end(reply.body);
+    const response = pages ? pages[requests.length - 1] : reply;
+    if (!response) {
+      res.writeHead(500).end("Unexpected page");
+      return;
+    }
+    res.writeHead(response.status).end(response.body);
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -619,4 +626,54 @@ test("list commands send page parameters unchanged and show the server's explana
     "GET /api/v1/jobs?limit=20&cursor=",
     "GET /api/v1/projects/p/webhooks/w/deliveries?limit=20",
   ]);
+});
+
+test("project list prints all pages together and accepts a single page", { timeout: 60_000 }, async () => {
+  const projects = Array.from({ length: 205 }, (_, i) => ({ id: String(205 - i), name: "P", createdAt: 1 }));
+  const cursor = "+/8=";
+  const first = { status: 200, body: JSON.stringify({ projects: projects.slice(0, 200), cursor }) };
+  const last = { status: 200, body: JSON.stringify({ projects: projects.slice(200) }) };
+  pages = [first, last];
+  const result = await cli("project", "list", "--json");
+  expect(result.code).toBe(0);
+  expect(requests).toEqual(["GET /api/v1/projects", "GET /api/v1/projects?cursor=%2B%2F8%3D"]);
+  expect(JSON.parse(result.stdout)).toEqual({ projects });
+
+  requests = [];
+  expect((await cli("project", "list")).stdout).toBe(projects.map(p => p.id + "  P\n").join(""));
+  requests = [];
+  pages = [last];
+  expect((await cli("project", "list")).stdout).toBe("5  P\n4  P\n3  P\n2  P\n1  P\n");
+  expect(requests).toEqual(["GET /api/v1/projects"]);
+  requests = [];
+  pages = [{ status: 200, body: JSON.stringify({ projects: [] }) }];
+  expect(JSON.parse((await cli("project", "list", "--json")).stdout)).toEqual({ projects: [] });
+});
+
+test("project list reports a later error without printing a partial list", { timeout: 60_000 }, async () => {
+  pages = [
+    { status: 200, body: JSON.stringify({ projects: [{ id: "p", name: "P" }], cursor: "" }) },
+    { status: 503, body: JSON.stringify({ error: "Unavailable" }) },
+  ];
+  expect(await cli("project", "list")).toEqual({ code: 1, stdout: "", stderr: "Error: 503: Unavailable\n" });
+  requests = [];
+  expect(await failure("project", "list", "--json")).toEqual({ ok: false, error: "503: Unavailable", status: 503 });
+});
+
+test("project list stops if a server ignores the cursor and returns the first page again", { timeout: 60_000 }, async () => {
+  const projects = [{ id: "p", name: "P" }];
+  pages = [
+    { status: 200, body: JSON.stringify({ projects, cursor: "next" }) },
+    { status: 200, body: JSON.stringify({ projects }) },
+  ];
+  expect(await cli("project", "list")).toEqual({ code: 1, stdout: "", stderr: expect.stringMatching(/try again/i) });
+  expect(requests).toEqual(["GET /api/v1/projects", "GET /api/v1/projects?cursor=next"]);
+  requests = [];
+  expect(await failure("project", "list", "--json")).toEqual({ ok: false, error: expect.stringMatching(/try again/i) });
+});
+
+test("project list stops at the first empty page in a cursor cycle", { timeout: 60_000 }, async () => {
+  pages = ["a", "b", "a"].map(cursor => ({ status: 200, body: JSON.stringify({ projects: [], cursor }) }));
+  expect(await failure("project", "list", "--json")).toEqual({ ok: false, error: expect.stringMatching(/try again/i) });
+  expect(requests).toHaveLength(1);
 });
