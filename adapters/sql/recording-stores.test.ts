@@ -128,24 +128,23 @@ test("version writes carry the number the database assigned", async () => {
 test("site hosts, and their release with the asset", async () => {
   await stores.writes.createAsset({ asset: asset() });
   await events();
-  const name = siteHost().hostname;
   expect(await stores.siteHosts.insert(siteHost())).toBe("claimed");
   expect(await stores.siteHosts.insert(siteHost())).toBe("name_taken");
   expect(await stores.siteHosts.insert(siteHost({ hostname: "x.test", assetId: "gone" }))).toBe("asset_not_found");
-  await stores.siteHosts.update(name, "a1", { disabledAt: 5 });
-  await stores.siteHosts.update(name, "a1", { disabledAt: 6 });
-  await stores.siteHosts.update(name, "a1", { disabledAt: null, previews: true });
-  await stores.siteHosts.update(name, "a1", { verifiedAt: 7 });
+  await stores.siteHosts.update(siteHost(), { disabledAt: 5 });
+  await stores.siteHosts.update(siteHost(), { disabledAt: 6 });
+  await stores.siteHosts.update(siteHost(), { disabledAt: null, previews: true });
+  await stores.siteHosts.update(siteHost(), { verifiedAt: 7 });
   const kind = "subdomain";
   expect(await events()).toEqual([
     ["site_host.claimed", { kind }], ["site_host.disabled", { kind }], ["site_host.enabled", { kind }],
     ["site_host.previews_changed", { kind, previews: true }], ["site_host.verified", { kind }],
   ]);
-  await stores.siteHosts.update(name, "a2", { disabledAt: 7 });
-  await stores.siteHosts.release(name, "a2", 7);
+  await stores.siteHosts.update(siteHost({ assetId: "a2" }), { disabledAt: 7 });
+  await stores.siteHosts.release(siteHost({ assetId: "a2" }), 7);
   expect(await events()).toEqual([]);
-  await stores.siteHosts.release(name, "a1", 8);
-  await stores.siteHosts.release(name, "a1", 9);
+  await stores.siteHosts.release(siteHost(), 8);
+  await stores.siteHosts.release(siteHost(), 9);
   expect(await events()).toEqual([["site_host.released", { kind }]]);
 
   await stores.siteHosts.insert(siteHost({ hostname: "b.test" }));

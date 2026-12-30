@@ -131,7 +131,8 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
       summary: "Claim a site host for an asset",
       description:
         "Claims a name (ADR-013 B2) or registers a custom domain (B5). For `subdomain`, " +
-        "`hostname` may be the bare label or the full host. For `custom` it is the whole " +
+        "`hostname` may be the bare label or the full host. Only the same project can reclaim a released subdomain. " +
+        "For `custom` it is the whole " +
         "hostname the customer owns; the response carries the TXT record to publish and " +
         "the CNAME target, and the host does not resolve until `POST …/verify` passes. " +
         "A domain that another project claimed but did not verify can be claimed once this " +
@@ -141,7 +142,7 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
         201: { description: "Host claimed", content: { "application/json": { schema: resolver(siteHostResponseSchema) } } },
         400: jsonError("Name invalid (`name_invalid`) or reserved (`name_reserved`), or the asset is not an archive (`asset_not_archive`) or has no project (`asset_without_project`)"),
         404: jsonError("Asset not found"),
-        409: jsonError("Name taken, on cooldown, or project name limit reached"),
+        409: jsonError("Name taken, custom domain on cooldown, or project name limit reached"),
         429: jsonError("Too many verification attempts. Retry-After gives the wait in seconds."),
         501: jsonError("Site hosts are not enabled on this server"),
       },
@@ -198,6 +199,7 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
       // One provider call, and only while something is still outstanding: it
       // is what turns "pending" into "active" without the operator polling.
       const fresh = await refreshCertificateStatus(deps, row);
+      if (!fresh) return notFoundResponse(c, "host_not_found");
       const host = toSiteHostDto(fresh, c.get("baseUrl"));
       return c.json({ host, siteUrl: host.url, ...pendingInstructions(fresh, deps) }, 200);
     },
@@ -289,9 +291,8 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
       tags: ["Assets"],
       summary: "Release a site host",
       description:
-        "Releases the name (ADR-013 B3). The host answers 410 for 30 days and the name " +
-        "cannot be claimed again until that cooldown ends. A custom domain that was never " +
-        "verified has no cooldown.",
+        "A released subdomain answers 410 until the same project claims it again. " +
+        "A verified custom domain is held for 30 days. An unverified one is free immediately.",
       responses: {
         204: { description: "Host released" },
         404: jsonError("Asset or host not found"),

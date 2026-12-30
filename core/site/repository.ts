@@ -45,10 +45,17 @@ export interface SiteHost {
    * on did not agree to it.
    */
   previewsOriginal?: boolean;
-  /** Set instead of deleting; starts the 30-day cooldown (B3). */
+  /** A released subdomain stays with the project (B3). */
   releasedAt: number | null;
   createdAt: number;
   createdBy: string | null;
+}
+
+export type SiteHostClaim = Pick<SiteHost, "hostname" | "assetId" | "createdAt">;
+
+/** The creation time also identifies a claim when the clock repeats or goes backwards. */
+export function claimTime(now: number, seen: SiteHost | null): number {
+  return seen ? Math.max(now, seen.createdAt + 1) : now;
 }
 
 /** The mutable part of a claimed row. Omitted fields are left alone. */
@@ -75,17 +82,9 @@ export interface SiteHostStore {
   listByProject(projectId: string): Promise<SiteHost[]>;
   /** Store a claim only if the asset exists, the project has room and the name is free or still matches the read. */
   insert(host: SiteHost, seen?: SiteHost | null): Promise<SiteHostInsertResult>;
-  /**
-   * Change an active row of `assetId`. False, and no change, when the asset no
-   * longer holds the name: a race must neither revive a released row nor patch
-   * a row that another asset has claimed since the caller read it.
-   */
-  update(hostname: string, assetId: string, patch: SiteHostPatch): Promise<boolean>;
-  /**
-   * Release an active row of `assetId`: set `released_at`, null `asset_id`.
-   * False, and no change, when the asset no longer holds the name.
-   */
-  release(hostname: string, assetId: string, releasedAt: number): Promise<boolean>;
+  /** Both operations return false if the active claim has changed since the read. */
+  update(claim: SiteHostClaim, patch: SiteHostPatch): Promise<boolean>;
+  release(claim: SiteHostClaim, releasedAt: number): Promise<boolean>;
   /**
    * Released verified custom domains whose certificate has not been given up
    * yet, oldest release first. The cleanup cron retries them, so a deprovision
@@ -94,9 +93,9 @@ export interface SiteHostStore {
    */
   listCertificatesToRelease(limit: number): Promise<SiteHost[]>;
   /** Record that a released row's certificate is gone; see `CERTIFICATE_RELEASED`. */
-  markCertificateReleased(hostname: string): Promise<void>;
+  markCertificateReleased(hostname: string, createdAt: number): Promise<boolean>;
   /** Active rows in a project, for the per-project quota. */
   countActiveByProject(projectId: string): Promise<number>;
-  /** Purge released rows whose cooldown ended before `before`. Returns them. */
-  purgeReleasedBefore(before: number, limit: number): Promise<string[]>;
+  /** Remove custom domains released before the cutoff and return their hostnames. */
+  purgeCustomDomainsBefore(before: number, limit: number): Promise<string[]>;
 }

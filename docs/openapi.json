@@ -4792,7 +4792,7 @@
           "Assets"
         ],
         "summary": "Claim a site host for an asset",
-        "description": "Claims a name (ADR-013 B2) or registers a custom domain (B5). For `subdomain`, `hostname` may be the bare label or the full host. For `custom` it is the whole hostname the customer owns; the response carries the TXT record to publish and the CNAME target, and the host does not resolve until `POST …/verify` passes. A domain that another project claimed but did not verify can be claimed once this project's TXT record is published. Until then the 409 names that record. Project archive assets only; editor or above; 20 active names per project.",
+        "description": "Claims a name (ADR-013 B2) or registers a custom domain (B5). For `subdomain`, `hostname` may be the bare label or the full host. Only the same project can reclaim a released subdomain. For `custom` it is the whole hostname the customer owns; the response carries the TXT record to publish and the CNAME target, and the host does not resolve until `POST …/verify` passes. A domain that another project claimed but did not verify can be claimed once this project's TXT record is published. Until then the 409 names that record. Project archive assets only; editor or above; 20 active names per project.",
         "responses": {
           "201": {
             "description": "Host claimed",
@@ -4827,7 +4827,7 @@
             "$ref": "#/components/responses/BodyTimeout"
           },
           "409": {
-            "description": "Name taken, on cooldown, or project name limit reached",
+            "description": "Name taken, custom domain on cooldown, or project name limit reached",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5014,7 +5014,7 @@
           "Assets"
         ],
         "summary": "Release a site host",
-        "description": "Releases the name (ADR-013 B3). The host answers 410 for 30 days and the name cannot be claimed again until that cooldown ends. A custom domain that was never verified has no cooldown.",
+        "description": "A released subdomain answers 410 until the same project claims it again. A verified custom domain is held for 30 days. An unverified one is free immediately.",
         "responses": {
           "204": {
             "description": "Host released"

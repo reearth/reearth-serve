@@ -223,7 +223,6 @@ describe.skipIf(!SUFFIX)("site hosts", () => {
     });
     expect((await listed.json() as { hosts: unknown[] }).hosts).toHaveLength(1);
 
-    // Release: 410 for the cooldown, and the name cannot be re-claimed.
     const released = await fetch(`${BASE}/api/v1/assets/${assetId}/hosts/${name}${suffix}`, {
       method: "DELETE",
       headers: { Authorization: `Bearer ${token}` },
@@ -235,18 +234,29 @@ describe.skipIf(!SUFFIX)("site hosts", () => {
     expect(gone.contentType).toContain("text/html");
     expect(gone.body).toContain("This site has moved or been removed");
 
+    const visitor = await signToken({ sub: "another-site-owner" });
+    const project = await createProjectForAuth(visitor, "another-project");
+    const other = await claimedSite(visitor, project);
+    const conflict = await fetch(`${BASE}/api/v1/assets/${other.assetId}/hosts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${visitor}` },
+      body: JSON.stringify({ hostname: name }),
+    });
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toMatchObject({ code: "name_taken", detail: "name is taken" });
+
     const reclaim = await fetch(`${BASE}/api/v1/assets/${assetId}/hosts`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify({ hostname: name }),
     });
-    expect(reclaim.status).toBe(409);
-    expect(await reclaim.json()).toMatchObject({ code: "name_released", detail: expect.stringMatching(/on cooldown until/) });
+    expect(reclaim.status).toBe(201);
+    expect((await get(`${name}${suffix}`, "/site.zip")).status).toBe(200);
   });
 
   // ADR-013 B3 through the delete batch (compliance#258 REL-11): deleting the
   // asset releases its name in the same write that removes the row.
-  test("deleting the asset turns its name into a 410 that another asset cannot claim", async () => {
+  test("the project can move a deleted asset's name to another archive", async () => {
     const token = await signToken();
     const projectId = await createProjectForAuth(token, "e2e-site-delete");
     const { assetId, name, hostname } = await claimedSite(token, projectId, "e2e-del");
@@ -264,15 +274,14 @@ describe.skipIf(!SUFFIX)("site hosts", () => {
     const gone = await get(hostname, "/site.zip");
     expect(gone.status).toBe(410);
 
-    // The name is held for its cooldown, even against the same project.
     const other = await claimedSite(token, projectId, "e2e-del-other");
     const reclaim = await fetch(`${BASE}/api/v1/assets/${other.assetId}/hosts`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify({ hostname: name }),
     });
-    expect(reclaim.status).toBe(409);
-    expect(await reclaim.json()).toMatchObject({ code: "name_released", detail: expect.stringMatching(/on cooldown until/) });
+    expect(reclaim.status).toBe(201);
+    expect((await get(`${name}${suffix}`, "/site.zip")).status).toBe(200);
   });
 
   // Publish state (ADR-013 B3): the name is held either way, so the only thing
