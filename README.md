@@ -268,13 +268,19 @@ Assets, versions, jobs and webhook deliveries accept `limit` from 1 to 100 (defa
 
 A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a larger one answers 413. The limit counts the bytes that arrive, whatever `Content-Length` says. It holds for the internal API and the event exporter too, and not for the two routes that take a file, `POST /api/v1/assets` and `POST /api/v1/assets/:id`. The largest bodies are metadata, of which D1 stores at most 2,000,000 bytes in one value, and the list of 10,000 upload parts, about 700 KB. JSON that escapes or indents its text counts with the escapes and spaces.
 
+**Asset and version PATCH.** Omit a field to keep its value. Send `null` to clear an asset's `description` or the `userMeta` of an asset or version. An empty description and `{}` for metadata remain values. The response omits cleared fields on the object you changed. Setting `activeVersionId` to `null` selects the latest version.
+
+Each version, including version 0, keeps its own `userMeta` when you clear the asset's copy, so send `{"userMeta":null}` to `PATCH /api/v1/assets/{id}/versions/{versionId}` to clear that version's copy.
+
+For an asset's `expiresAt`, send `null` for never or a positive whole number of Unix milliseconds. Zero and negative numbers return `400 invalid_request`. A past time makes the file eligible for cleanup. A PATCH cannot extend or remove the deadline of an asset without a project. Extraction progress can still extend that deadline.
+
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/v1/health` | Health check |
 | `POST` | `/api/v1/assets` | Upload a file (streaming) |
 | `GET` | `/api/v1/assets` | List assets (`?limit=20`) |
 | `GET` | `/api/v1/assets/:id` | Get asset metadata (includes `currentVersion`, `versionCount`) |
-| `PATCH` | `/api/v1/assets/:id` | Update asset (`description`, `userMeta`, `activeVersionId`) |
+| `PATCH` | `/api/v1/assets/:id` | Update asset (`description`, `userMeta`, `expiresAt`, `activeVersionId`) |
 | `POST` | `/api/v1/assets/:id` | Upload new version to existing asset |
 | `GET` | `/api/v1/assets/:id/versions` | List versions (newest first, paginated) |
 | `GET` | `/api/v1/assets/:id/versions/:vid` | Get version metadata |
@@ -680,6 +686,7 @@ npm run cli -- asset list
 npm run cli -- asset list --limit 50 --cursor <cursor>
 npm run cli -- asset show <id>
 npm run cli -- asset update <id> --description "My dataset" --user-meta '{"tag":"v1"}'
+npm run cli -- asset update <id> --clear-description --user-meta null --clear-expiry
 npm run cli -- asset update <id> --spa on       # SPA fallback: unknown routes get index.html
 npm run cli -- asset delete <id>
 npm run cli -- asset protect <id> --password    # prompts twice; protects a site
@@ -695,6 +702,7 @@ npm run cli -- asset versions <id>                        # list versions
 npm run cli -- asset version list <id>                    # alias for above
 npm run cli -- asset version show <id> <vid>              # version details
 npm run cli -- asset version update <id> <vid> --user-meta '{"note":"fixed"}'
+npm run cli -- asset version update <id> <vid> --user-meta null
 npm run cli -- asset version delete <id> <vid>            # delete specific version
 npm run cli -- asset set-version <id> --vid <vid>         # set active version
 npm run cli -- asset set-version <id> --latest            # reset to latest

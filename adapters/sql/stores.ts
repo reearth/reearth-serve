@@ -9,7 +9,7 @@
  */
 import type { AssetMetadata, AssetVersion } from "../../core/asset/model";
 import type {
-  AccessChange, AssetProtection, ListOptions, ListResult, ListScope, MetadataStore, OpenAccess, StorageUsage, StorageUsageStore, ServedAsset, VersionStore,
+  AccessChange, AssetPatch, AssetProtection, ListOptions, ListResult, ListScope, MetadataStore, OpenAccess, StorageUsage, StorageUsageStore, ServedAsset, VersionPatch, VersionStore,
 } from "../../core/asset/repository";
 import type { Job, JobType } from "../../core/job/model";
 import type { JobStore } from "../../core/job/repository";
@@ -460,7 +460,7 @@ export class SqlMetadataStore implements MetadataStore {
 
   async update(
     id: string,
-    patch: { activeVersionId?: string | null; expiresAt?: number; description?: string; userMeta?: Record<string, unknown>; spa?: boolean },
+    patch: AssetPatch,
     options?: { checkExpiry: true },
   ): Promise<boolean> {
     const sets: string[] = [];
@@ -826,7 +826,7 @@ export class SqlVersionStore implements VersionStore {
     return parseVersionRow(row);
   }
 
-  async update(id: string, patch: Partial<Pick<AssetVersion, 'status' | 'userMeta'>>): Promise<void> {
+  async update(id: string, patch: VersionPatch): Promise<void> {
     const sets: string[] = [];
     const binds: SqlValue[] = [];
     let idx = 1;

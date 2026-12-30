@@ -114,6 +114,25 @@ describe.each(stores)("an asset created restricted is never observable as public
   });
 });
 
+test.each(stores)("null restores the unset asset and version fields (%s)", async (_, open) => {
+  const { writes, metadata, versions } = await open();
+  await writes.createAsset({ asset: base });
+  await writes.createVersion({ version });
+  const originalAsset = await metadata.find(base.id);
+  const originalVersion = await versions.find(version.id);
+  const userMeta = { key: "value" };
+  await metadata.update(base.id, { description: "text", userMeta });
+  await versions.update(version.id, { userMeta });
+  expect(await metadata.find(base.id)).toMatchObject({ description: "text", userMeta });
+  expect(await versions.find(version.id)).toMatchObject({ userMeta });
+
+  await metadata.update(base.id, { description: null, userMeta: null });
+  expect(await metadata.find(base.id)).toEqual(originalAsset);
+  expect(await versions.find(version.id)).toMatchObject({ userMeta });
+  await versions.update(version.id, { userMeta: null });
+  expect(await versions.find(version.id)).toEqual(originalVersion);
+});
+
 describe.each(stores)("an update of the expiry (%s)", (_, open) => {
   const at = 5000;
   const cases = [undefined, "p1"].flatMap((projectId) =>
