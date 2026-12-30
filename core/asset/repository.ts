@@ -1,3 +1,4 @@
+import type { Page } from "../page";
 import type { AssetMetadata, AssetVersion, StoredFile, UploadSession, UploadPart } from "./model";
 import type { Job } from "../job/model";
 import type { SiteHost } from "../site/repository";
@@ -78,11 +79,19 @@ export type ListScope =
   | { kind: "workspace"; workspaceId: string }
   | { kind: "visible"; workspaceIds: readonly string[]; ownerId: string | null };
 
-export interface ListOptions {
+export interface ListOptions extends Partial<Page> {
   scope: ListScope;
-  limit?: number;
-  cursor?: string;
 }
+
+export type AssetPatch = {
+  activeVersionId?: string | null;
+  expiresAt?: number;
+  description?: string | null;
+  userMeta?: Record<string, unknown> | null;
+  spa?: boolean;
+};
+
+export type VersionPatch = Pick<AssetPatch, "userMeta"> & Pick<AssetVersion, "status">;
 
 export interface MetadataStore {
   save(asset: Omit<AssetMetadata, "access">, ttlSeconds: number): Promise<void>;
@@ -116,7 +125,7 @@ export interface MetadataStore {
    */
   update(
     id: string,
-    patch: { activeVersionId?: string | null; expiresAt?: number; description?: string; userMeta?: Record<string, unknown>; spa?: boolean },
+    patch: AssetPatch,
     options?: { checkExpiry: true },
   ): Promise<boolean>;
   /**
@@ -148,7 +157,7 @@ export interface VersionStore {
    */
   save(version: AssetVersion): Promise<AssetVersion>;
   find(id: string): Promise<AssetVersion | null>;
-  findByAssetId(assetId: string, options?: { limit?: number; cursor?: string }): Promise<ListResult<AssetVersion>>;
+  findByAssetId(assetId: string, options?: Page): Promise<ListResult<AssetVersion>>;
   findLatest(assetId: string): Promise<AssetVersion | null>;
   /**
    * By the ID of an asset or of a version. For a version's ID, `version` is
@@ -164,7 +173,7 @@ export interface VersionStore {
    * would read every newer version to find it.
    */
   findByAssetAndNumber(assetId: string, version: number): Promise<AssetVersion | null>;
-  update(id: string, patch: Partial<Pick<AssetVersion, 'status' | 'userMeta'>>): Promise<void>;
+  update(id: string, patch: VersionPatch): Promise<void>;
   delete(id: string): Promise<void>;
   /**
    * Versions stored before `before` whose hash is still `pending` and that no
@@ -467,6 +476,13 @@ export interface PresignedPutOptions {
   contentEncoding?: string;
   sha256?: string;
   createOnly?: boolean;
+}
+
+export class InvalidPartsError extends Error {
+  constructor() {
+    super("Check the uploaded parts, their order and their ETags, then complete the upload again.");
+    this.name = "InvalidPartsError";
+  }
 }
 
 export interface PresignedUrlGenerator {

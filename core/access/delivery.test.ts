@@ -1,4 +1,4 @@
-import { withDetail } from "../errors.testing";
+import { expectProblem, withDetail } from "../errors.testing";
 /**
  * Password-protected sites end to end through the real app (ADR-013 B7):
  * the check in the file handler, the challenge, the form endpoint, the cookie,
@@ -669,11 +669,11 @@ describe("SIGNING_SECRET is required", () => {
     expect((await f.app.request(`/files/${ASSET_ID}`, { headers: basic(PASSWORD) })).status).toBe(503);
   });
 
-  test("PATCH refuses to protect an asset without it", async () => {
+  test("PATCH returns 501 when the server cannot set a password", async () => {
     const { app, auth } = await siteFixture({ deps: { signingSecret: undefined } });
     const res = await patchAccess(app, auth, ASSET_ID, { access: "password", password: PASSWORD });
-    expect(res.status).toBe(503);
-    expect(await res.json()).toEqual(withDetail("SIGNING_SECRET not configured"));
+    const problem = await expectProblem(res, 501, "password_protection_unavailable");
+    expect(problem).toEqual(withDetail("Password protection is not configured", 501));
   });
 });
 
@@ -714,8 +714,7 @@ describe("PATCH /api/v1/assets/:id { access }", () => {
     const res = await patchAccess(app, auth, SINGLE_FILE_ID, {
       access: "password", password: PASSWORD,
     });
-    expect(res.status).toBe(400);
-    expect(await res.json()).toEqual(withDetail("protection is available for site (archive) assets only"));
+    expect(await expectProblem(res, 400, "asset_not_archive")).toEqual(withDetail("protection is available for site (archive) assets only"));
   });
 
   test("a demo asset cannot be protected", async () => {
@@ -733,7 +732,7 @@ describe("PATCH /api/v1/assets/:id { access }", () => {
       { signingSecret: "secret", iterations: TEST_ITERATIONS },
     );
     expect(result).toEqual({
-      ok: false, status: 400, error: "protection requires a project asset",
+      ok: false, code: "asset_without_project", detail: "protection requires a project asset",
     });
     expect(metadata.protection.has(ASSET_ID)).toBe(false);
   });
@@ -748,7 +747,7 @@ describe("PATCH /api/v1/assets/:id { access }", () => {
     const { app, auth } = await siteFixture();
     expect((await patchAccess(app, auth, ASSET_ID, { password: PASSWORD })).status).toBe(400);
     expect((await patchAccess(app, auth, ASSET_ID, { access: "public", password: PASSWORD })).status).toBe(400);
-    expect((await patchAccess(app, auth, ASSET_ID, { access: "password" })).status).toBe(400);
+    await expectProblem(await patchAccess(app, auth, ASSET_ID, { access: "password" }), 400, "invalid_request", "password");
   });
 
   test("a viewer may not protect an asset", async () => {

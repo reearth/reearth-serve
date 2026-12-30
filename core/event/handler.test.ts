@@ -1,3 +1,4 @@
+import { withDetail } from "../errors.testing";
 import { Hono } from "hono";
 import { beforeEach, describe, expect, test } from "vitest";
 import { insertActor, insertEvents, liveIds } from "../../adapters/memory/event-fixture";
@@ -76,14 +77,13 @@ describe("listing", () => {
     expect(cursor).toBeUndefined();
   });
 
-  test.each(["access", "active_version"])("follows both spellings of %s across pages", async (field) => {
-    const old = `asset.${field}.changed`;
+  test.each(["access", "active_version"])("follows %s changes across pages", async (field) => {
     const current = `asset.${field}_changed`;
     await insertEvents(db, [
-      { id: "first", type: old, at: AT }, { id: "other", at: AT }, { id: "second", type: current, at: AT },
+      { id: "first", type: current, at: AT }, { id: "other", type: "webhook.created", at: AT }, { id: "second", type: current, at: AT },
     ]);
     const { list } = await client();
-    for (const type of [old, current, `asset.${field}.*`]) {
+    for (const type of [current, "asset.*"]) {
       const desc = { type, order: "desc", limit: "1" };
       const latest = await list(desc);
       expect(latest.events).toMatchObject([{ id: "second", type: current }]);
@@ -135,11 +135,33 @@ describe("listing", () => {
 
   test.each<Record<string, string>>([
     { limit: "0" }, { limit: "201" }, { limit: "-1" }, { limit: "ten" }, { limit: "1.5" }, { after: "yesterday" }, { before: "1767225600000" },
-    { order: "up" }, { type: "asset" }, { type: "nope.*" }, { type: "asset.%" }, { cursor: "latest" }, { cursor: "x" }, { cursor: "" },
+    { order: "up" }, { type: "nope.*" }, { type: "asset.%" }, { cursor: "" },
     { cursor: btoa("desc:-1") }, { cursor: btoa("desc:1 OR 1=1") }, { cursor: btoa("desc:9999999999999999") }, { cursor: encodeEventCursor("asc", 3) },
     { cursor: encodeEventCursor("desc", 3), order: "asc" },
   ])("%j is a 400", async (query) => {
     expect((await (await client()).get(query)).status).toBe(400);
+  });
+
+  test.each([
+    ["type", "asset.access.changed", "Unknown event type"],
+    ["type", "asset.access.*", "Unknown event type"],
+    ["type", "asset.active_version.changed", "Unknown event type"],
+    ["type", "asset.active_version.*", "Unknown event type"],
+    ["type", "asset", "Unknown event type"],
+    ["cursor", "latest", "cursor=latest needs order=asc"],
+    ["cursor", "x", "Invalid cursor"],
+  ])("reports the invalid field for %s=%s", async (field, value, detail) => {
+    const res = await (await client()).get({ [field]: value });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({
+      code: "invalid_request", detail, errors: [{ field, code: "invalid_value", detail }],
+    });
+  });
+
+  test("a follower ahead of a restored log must start again", async () => {
+    const res = await (await client()).get({ cursor: encodeEventCursor("asc", 1), order: "asc" });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual(withDetail("The cursor is ahead of the log, which was restored to an earlier state. Start again without it", 400, "cursor_ahead"));
   });
 
   test("a cursor taken from another project, or made up, shows only the project of the route", async () => {

@@ -116,16 +116,16 @@ describe("listen", () => {
     expect(sent).toEqual(["evt_1", "evt_3"]);
   });
 
-  it("forwards once when both spellings match", async () => {
+  it("forwards each asset change once, by an exact filter, a prefix or both", async () => {
     const stop = new AbortController();
     const sent: string[] = [];
-    await listen(["asset.access.*", "asset.active_version_changed", "asset.active_version.*"], {
+    await listen(["asset.access_changed", "asset.*"], {
       page: async (cursor) => {
         if (cursor === "end") stop.abort();
         return { cursor: "end", events: [
           { ...event("a"), type: "asset.access_changed" },
-          { ...event("b"), type: "asset.active_version.changed" },
-          event("c"),
+          { ...event("b"), type: "asset.active_version_changed" },
+          { ...event("c"), type: "webhook.created" },
         ] };
       },
       forward: async ({ id }) => {

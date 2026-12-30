@@ -12,10 +12,10 @@ import { createApp } from "../../core/app";
 import type { Deps } from "../../core/types";
 import type { AssetMetadata, AssetVersion } from "../../core/asset/model";
 import type { SiteHosting } from "../../shared/api";
-import { AssetGone, HoldLost, NotCurrent, ProjectGone, type AccessChange, type AssetProtection, type ListResult, type MetadataStore, type OpenAccess, type ServedAsset, type VersionStore } from "../../core/asset/repository";
+import { AssetGone, HoldLost, NotCurrent, ProjectGone, type AccessChange, type AssetPatch, type AssetProtection, type ListResult, type MetadataStore, type OpenAccess, type ServedAsset, type VersionPatch, type VersionStore } from "../../core/asset/repository";
 import { hashPassword } from "../../core/access/password";
 import type { Session, SessionStore } from "../../core/session/repository";
-import { CERTIFICATE_RELEASED, type SiteHost, type SiteHostPatch, type SiteHostStore } from "../../core/site/repository";
+import { CERTIFICATE_RELEASED, SITE_HOST_QUOTA, type SiteHost, type SiteHostInsertResult, type SiteHostPatch, type SiteHostStore } from "../../core/site/repository";
 import { SqlRequestLimits } from "../sql/request-limits";
 import { createSqliteClient } from "./sqlite-node";
 import { MemoryFileStorage } from "./storage";
@@ -132,13 +132,7 @@ export class MemoryMetadataStore implements MetadataStore {
    */
   async update(
     id: string,
-    patch: {
-      activeVersionId?: string | null;
-      expiresAt?: number;
-      description?: string;
-      userMeta?: Record<string, unknown>;
-      spa?: boolean;
-    },
+    patch: AssetPatch,
     options?: { checkExpiry: true },
   ): Promise<boolean> {
     if (Object.values(patch).every((value) => value === undefined)) return true;
@@ -148,8 +142,8 @@ export class MemoryMetadataStore implements MetadataStore {
     const next = { ...asset };
     if (patch.activeVersionId !== undefined) next.activeVersionId = patch.activeVersionId ?? undefined;
     if (patch.expiresAt !== undefined) next.expiresAt = patch.expiresAt;
-    if (patch.description !== undefined) next.description = patch.description;
-    if (patch.userMeta !== undefined) next.userMeta = patch.userMeta;
+    if (patch.description !== undefined) next.description = patch.description ?? undefined;
+    if (patch.userMeta !== undefined) next.userMeta = patch.userMeta ?? undefined;
     if (patch.spa !== undefined) next.spa = patch.spa;
     this.assets.set(id, next);
     return true;
@@ -206,13 +200,13 @@ export class MemoryVersionStore implements VersionStore {
    */
   async update(
     id: string,
-    patch: Partial<Pick<AssetVersion, "status" | "userMeta" | "hosting">>,
+    patch: VersionPatch & Pick<AssetVersion, "hosting">,
   ): Promise<void> {
     const version = this.versions.get(id);
     if (!version) return;
     const next = { ...version };
     if (patch.status !== undefined) next.status = patch.status;
-    if (patch.userMeta !== undefined) next.userMeta = patch.userMeta;
+    if (patch.userMeta !== undefined) next.userMeta = patch.userMeta ?? undefined;
     if (patch.hosting !== undefined) next.hosting = patch.hosting;
     this.versions.set(id, next);
   }
@@ -255,12 +249,14 @@ export class MemorySiteHostStore implements SiteHostStore {
   async listByProject(projectId: string): Promise<SiteHost[]> {
     return this.active().filter((h) => h.projectId === projectId);
   }
-  async insert(host: SiteHost): Promise<boolean> {
-    // The primary key wins, released rows included — same as INSERT OR IGNORE.
-    if (this.hosts.has(host.hostname)) return false;
-    if (this.assetExists && host.assetId !== null && !this.assetExists(host.assetId)) return false;
+  async insert(host: SiteHost, seen: SiteHost | null = null): Promise<SiteHostInsertResult> {
+    const current = this.hosts.get(host.hostname);
+    const keys = ["assetId", "projectId", "createdAt", "verifiedAt", "releasedAt"] as const;
+    if (current && (!seen || keys.some((key) => current[key] !== seen[key]))) return "name_taken";
+    if (host.assetId === null || (this.assetExists && !this.assetExists(host.assetId))) return "asset_not_found";
+    if (this.active().filter((h) => h.projectId === host.projectId).length >= SITE_HOST_QUOTA) return "limit_reached";
     this.hosts.set(host.hostname, { ...host });
-    return true;
+    return "claimed";
   }
   async update(hostname: string, assetId: string, patch: SiteHostPatch): Promise<boolean> {
     const host = this.hosts.get(hostname);
@@ -273,12 +269,6 @@ export class MemorySiteHostStore implements SiteHostStore {
       ...(patch.certificateStatus !== undefined && { certificateStatus: patch.certificateStatus }),
     });
     return true;
-  }
-  async remove(seen: SiteHost): Promise<void> {
-    const host = this.hosts.get(seen.hostname);
-    const same = host && (["assetId", "projectId", "createdAt", "verifiedAt", "releasedAt"] as const)
-      .every((key) => host[key] === seen[key]);
-    if (same) this.hosts.delete(seen.hostname);
   }
   async release(hostname: string, assetId: string, releasedAt: number): Promise<boolean> {
     const host = this.hosts.get(hostname);
@@ -620,6 +610,7 @@ export async function fixture(overrides?: Partial<Deps>) {
     auth: {},
     containers: unused("containers"),
     extractionStuckThresholdMs: 1000,
+    cleanupScheduled: false,
     limits: { subrequestBudget: 700 },
     backfillSettings: { enabled: false, batchSize: 0 },
     originalVersions: { mode: "off", store: unused("originalVersions") },

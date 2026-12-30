@@ -103,70 +103,49 @@ An event is a fact about a change that was committed.
 
 #### Renaming asset events
 
-Migration 0024 renames `asset.access.changed` to `asset.access_changed` and
-`asset.active_version.changed` to `asset.active_version_changed`. Exported files
-keep their original names.
+Use `asset.access_changed` and `asset.active_version_changed`. Event lists and
+webhook subscriptions reject `asset.access.changed`, `asset.active_version.changed`,
+`asset.access.*` and `asset.active_version.*`. Earlier exports keep their names.
 
-1. Before deployment, count affected events, deliveries (including tests)
-   and subscriptions. Save the cursors of readers following the event list.
-   Prepare receivers for both spellings, even on retries of one delivery ID.
-   Upgrade the CLI wherever `webhook listen` runs. Old listeners filter locally
-   and can skip renamed events. Recover missed events from the log.
-2. Deploy. Until all old writers and senders have stopped, keep the old names
-   in subscriptions. An old writer creates no delivery for a subscription with
-   only the new name. Later updates cannot recover it. Send no test events of
-   either type during this window. Old senders omit the data for new names.
-3. Once all writers and senders have upgraded, run the three statements below
-   in order and count again. The third keeps only the first occurrence of each
-   name it converts, even if the target already appeared several times.
-   Other values keep their order and repeats.
-4. Resume readers from the saved cursors and deduplicate by event ID. Old
-   filtered lists can skip renamed rows, even with `asset.*`. Use only the new
-   names for the test route and `webhook trigger`. Subscriptions accept both.
-5. If you skip the statements, the new release still matches old filters and
-   shows the new names. Old spellings can remain in all three tables. Run the
-   statements before support for the old names ends.
-6. To roll back, pause writers and senders, restore dotted names in all three
-   tables and start the old release. Run the statements after the next upgrade
-   because migration 0024 runs only once.
+[Migration 0025](../../adapters/cloudflare/migrations/0025_finish_event_names.sql)
+converts events and deliveries left after 0024, including tests. It replaces
+each old filter with the exact current name. For each converted name it keeps
+the first occurrence. Other filters keep their order and duplicates.
 
-```sql
-UPDATE events
-SET type = CASE type
-  WHEN 'asset.access.changed' THEN 'asset.access_changed'
-  WHEN 'asset.active_version.changed' THEN 'asset.active_version_changed'
-END
-WHERE type IN ('asset.access.changed', 'asset.active_version.changed');
+**One Node server that already runs the release with migration 0024:** stop it
+and start the new release. Nothing else is needed if your clients already use
+the current names. A request with an old filter now gets `400`.
 
-UPDATE webhook_deliveries
-SET event_type = CASE event_type
-  WHEN 'asset.access.changed' THEN 'asset.access_changed'
-  WHEN 'asset.active_version.changed' THEN 'asset.active_version_changed'
-END
-WHERE event_type IN ('asset.access.changed', 'asset.active_version.changed');
+**Cloudflare, or several Node processes on one database:** the old release can
+still run after the migration, because D1 migrates before the Worker is
+deployed and the first new Node process migrates on startup. New servers ignore
+an old filter that is saved after the migration. So before 0025, pause creating
+and editing webhooks and let pending requests finish. Keep them paused until all
+old instances have stopped, also when a deployment fails. On Cloudflare, check
+the size of `events`, `webhook_deliveries` and `webhook_endpoints` against D1's
+statement limits first, because each statement reads its whole table.
 
-UPDATE webhook_endpoints
-SET events = (
-  WITH mapped AS (
-    SELECT key, value, CASE
-      WHEN value IN ('asset.access.changed', 'asset.access.*') THEN 'asset.access_changed'
-      WHEN value IN ('asset.active_version.changed', 'asset.active_version.*') THEN 'asset.active_version_changed'
-      ELSE value END AS name
-    FROM json_each(webhook_endpoints.events)
-  ), positions AS (
-    SELECT key, name, min(key) OVER same_name AS first_key,
-           max(name <> value) OVER same_name AS renamed
-    FROM mapped WINDOW same_name AS (PARTITION BY name)
-  )
-  SELECT json_group_array(name) FROM (
-    SELECT name FROM positions WHERE NOT renamed OR key = first_key ORDER BY key
-  )
-)
-WHERE EXISTS (
-  SELECT 1 FROM json_each(webhook_endpoints.events)
-  WHERE value IN ('asset.access.changed', 'asset.active_version.changed', 'asset.access.*', 'asset.active_version.*')
-);
-```
+**From a release before 0024:**
+
+1. Save the cursor of every reader of the event list. Prepare receivers for
+   both names, also on retries of one delivery. Update the filters of
+   `webhook listen`.
+2. Stop everything that runs the old release before the first migration:
+   requests, test deliveries, scheduled work, senders and readers of the event
+   list. An old reader with a filter skips renamed events and moves its cursor
+   past them.
+3. Start the new release, then the readers from their saved cursors, with the
+   current names in their filters.
+
+**If an old process still wrote after the migration:** stop it and run the SQL of
+0025 again. This creates no missing deliveries. Start readers of the event list from the cursors
+saved before the upgrade, replay the missed events by ID, and deduplicate by
+event ID. Send affected test deliveries again, since the log has no tests.
+
+**Rollback:** the release with 0024 works with the converted rows. The migration
+runs only once. If old filters could have been saved after the rollback, run the
+SQL of 0025 again before the next upgrade, under the same pause. Stop a single
+server first.
 
 #### Actors
 

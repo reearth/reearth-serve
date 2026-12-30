@@ -1,5 +1,6 @@
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import { describeRoute } from "hono-openapi";
+import { invalidField, problem } from "../../errors";
 import { param, jsonBody } from "../../request";
 import type { AppEnv } from "../../types";
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
@@ -7,7 +8,7 @@ import { mintPrefix, mintResponse, planMint } from "../../access/mint";
 import { toUnixSeconds } from "../../access/token";
 import { createSignedUrlBodySchema, signedUrlSchema } from "../../../shared/api";
 import { idParamSchema } from "../../../shared/openapi";
-import { jsonError, jsonResponse } from "../../openapi";
+import { jsonError, jsonResponse, schemaRef } from "../../openapi";
 import { signedUrlExamples } from "../../openapi-examples";
 
 /** Where `createApp` mounts the route's CORS, ahead of auth. */
@@ -34,28 +35,16 @@ export const signedUrlCors: MiddlewareHandler<AppEnv> = async (c, next) => {
 };
 
 function tokensOff(c: Context<AppEnv>): Response {
-  return c.json({ error: "Delivery tokens are not configured" }, 501);
+  return problem(c, "delivery_tokens_unavailable", "Delivery tokens are not configured");
 }
-
-/** Hono's json validator's own test, so the two agree on what counts as JSON. */
-const JSON_CONTENT_TYPE = /^application\/([a-z-.]+\+)?json(;\s*[a-zA-Z0-9-]+=([^;]+))*$/;
-
-/**
- * The json validator treats a body of any other type as `{}`, which here would
- * mint a whole-asset, unpinned token the caller never asked for. An empty body
- * still means the defaults.
- */
-const refuseNonJsonBody: MiddlewareHandler<AppEnv> = async (c, next) => {
-  const type = c.req.header("Content-Type");
-  if ((!type || !JSON_CONTENT_TYPE.test(type)) && (await c.req.text()) !== "") {
-    return c.json({ error: "The body must be JSON (Content-Type: application/json)" }, 400);
-  }
-  await next();
-};
 
 export function registerSignedUrlsRoute(app: Hono<AppEnv>) {
   app.post("/:id/signed-urls",
+    async (c, next) => (c.get("deliveryTokens") ? next() : tokensOff(c)),
+    param(idParamSchema),
+    jsonBody(createSignedUrlBodySchema, { optional: true }),
     describeRoute({
+      requestBody: { required: false, content: { "application/json": { schema: schemaRef(createSignedUrlBodySchema) } } },
       tags: ["Assets"],
       summary: "Mint a delivery token",
       description: [
@@ -68,26 +57,22 @@ export function registerSignedUrlsRoute(app: Hono<AppEnv>) {
       ].join("\n"),
       responses: {
         200: jsonResponse("The token and a URL template for it", signedUrlSchema, signedUrlExamples),
-        400: jsonError("Invalid body or prefix, a password-protected asset, or a versionId that is not a version of this asset"),
-        404: jsonError("Asset not found"),
-        501: jsonError("Delivery tokens are not configured (`DELIVERY_TOKEN_KEYS` unset)"),
+        400: jsonError("Malformed JSON (`invalid_json`), an invalid field including a `versionId` that conflicts with the URL (`invalid_request`), or a password-protected asset (`asset_password_protected`)"),
+        404: jsonError("Asset not found (`asset_not_found`) or the requested `versionId` does not belong to this asset (`version_not_found`)"),
+        501: jsonError("Delivery tokens are not configured (`delivery_tokens_unavailable`)"),
       },
     }),
-    async (c, next) => (c.get("deliveryTokens") ? next() : tokensOff(c)),
-    param(idParamSchema),
-    refuseNonJsonBody,
-    jsonBody(createSignedUrlBodySchema),
     async (c) => {
       const tokens = c.get("deliveryTokens");
       if (!tokens) return tokensOff(c);
       const { id } = c.req.valid("param");
       const body = c.req.valid("json");
       const prefix = mintPrefix(body.prefix ?? "");
-      if (prefix === null) return c.json({ error: "Invalid prefix" }, 400);
+      if (prefix === null) return invalidField(c, "prefix", "Invalid prefix");
 
       const resolved = await c.get("versions").findServed(id);
       const access = await authorizeAsset(accessCtx(c), resolved?.asset ?? null, "read_asset");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "asset_not_found" });
       const asset = access.value;
 
       const now = toUnixSeconds(Date.now());
@@ -102,7 +87,7 @@ export function registerSignedUrlsRoute(app: Hono<AppEnv>) {
         byServiceClient: c.get("user")?.clientId !== undefined,
         now,
       });
-      if (!plan.ok) return c.json({ error: plan.error }, 400);
+      if (!plan.ok) return "field" in plan ? invalidField(c, plan.field, plan.detail) : problem(c, plan.code, plan.detail);
 
       const token = await tokens.sign(plan.claims, now);
       return c.json(mintResponse(token, plan.claims, c.get("baseUrl")), 200);

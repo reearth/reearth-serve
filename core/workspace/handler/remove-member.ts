@@ -1,3 +1,4 @@
+import { notFoundResponse, problem } from "../../errors";
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { param } from "../../request";
@@ -15,43 +16,42 @@ export function registerRemoveMemberRoute(app: Hono<AppEnv>) {
       summary: "Remove member from workspace",
       responses: {
         204: { description: "Member removed" },
-        400: jsonError("Bad request"),
         401: jsonError("Authentication required"),
         403: jsonError("Forbidden"),
-        404: jsonError("Member not found"),
+        404: jsonError("Workspace or member not found"),
         405: jsonError("Members are managed by an external directory, or the caller is a service client"),
-        409: jsonError("The membership changed meanwhile"),
+        409: jsonError("The last owner must remain, or the membership changed meanwhile"),
       },
     }),
     param(workspaceMemberParamSchema),
     async (c) => {
-      const admin = requireTenancyAdmin(c);
+      const admin = requireTenancyAdmin(c, "");
       if (admin instanceof Response) return admin;
 
       const user = c.get("user");
       if (!user) {
-        return c.json({ error: "Authentication required" }, 401);
+        return problem(c, "authentication_required", "Authentication required");
       }
 
       const members = admin.members;
       const { id: workspaceId, userId: targetUserId } = c.req.valid("param");
 
       const access = await authorizeWorkspace(accessCtx(c), workspaceId, "manage_members");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Workspace not found", forbiddenAs: 403 });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "workspace_not_found", forbiddenAs: 403 });
       const self = access.value;
 
       const target = await members.find(workspaceId, targetUserId);
       if (!target) {
-        return c.json({ error: "Member not found" }, 404);
+        return notFoundResponse(c, "member_not_found");
       }
       if (!canManageRole(self.role, target.role)) {
-        return c.json({ error: "Forbidden" }, 403);
+        return problem(c, "permission_denied", "Forbidden");
       }
 
       const result = await members.remove(target, self);
-      if (result === "not_found") return c.json({ error: "Member not found" }, 404);
-      if (result === "last_owner") return c.json({ error: "Cannot remove the last owner" }, 400);
-      if (result === "changed") return c.json({ error: "The membership changed meanwhile. Try again." }, 409);
+      if (result === "not_found") return notFoundResponse(c, "member_not_found");
+      if (result === "last_owner") return problem(c, "last_owner", "Cannot remove the last owner");
+      if (result === "changed") return problem(c, "concurrent_change", "The membership changed meanwhile. Try again.");
       return c.body(null, 204);
     },
   );

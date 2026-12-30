@@ -16,7 +16,7 @@ const unhashed = { path: "dir/b.txt", size: 1, contentType: "text/plain; charset
 async function zipAsset(manifest?: object[]) {
   const f = await siteFixture();
   const version = f.versions.versions.get(VERSION_ID)!;
-  f.versions.versions.set(VERSION_ID, { ...version, filename: "deflate.zip", size: ZIP.byteLength, status: "pending", archiveFormat: "zip" });
+  f.versions.versions.set(VERSION_ID, { ...version, filename: "deflate.zip", size: ZIP.byteLength, status: manifest ? "ready" : "pending", fileCount: manifest?.length, archiveFormat: "zip" });
   await f.storage.put(`${ROOT}/deflate.zip`, new Blob([ZIP]).stream(), "application/zip", ZIP.byteLength);
   if (manifest) {
     const body = new Blob([manifest.map((e) => `${JSON.stringify(e)}\n`).join("")]);

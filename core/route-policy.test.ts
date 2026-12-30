@@ -5,8 +5,10 @@ import { Hono } from "hono";
 import { uniqueSymbol, type HandlerUniqueProperty } from "hono-openapi";
 import { findTargetHandler } from "hono/utils/handler";
 import { SignJWT, type JWTVerifyGetKey } from "jose";
-import { problemMiddleware } from "./error-bridge";
-import { checkApiErrors } from "./errors.testing";
+import * as access from "./auth/access";
+import { MAX_BODY_BYTES } from "./body-limit";
+import { encodeEventCursor } from "./event/cursor";
+import { checkApiErrors, expectRegisteredProblem, expectProblem as expectHttpProblem, withDetail } from "./errors.testing";
 import { admitOnly, AdmittedAuthorizer } from "./tenancy/admitted";
 import { createApp, siteApp } from "./app";
 import { gcsApp } from "./compat/gcs/app";
@@ -16,15 +18,26 @@ import type { PresignedUrlGenerator } from "./asset/repository";
 import { storageKey } from "./asset/usecase/shared";
 import { buildNodeRuntime } from "../runtime/node/deps";
 import { MemoryDnsResolver } from "../adapters/memory/dns";
+import { writeZip } from "../adapters/memory/zip";
 import { SIGNING_SECRET } from "../adapters/memory/fixture";
 
 // hono keeps app.use and route handlers in one list; only the use() calls tell them apart.
 const useHandlers = vi.hoisted(() => new WeakSet<object>());
+const terminalHandlers = vi.hoisted(() => new WeakSet<object>());
 vi.mock("hono", async (importOriginal) => {
   const hono = await importOriginal<typeof import("hono")>();
+  const { METHODS } = await import("hono/router");
   class RecordingHono extends hono.Hono {
     constructor(...args: ConstructorParameters<typeof hono.Hono>) {
       super(...args);
+      for (const method of [...METHODS, "on", "all"] as const) {
+        const register = this[method];
+        Object.assign(this, { [method]: (...args: unknown[]) => {
+          const last = args.at(-1);
+          if (typeof last === "function") terminalHandlers.add(last);
+          return Reflect.apply(register, this, args);
+        } });
+      }
       const use = this.use;
       this.use = ((...handlers: unknown[]) => {
         for (const h of handlers) if (typeof h === "function") useHandlers.add(h);
@@ -147,6 +160,16 @@ const policy = readPolicy();
 
 describe("route policy snapshot", () => {
   const registered = registeredRoutes();
+  test("each API operation has one terminal handler for a specific method", () => {
+    const terminals = [];
+    for (const { path, method, handler } of createApp(runtimeDeps()).routes) {
+      if (!path.startsWith("/api/v1/") || !terminalHandlers.has(findTargetHandler(handler))) continue;
+      expect(method, path).not.toBe("ALL");
+      terminals.push(`${method} ${path}`);
+    }
+    expect(terminals.sort()).toEqual(registered.api.filter((key) => key.includes(" /api/v1/")));
+  });
+
   for (const surface of Object.keys(registered) as Surface[]) {
     test(`${surface}: every registered route has a class, and every class a route`, () => {
       const declared = Object.keys(policy[surface] ?? {}).sort();
@@ -170,7 +193,7 @@ async function bearer(sub: string): Promise<Headers> {
 }
 
 type Call = { method: string; path: string; headers?: Headers; body?: unknown; host?: string };
-type Response = { status: number; text: string };
+type Response = { status: number; headers: Headers; text: string };
 
 async function send(app: Hono<never>, call: Call): Promise<Response> {
   const json = call.body !== undefined && typeof call.body !== "string";
@@ -179,7 +202,9 @@ async function send(app: Hono<never>, call: Call): Promise<Response> {
     headers: { ...(json && { "Content-Type": "application/json" }), ...(call.host && { Host: call.host }), ...call.headers },
     body: call.body === undefined ? undefined : json ? JSON.stringify(call.body) : call.body as string,
   });
-  return { status: res.status, text: await res.text() };
+  const text = await res.text();
+  if (res.status >= 400 && call.path.startsWith("/api/v1/")) expectRegisteredProblem(res, JSON.parse(text), call.path);
+  return { status: res.status, headers: Object.fromEntries(res.headers), text };
 }
 
 function appsFor(deps: Deps): Record<Surface, Hono<never>> {
@@ -187,8 +212,8 @@ function appsFor(deps: Deps): Record<Surface, Hono<never>> {
   return { api, site: siteApp(deps) as unknown as Hono<never>, gcs: api, s3: api };
 }
 
-async function world() {
-  const deps = runtimeDeps();
+async function world(anonymousUploadEnabled = false) {
+  const deps = { ...runtimeDeps(), anonymousUploadEnabled };
   const apps = appsFor(deps);
   const owner = await bearer("owner");
   const other = await bearer("other-tenant");
@@ -205,9 +230,10 @@ async function world() {
   const workspace = (await as(owner, { method: "POST", path: "/api/v1/workspaces", body: { name: "W" } }, 201)).workspace.id as string;
   await as(other, { method: "POST", path: "/api/v1/workspaces", body: { name: "Other" } }, 201);
   const project = (await as(owner, { method: "POST", path: "/api/v1/projects", body: { name: "P", workspaceId: workspace } }, 201)).project.id as string;
+  const emptyZip = new TextDecoder().decode(writeZip([]));
   const archive = (await as(owner, {
-    method: "POST", path: "/api/v1/assets", body: "PK\x03\x04",
-    headers: upload("site.zip", "application/zip", "PK\x03\x04", { "X-Project-Id": project, "X-Skip-Extraction": "true" }),
+    method: "POST", path: "/api/v1/assets", body: emptyZip,
+    headers: upload("site.zip", "application/zip", emptyZip, { "X-Project-Id": project, "X-Skip-Extraction": "true" }),
   }, 201)).asset.id as string;
   const file = (await as(owner, {
     method: "POST", path: "/api/v1/assets", body: "hello",
@@ -252,7 +278,7 @@ async function world() {
     return appsFor({ ...deps, tenancy: admitOnly(deps.tenancy, admitted), serviceAuthorizer: new AdmittedAuthorizer(admitted) });
   };
   return {
-    credentials, apps,
+    credentials, apps, deps,
     offList: limited("unrelated"), onList: limited(workspace),
     ids: { workspace, project, archive, file, version, job, host, bucket, credential, uploadSession, webhook, member: "member" },
   };
@@ -349,12 +375,12 @@ const PROBES: Record<Surface, Record<string, Probe>> = {
     "DELETE /api/v1/workspaces/:id/members/:userId": req("DELETE", (i) => `/api/v1/workspaces/${i.workspace}/members/${i.member}`),
     "GET /files/:id": get((i) => `/files/${i.file}`),
     "GET /files/:id/": get((i) => `/files/${i.file}/`),
-    "GET /files/:id/:path{.+}": get((i) => `/files/${i.file}/data.txt`),
+    "GET /files/:id/:path{[\\s\\S]+}": get((i) => `/files/${i.file}/data.txt`),
   },
   site: {
     "GET /files/:id": { ...get((i) => `/files/${i.file}`), owner: noCredential },
     "GET /files/:id/": { ...get((i) => `/files/${i.file}/`), owner: noCredential },
-    "GET /files/:id/:path{.+}": { ...get((i) => `/files/${i.file}/data.txt`), owner: noCredential },
+    "GET /files/:id/:path{[\\s\\S]+}": { ...get((i) => `/files/${i.file}/data.txt`), owner: noCredential },
   },
   gcs: Object.fromEntries(Object.entries({
     "ALL /*": (i: Ids) => ({ method: "PATCH", path: `/storage/v1/b/${i.bucket}` }),
@@ -428,6 +454,88 @@ function meetsControl(control: Exclude<OwnerControl, { kind: "no-credential" }>,
   return control.kind === "succeeds" ? status >= 200 && status < 300 : status === control.status;
 }
 
+const missingIds = (ids: Ids) => ({
+  ...ids, file: "absent", archive: "absent", job: "absent", uploadSession: "absent", project: "absent", workspace: "absent",
+});
+
+function expectProblem(res: Response, status: number, code: string) {
+  expect(res.status, res.text).toBe(status);
+  expect(res.headers["content-type"]).toBe("application/problem+json");
+  const body = JSON.parse(res.text);
+  expect(body).toEqual(withDetail(expect.any(String), res.status));
+  expect(body).toHaveProperty("code", code);
+}
+
+test("another session's assets, jobs and uploads answer like missing ones", async () => {
+  const { apps: { api: app }, ids } = await world(true);
+  const create = () => send(app, {
+    method: "POST", path: "/api/v1/assets", body: "PK\x03\x04",
+    headers: { "X-Filename": "site.zip", "Content-Type": "application/zip", "Content-Length": "4", "X-Skip-Extraction": "true" },
+  });
+  const own = await create();
+  const other = await create();
+  const headers = { "X-Session-Id": own.headers["x-session-id"] };
+  const stranger = { "X-Session-Id": other.headers["x-session-id"] };
+  expect(headers["X-Session-Id"]).toBeTruthy();
+  expect(stranger["X-Session-Id"]).toBeTruthy();
+  const archive = JSON.parse(own.text).asset.id;
+  const job = await send(app, { method: "POST", path: `/api/v1/assets/${archive}/extract`, headers });
+  const upload = await send(app, { ...PROBES.api["POST /api/v1/assets/uploads"].call(ids), headers });
+  expect([own.status, other.status, job.status, upload.status]).toEqual([201, 201, 201, 201]);
+  const targets = { ...ids, archive, file: archive, job: JSON.parse(job.text).job.id, uploadSession: JSON.parse(upload.text).uploadId };
+  for (const [route, probe] of Object.entries(PROBES.api)) {
+    if (!/\/api\/v1\/(assets|jobs)\/(uploads\/)?:id/.test(route)) continue;
+    const ask = (i: Ids, caller: Headers) => {
+      const call = probe.call(i);
+      return send(app, { ...call, headers: { ...call.headers, ...caller } });
+    };
+    const missing = await ask(missingIds(targets), stranger);
+    expect(missing.status, route).toBe(404);
+    expect(await ask(targets, stranger), route).toEqual(missing);
+    if (route.endsWith("/complete")) {
+      expect(await ask(targets, headers)).toEqual(missing);
+      expect(JSON.parse(missing.text).detail).toBe("Upload session not found or file not yet uploaded");
+    }
+  }
+});
+
+test("a child outside its parent answers like a missing child", async () => {
+  const { apps, credentials, ids } = await world();
+  const request = (call: Call) => send(apps.api, { ...call, headers: credentials.owner });
+  const workspace = JSON.parse((await request({ method: "POST", path: "/api/v1/workspaces", body: { name: "Second" } })).text).workspace.id;
+  const project = await request({ method: "POST", path: "/api/v1/projects", body: { name: "Second", workspaceId: workspace } });
+  const parents = { ...ids, file: ids.archive, archive: ids.file, workspace, project: JSON.parse(project.text).project.id };
+  const absent = { ...parents, version: "absent", member: "absent", host: "absent", bucket: "absent", webhook: "absent", credential: "absent" };
+  const children: Record<string, string> = {
+    versionId: "version", userId: "member", hostname: "host", bucket: "bucket", webhookId: "webhook", credentialId: "credential",
+    "PUT /api/v1/assets/:id/active-version": "version", "POST /api/v1/projects/:id/compat/credentials": "bucket",
+  };
+  for (const [route, probe] of Object.entries(PROBES.api)) {
+    const child = children[route.match(/:id\/.*?:(\w+)/)?.[1] ?? route];
+    if (!child) continue;
+    const missing = await request(probe.call(absent));
+    expect(await request(probe.call(parents)), route).toEqual(missing);
+    expectProblem(missing, 404, child + "_not_found");
+  }
+  for (const access of [undefined, "restricted"]) {
+    const patch = (activeVersionId: string) => request({
+      method: "PATCH", path: `/api/v1/assets/${parents.file}`, body: { activeVersionId, access },
+    });
+    const missing = await patch("absent");
+    expect(await patch(ids.version)).toEqual(missing);
+    expectProblem(missing, 404, "version_not_found");
+  }
+});
+
+test("a signed-in upload needs a project", async () => {
+  const { apps, credentials, ids } = await world();
+  for (const route of ["POST /api/v1/assets", "POST /api/v1/assets/uploads"]) {
+    const call = PROBES.api[route].call(ids);
+    delete call.headers!["X-Project-Id"];
+    expectProblem(await send(apps.api, { ...call, headers: { ...call.headers, ...credentials.owner } }), 400, "project_required");
+  }
+});
+
 describe("route policy probe", () => {
   const routes = (["api", "site", "gcs", "s3"] as const).flatMap((surface) =>
     Object.entries(policy[surface]).flatMap(([route, cls]) => {
@@ -461,9 +569,23 @@ describe("route policy probe", () => {
       if (gap?.caller === caller) {
         expect(TODAY <= gap.until, `known gap on ${route} expired ${gap.until}`).toBe(true);
         expect(met, `${route} now holds for ${caller}; drop its KNOWN_GAPS entry`).toBe(false);
-        continue;
+      } else {
+        expect(met, `${caller} ${broke} ${route}: ${res.status} ${res.text.slice(0, 200)}`).toBe(true);
       }
-      expect(met, `${caller} ${broke} ${route}: ${res.status} ${res.text.slice(0, 200)}`).toBe(true);
+      if (call.path.startsWith("/api/v1/")) {
+        if (res.status === 401) expectProblem(res, 401, "authentication_required");
+        if (res.status === 403) {
+          expect(caller).toBe("viewer");
+          expectProblem(res, 403, "permission_denied");
+        }
+        if ((caller === "other tenant" && route.includes(":id")) || res.status === 404) {
+          const absent = probe.call(missingIds(w.ids));
+          const missing = await send(app, { ...absent, headers: { ...w.credentials[caller], ...absent.headers } });
+          expect(res, caller).toEqual(missing);
+          const kind = route.match(/\/(\w+)s\/:id/)?.[1] ?? (route === "POST /api/v1/projects" ? "workspace" : "project");
+          expectProblem(res, 404, kind + "_not_found");
+        }
+      }
     }
 
     const asOwner = (apps: World["apps"]) => as(w.credentials.owner, apps[surface]);
@@ -494,6 +616,350 @@ test("API errors across every route class", async () => {
   await checkApiErrors(async (path, init) => apps.api.request(BASE_URL + path, init), credentials.owner, ids.project);
 });
 
+type Parameter = { in: string; name: string };
+type Operation = {
+  parameters?: (Parameter | { $ref: string })[];
+  requestBody?: { required?: boolean; content: Record<string, unknown> };
+  responses: Record<string, unknown>;
+};
+const doc: {
+  paths: Record<string, Record<string, Operation>>;
+  components: { parameters: Record<string, Parameter> };
+} = JSON.parse(readFileSync(new URL("../docs/openapi.json", import.meta.url), "utf8"));
+
+const operations = Object.entries(doc.paths)
+  .filter(([path]) => path.startsWith("/api/v1/") && path !== "/api/v1/health")
+  .flatMap(([path, methods]) => Object.entries(methods).map(([method, op]) => ({
+    route: method.toUpperCase() + " " + path.replace(/\{(\w+)\}/g, ":$1"), op,
+  })));
+
+function parameters(op: Operation) {
+  return op.parameters?.map((p) => "$ref" in p ? doc.components.parameters[p.$ref.split("/").pop()!] : p) ?? [];
+}
+
+test("every operation that validates query names documents a 400 response", () => {
+  expect(operations.filter(({ op }) => !op.responses[400]).map(({ route }) => route)).toEqual([]);
+});
+
+test("each operation accepts its documented query parameters", async () => {
+  const { apps, credentials, ids } = await world();
+  const examples: Record<string, string> = {
+    projectId: ids.project, workspaceId: ids.workspace, assetId: ids.file, type: "asset.created", order: "desc",
+    limit: "1", after: "2025-01-01T00:00:00Z", before: "2026-01-01T00:00:00Z", status: "failed", prefix: "dir",
+  };
+  for (const { route, op } of operations) {
+    const call = PROBES.api[route].call(ids);
+    for (const { name } of parameters(op).filter((p) => p.in === "query")) {
+      const value = name === "cursor" ? (route.endsWith("/events") ? encodeEventCursor("desc", 0) : btoa("1:id")) : examples[name];
+      expect(value, route + " " + name).toBeDefined();
+      const path = call.path.split("?")[0] + "?" + new URLSearchParams({ [name]: value });
+      const res = await send(apps.api, { ...call, path, headers: credentials.owner });
+      expect(res.status, route + " " + name).toBe(200);
+    }
+  }
+});
+
+test.each(operations)("$route refuses an unknown query name and unsupported write headers", async ({ route }) => {
+  const { apps, credentials, ids } = await world();
+  const call = PROBES.api[route].call(ids);
+  const headers = { ...credentials.owner, ...call.headers };
+  const path = call.path.split("?")[0] + "?projectid=private-value";
+  const res = await send(apps.api, { ...call, path, headers });
+  expectProblem(res, 400, "invalid_request");
+  expect(JSON.parse(res.text).errors).toEqual([{ field: "projectid", code: "unrecognized_keys", detail: "Unknown field." }]);
+  expect(res.text).not.toContain("private-value");
+  if (call.method === "GET") return;
+  for (const field of ["If-Match", "Idempotency-Key"]) {
+    const refused = await send(apps.api, { ...call, headers: { ...headers, [field]: "private-value" } });
+    expectProblem(refused, 400, "invalid_request");
+    expect(JSON.parse(refused.text).errors).toEqual([{ field, code: "not_supported", detail: expect.stringMatching(/not.*support.*not carried out/i) }]);
+    expect(refused.text).not.toContain("private-value");
+  }
+});
+
+test("query errors follow sign-in and the webhook guard but precede event access", async () => {
+  const { apps, credentials, ids } = await world();
+  for (const query of ["limit=1&limit=2", "extra=x"]) {
+    for (const suffix of ["events", `webhooks/${ids.webhook}/deliveries`]) {
+      const request = (project: string, headers: Headers) => send(apps.api, {
+        method: "GET", path: `/api/v1/projects/${project}/${suffix}?${query}`, headers,
+      });
+      expectProblem(await request(ids.project, { Authorization: "invalid" }), 401, "invalid_token");
+      expectProblem(await request(ids.project, { "X-Session-Id": "invalid" }), 401, "invalid_session");
+      const hidden = await request(ids.project, credentials["other tenant"]);
+      expect(hidden).toEqual(await request("absent", credentials["other tenant"]));
+      if (suffix === "events") expectProblem(hidden, 400, "invalid_request");
+      else expectProblem(hidden, 404, "project_not_found");
+    }
+  }
+});
+
+test("the webhook guard preserves denials on the collection and its children", async () => {
+  const { apps, credentials, ids, deps } = await world();
+  const disabled = appsFor({ ...deps, webhooks: null }).api;
+  const headers = credentials.owner;
+  const created = await send(apps.api, { method: "POST", path: "/api/v1/projects", headers, body: { name: "Empty", workspaceId: ids.workspace } });
+  const deleted = JSON.parse(created.text).project.id;
+  expect((await send(apps.api, { method: "DELETE", path: "/api/v1/projects/" + deleted, headers })).status).toBe(204);
+  for (const suffix of ["", `/${ids.webhook}/deliveries`]) {
+    for (const project of [ids.project, deleted, "absent"]) {
+      const path = `/api/v1/projects/${project}/webhooks${suffix}`;
+      const denied = async (app: Hono<never>, headers: Headers, status: number, code: string) => {
+        const call = { method: "GET", path, headers };
+        const plain = await send(app, call);
+        expectProblem(plain, status, code);
+        expect(await send(app, { ...call, path: path + "?extra=x" })).toEqual(plain);
+      };
+      await denied(disabled, headers, 501, "webhooks_unavailable");
+      await denied(apps.api, {}, 401, "authentication_required");
+      await denied(apps.api, credentials["other tenant"], 404, "project_not_found");
+      if (project === ids.project) await denied(apps.api, credentials.viewer, 403, "permission_denied");
+      else await denied(apps.api, headers, 404, "project_not_found");
+    }
+  }
+});
+
+test("the body limit runs before webhook permission checks", async () => {
+  const { apps, credentials, ids } = await world();
+  const headers = credentials.owner;
+  const check = vi.spyOn(access, "authorizeProject");
+  try {
+    const path = `/api/v1/projects/${ids.project}/webhooks?extra=x`;
+    const body = "x".repeat(MAX_BODY_BYTES + 1);
+    expectProblem(await send(apps.api, { method: "POST", path, body }), 401, "authentication_required");
+    expectProblem(await send(apps.api, { method: "POST", path, headers, body }), 413, "body_too_large");
+    expect(check).not.toHaveBeenCalled();
+  } finally {
+    check.mockRestore();
+  }
+});
+
+test.each(operations.filter(({ route }) => route.includes("/webhooks")))(
+  "each webhook request checks permission once for $route", async ({ route, op }) => {
+    const { apps, credentials, ids } = await world();
+    const call = PROBES.api[route].call(ids);
+    const success = Object.keys(op.responses).find((code) => code.startsWith("2"));
+    const check = vi.spyOn(access, "authorizeProject");
+    try {
+      for (const [path, status] of [[call.path + "?extra=x", 400], [call.path, Number(success)]] as const) {
+        check.mockClear();
+        const res = await send(apps.api, { ...call, path, headers: credentials.owner });
+        expect(res.status).toBe(status);
+        expect(check).toHaveBeenCalledExactlyOnceWith(expect.anything(), ids.project, "manage_webhooks");
+      }
+    } finally {
+      check.mockRestore();
+    }
+  },
+);
+
+test("refused writes leave an asset unchanged and create no anonymous session", async () => {
+  const { apps, credentials, ids, deps } = await world(true);
+  const save = vi.spyOn(deps.sessions, "save");
+  const path = "/api/v1/assets/" + ids.file;
+  const read = () => send(apps.api, { method: "GET", path, headers: credentials.owner });
+  const before = await read();
+  expect(before.status).toBe(200);
+  for (const field of ["If-Match", "Idempotency-Key", ""]) {
+    const headers = field ? { [field]: "" } : {};
+    const query = field ? "" : "?x";
+    const res = await send(apps.api, { method: "DELETE", path: path + query, headers: { ...headers, ...credentials.owner } });
+    expectProblem(res, 400, "invalid_request");
+    const upload = await send(apps.api, { method: "POST", path: "/api/v1/assets" + query, body: "a",
+      headers: { ...headers, "X-Filename": "file.txt", "Content-Length": "1" } });
+    expectProblem(upload, 400, "invalid_request");
+    expect(upload.headers["x-session-id"]).toBeUndefined();
+  }
+  expect(await read()).toEqual(before);
+  expect(save).not.toHaveBeenCalled();
+});
+
+const jsonRoutes = Object.entries(doc.paths).flatMap(([path, methods]) =>
+  Object.entries(methods).filter(([, op]) => op.requestBody?.content["application/json"])
+    .map(([method]) => method.toUpperCase() + " " + path.replace(/\{(\w+)\}/g, ":$1")));
+
+function jsonCall(route: string, ids: Ids) {
+  const call = PROBES.api[route].call(ids);
+  if (route.endsWith("/complete")) return { ...call, body: { parts: [{ partNumber: 1, etag: "tag" }] } };
+  if (route.endsWith("/buckets")) return { ...call, body: { name: "second-bucket", mount: { prefix: "", depth: 1, strip: "none" } } };
+  if (route === "PATCH /api/v1/assets/:id") return { ...call, body: { description: "changed", userMeta: { custom: { key: true } } } };
+  if (typeof call.body !== "object" || call.body === null) throw new Error(`Add a JSON body for ${route}`);
+  return { ...call, body: call.body };
+}
+
+const profileJson = 'application/json; profile="urn:example:a,b"';
+const jsonTypes = [
+  profileJson, "application/json; charset=utf-8, text/plain",
+  "application/json", "application/json; charset=utf-8", "Application/JSON", "application/merge-patch+json",
+  "application/json;", "application/json ; charset=utf-8", "application/foo_bar+json",
+];
+
+test.each(jsonRoutes)("%s checks the media type before parsing JSON", async (route) => {
+  const { apps, credentials, ids, deps } = await world();
+  const { method, path, headers, body } = jsonCall(route, ids);
+  const request = (type?: string, text?: string) => apps.api.request(BASE_URL + path, {
+    method, headers: { ...credentials.owner, ...headers, ...(type && { "Content-Type": type }) },
+    body: text === undefined ? undefined : new TextEncoder().encode(text),
+  });
+  for (const type of jsonTypes) {
+    await expectHttpProblem(await request(type, "{"), 400, "invalid_json");
+    await expectHttpProblem(await request(type, JSON.stringify({ ...body, extra: 1 })), 400, "invalid_request", "extra");
+  }
+  for (const type of ["text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=test",
+    "text/plain; x=application/json", "application/jsonp", "application/json, text/plain", undefined]) {
+    const refused = await expectHttpProblem(await request(type, JSON.stringify(body)), 415, "unsupported_media_type");
+    expect(refused).toMatchObject({ title: "Unsupported Media Type" });
+  }
+  for (const type of ["application/json", profileJson]) await expectHttpProblem(await request(type, ""), 400, "invalid_json");
+  if (route.endsWith("/complete")) expect(await deps.uploadSessions.find(ids.uploadSession)).toBeTruthy();
+  for (const res of [await request(), await request("text/plain", "")]) {
+    if (route.endsWith("/signed-urls")) expect(res.status).toBe(200);
+    else if (route.endsWith("/complete")) expect(res.status).toBe(201);
+    else await expectHttpProblem(res, 400, "invalid_request", "body");
+  }
+  if (route.endsWith("/complete")) {
+    await expectHttpProblem(await request("text/plain", "{}"), 415, "unsupported_media_type");
+    await expectHttpProblem(await request("Application/JSON", "{"), 400, "invalid_json");
+    await expectHttpProblem(await request("application/merge-patch+json", '{"unknown":1}'), 400, "invalid_request", "unknown");
+  }
+});
+
+test("only JSON operations declare 415 and only minting and completion allow absent JSON", () => {
+  for (const { route, op } of operations) {
+    const json = !!op.requestBody?.content["application/json"];
+    expect(415 in op.responses, route).toBe(json);
+    if (json) expect(op.requestBody?.required, route).toBe(!route.endsWith("/signed-urls") && !route.endsWith("/complete"));
+  }
+});
+
+test.each(operations.filter(({ route, op }) => !route.startsWith("GET ") && !op.requestBody))(
+  "$route rejects one byte and accepts an empty stream", async ({ route }) => {
+    const probe = PROBES.api[route];
+    for (const empty of [undefined, new Uint8Array(), new ReadableStream({ start(c) { c.close(); } })]) {
+      const { apps, credentials, ids } = await world();
+      const { method, path } = probe.call(ids);
+      const request = (body?: BodyInit, headers: Headers = {}) =>
+        apps.api.request(BASE_URL + path, { method, headers: { ...credentials.owner, ...headers }, body, duplex: "half" } as RequestInit);
+      const refused = await request("x", { "Content-Length": "0" });
+      expect(refused.status).toBe(400);
+      await expectHttpProblem(refused, 400, "invalid_request", "body");
+      const headers: Headers = {};
+      if (empty) headers["Content-Type"] = "application/json";
+      if (empty instanceof Uint8Array) headers["Content-Length"] = "0";
+      const res = await request(empty, headers);
+      expect(probe.owner.kind !== "no-credential" && meetsControl(probe.owner, res.status), route + " " + res.status).toBe(true);
+    }
+  },
+);
+
+test("media errors preserve permissions and leave the asset and open upload untouched", async () => {
+  const { apps, credentials, ids, deps } = await world();
+  const path = "/api/v1/assets/" + ids.file;
+  const headers = credentials.owner;
+  const read = () => send(apps.api, { method: "GET", path, headers });
+  const before = await read();
+  expectProblem(await send(apps.api, { method: "PATCH", path, headers, body: '{"description":"changed"}' }), 415, "unsupported_media_type");
+  expectProblem(await send(apps.api, { method: "DELETE", path, headers, body: {} }), 400, "invalid_request");
+  expect(await read()).toEqual(before);
+  const complete = `/api/v1/assets/uploads/${ids.uploadSession}/complete`;
+  const other = credentials["other tenant"];
+  for (const body of ["{}", undefined]) {
+    const call = { method: "POST", path: complete, body };
+    expectProblem(await send(apps.api, { ...call, headers: other }), 404, "upload_not_found");
+    expect((await send(apps.api, { ...call, headers })).status).toBe(body ? 415 : 201);
+    expect(!!await deps.uploadSessions.find(ids.uploadSession)).toBe(!!body);
+  }
+  expectProblem(await send(apps.api, { method: "POST", path: complete, headers: other, body: "{}" }), 404, "upload_not_found");
+  expectProblem(await send(apps.api, { method: "POST", path: `/api/v1/projects/${ids.project}/webhooks`, headers: other, body: "{}" }), 404, "project_not_found");
+});
+
+test.each(jsonRoutes)("%s refuses unknown fields without changing access checks", async (route) => {
+  const { apps, credentials, ids } = await world();
+  const call = jsonCall(route, ids);
+  const extra = { ...call.body, acess: "private-value" };
+  const request = (headers: Headers, body: object, target = call) => send(apps.api, {
+    ...target, headers: { ...headers, ...target.headers }, body,
+  });
+  const invalid = { Authorization: "invalid" };
+  const denied = await request(invalid, call.body);
+  expectProblem(denied, 401, "invalid_token");
+  expect(await request(invalid, extra)).toEqual(denied);
+
+  const other = credentials["other tenant"];
+  if (route.includes("/webhooks") || route.endsWith("/complete")) {
+    const hidden = await request(other, call.body);
+    expect(hidden.status).toBe(404);
+    expect(await request(other, extra)).toEqual(hidden);
+  } else if (!route.endsWith("/workspaces")) {
+    const hidden = await request(other, extra);
+    expectProblem(hidden, 400, "invalid_request");
+    const absent = jsonCall(route, missingIds(ids));
+    expect(await request(other, { ...absent.body, acess: "private-value" }, absent)).toEqual(hidden);
+  }
+
+  const refused = await request(credentials.owner, extra);
+  expectProblem(refused, 400, "invalid_request");
+  expect(JSON.parse(refused.text).errors).toMatchObject([{ code: "unrecognized_keys", field: "acess" }]);
+  expect(refused.text).not.toContain("private-value");
+
+  for (const [name, item] of Object.entries(call.body)) {
+    if (!item || typeof item !== "object" || name === "userMeta") continue;
+    const array = Array.isArray(item);
+    const child = array ? item[0] : item;
+    if (typeof child !== "object") continue;
+    const changed = { ...child, size: 7 };
+    const nested = await request(credentials.owner, { ...call.body, [name]: array ? [changed] : changed });
+    expectProblem(nested, 400, "invalid_request");
+    expect(JSON.parse(nested.text).errors).toMatchObject([{ code: "unrecognized_keys", field: name + (array ? ".0.size" : ".size") }]);
+  }
+
+  const accepted = await request(credentials.owner, call.body);
+  if (route.endsWith("/imports")) expectProblem(accepted, 409, "bucket_without_upstream");
+  else if (route.endsWith("/test") || route.endsWith("/replay")) expect(accepted.status).toBe(202);
+  else if (call.method === "POST" && !route.endsWith("/signed-urls")) expect(accepted.status).toBe(201);
+  else expect(accepted.status).toBe(200);
+});
+
+test("upload completion bounds errors across parts and names each unknown field", async () => {
+  const { apps, credentials, ids } = await world();
+  const call = jsonCall("POST /api/v1/assets/uploads/:id/complete", ids);
+  const parts = Array.from({ length: 11 }, (_, i) => ({ partNumber: i + 1, etag: "tag", size: 4, extra: 5 }));
+  const res = await send(apps.api, { ...call, headers: credentials.owner, body: { parts: [...parts, null] } });
+  expectProblem(res, 400, "invalid_request");
+  expect(JSON.parse(res.text).errors).toMatchObject(parts.slice(0, 10).flatMap((_, i) =>
+    ["size", "extra"].map((key) => ({ field: `parts.${i}.${key}`, code: "unrecognized_keys" }))));
+});
+
+test("refused changes leave the asset, members and webhooks intact", async () => {
+  const { apps, credentials, ids } = await world();
+  const headers = credentials.owner;
+  const snapshot = async () => Promise.all([`assets/${ids.file}`, `workspaces/${ids.workspace}/members`, `projects/${ids.project}/webhooks`]
+    .map(async (path) => {
+      const res = await send(apps.api, { method: "GET", path: "/api/v1/" + path, headers });
+      expect(res.status).toBe(200);
+      return res.text;
+    }));
+  const before = await snapshot();
+  for (const route of ["PATCH /api/v1/assets/:id", "POST /api/v1/workspaces/:id/members", "PATCH /api/v1/workspaces/:id/members/:userId",
+    "POST /api/v1/projects/:id/webhooks", "PATCH /api/v1/projects/:id/webhooks/:webhookId"]) {
+    const call = jsonCall(route, ids);
+    expectProblem(await send(apps.api, { ...call, headers, body: { ...call.body, extra: true } }), 400, "invalid_request");
+  }
+  expect(await snapshot()).toEqual(before);
+});
+
+test.each(["x", "🌍"])("a new member ID can have 255 copies of %s", async (char) => {
+  const { apps, credentials, ids } = await world();
+  const add = (length: number) => send(apps.api, {
+    method: "POST", path: `/api/v1/workspaces/${ids.workspace}/members`, headers: credentials.owner,
+    body: { userId: char.repeat(length), role: "viewer" },
+  });
+  const refused = await add(256);
+  expectProblem(refused, 400, "invalid_request");
+  expect(JSON.parse(refused.text).errors).toMatchObject([{ field: "userId", code: "too_big" }]);
+  expect((await add(255)).status).toBe(201);
+});
+
 describe("REST request validation", () => {
   const validators = createApp(runtimeDeps()).routes.flatMap(({ method, path, handler }) => {
     if (!path.startsWith("/api/v1/")) return [];
@@ -503,20 +969,13 @@ describe("REST request validation", () => {
   });
 
   test("the registered validators cover the documented inputs", () => {
-    type Parameter = { in: string };
-    type Operation = { parameters?: (Parameter | { $ref: string })[]; requestBody?: { content: Record<string, unknown> } };
-    const doc: {
-      paths: Record<string, Record<string, Operation>>;
-      components: { parameters: Record<string, Parameter> };
-    } = JSON.parse(readFileSync(new URL("../docs/openapi.json", import.meta.url), "utf8"));
     const expected: string[] = [];
     for (const [path, methods] of Object.entries(doc.paths)) {
       if (!path.startsWith("/api/v1/")) continue;
       for (const [method, op] of Object.entries(methods)) {
         const route = method.toUpperCase() + " " + path.replace(/\{(\w+)\}/g, ":$1");
         if (path.includes("{")) expected.push(`${route} param`);
-        const params = op.parameters?.map((p) => "$ref" in p ? doc.components.parameters[p.$ref.split("/").pop()!] : p);
-        if (params?.some((p) => p.in === "query")) expected.push(`${route} query`);
+        if (parameters(op).some((p) => p.in === "query")) expected.push(`${route} query`);
         // Upload completion reads parts by hand after authorizing the session.
         if (op.requestBody?.content["application/json"] && route !== "POST /api/v1/assets/uploads/:id/complete") {
           expected.push(`${route} json`);
@@ -529,7 +988,6 @@ describe("REST request validation", () => {
 
   test.each(validators)("$route rejects an invalid $target", async ({ handler, target, route }) => {
     const app = new Hono<AppEnv>();
-    app.use("*", problemMiddleware);
     app.post("/", handler, (c) => c.body(null, 204));
     const res = await app.request("/?limit=x&limit=y&prefix=x&prefix=y&workspaceId=x&workspaceId=y", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: "[]",

@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { InvalidPartsError } from "../../core/asset/repository";
+import { S3Error } from "../s3/error";
+import { errorXml, fakeStore } from "../s3/fake-store";
 import { R2PresignedUrlGenerator } from "./presigned";
 
 const generator = new R2PresignedUrlGenerator({
@@ -56,6 +59,30 @@ describe("R2PresignedUrlGenerator checksum (ADR-017 §2)", () => {
 
 describe("R2PresignedUrlGenerator.completeMultipartUpload", () => {
   afterEach(() => void vi.unstubAllGlobals());
+
+  test.each([
+    [400, "InvalidPart"], [400, "InvalidPartOrder"], [400, "EntityTooSmall"], [200, "InvalidPart"],
+  ] as const)("recognizes rejected parts in a %i %s response", async (status, code) => {
+    const store = await fakeStore((_, res) => void res.writeHead(status).end(errorXml(code)));
+    const urls = new R2PresignedUrlGenerator({ endpoint: store.config.endpoint, accessKeyId: "test", secretAccessKey: "test", bucket: "bkt" });
+    await expect(urls.completeMultipartUpload("a", "id", [])).rejects.toBeInstanceOf(InvalidPartsError);
+  });
+
+  test.each([
+    [404, errorXml("NoSuchUpload"), "NoSuchUpload"], [403, errorXml("AccessDenied"), "AccessDenied"],
+    [200, errorXml("InternalError"), "InternalError"], [503, errorXml("InvalidPart"), "InvalidPart"],
+    [400, errorXml("InvalidPartNumber"), "InvalidPartNumber"], [400, errorXml("bad code"), undefined],
+    [200, "unreadable", undefined], [400, "<CompleteMultipartUploadResult/>", undefined],
+  ] as const)("retains only a plain store code on failure (%i %s)", async (status, body, code) => {
+    // Make the signed client's retry delays deterministic.
+    using random = vi.spyOn(Math, "random").mockReturnValue(0);
+    const store = await fakeStore((_, res) => void res.writeHead(status).end(body));
+    const urls = new R2PresignedUrlGenerator({ endpoint: store.config.endpoint, accessKeyId: "test", secretAccessKey: "test", bucket: "bkt" });
+    const error = await urls.completeMultipartUpload("a", "id", []).catch((e) => e);
+    expect(error).toBeInstanceOf(S3Error);
+    expect(error).toMatchObject({ operation: "CompleteMultipartUpload", status, code });
+    expect(error.message).not.toContain("it broke");
+  });
 
   async function sentFor(etag: string): Promise<string> {
     const fetch = vi.fn(async (_: Request) => new Response("<CompleteMultipartUploadResult/>"));

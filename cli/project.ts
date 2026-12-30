@@ -1,7 +1,7 @@
 import type { Command } from "commander";
 import { PATHS } from "../shared/paths";
 import type { StorageUsage } from "../shared/api";
-import { ApiError, CliError, apiGet, apiPost, apiDelete, formatStorageUsage, output } from "./helpers";
+import { ApiError, CliError, apiGet, apiList, apiPost, apiDelete, formatStorageUsage, output } from "./helpers";
 import { loadConfig, saveConfig } from "./config";
 
 interface Project {
@@ -34,16 +34,16 @@ export function registerProjectCommands(
     .description("List your projects")
     .action(async () => {
       const opts = program.opts<{ endpoint: string; json: boolean }>();
-      const data = await apiGet<{ projects: Project[] }>(opts.endpoint, PATHS.projects);
+      const projects = await apiList(opts.endpoint, PATHS.projects, "project", (p: Project) => p.id);
       if (opts.json) {
-        output(data, true);
+        output({ projects }, true);
       } else {
-        if (data.projects.length === 0) {
+        if (projects.length === 0) {
           console.log("No projects. Create one with: reearth-serve project create <name>");
           return;
         }
         const config = loadConfig();
-        for (const p of data.projects) {
+        for (const p of projects) {
           const marker = p.id === config.defaultProject ? " (default)" : "";
           console.log(`${p.id}  ${p.name}${marker}`);
         }

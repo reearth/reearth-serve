@@ -74,6 +74,19 @@ describe("OpenAPI document", () => {
     expect(second.components.schemas).toHaveProperty("Asset");
   });
 
+  test("show, retry and extract return the same job envelope", async () => {
+    const { paths } = await loadSpec();
+    for (const op of [paths["/api/v1/jobs/{id}"].get, paths["/api/v1/jobs/{id}/retry"].post, paths["/api/v1/assets/{id}/extract"].post]) {
+      expect(op.responses[200]).toMatchObject({ content: { "application/json": { schema: { $ref: "#/components/schemas/JobResponse" } } } });
+    }
+  });
+
+  test("omits private job fields and leaves the length of reasons open", async () => {
+    const { components } = await loadSpec();
+    for (const key of ["sessionId", "retryFileCount", "retryExtractedSize"]) expect(components.schemas.Job).not.toHaveProperty(`properties.${key}`);
+    expect(components.schemas.Job).not.toHaveProperty("properties.error.maxLength");
+  });
+
   test("names the shared schemas as components", async () => {
     const { components } = await loadSpec();
     for (const name of ["Asset", "AssetVersion", "FileEntry", "Error", "Job", "Project", "Workspace", "Member"]) {
@@ -164,6 +177,59 @@ describe("OpenAPI document", () => {
     expect(repeated).toEqual([]);
   });
 
+  test("JSON requests close every object except userMeta, avoid object unions and leave responses open", async () => {
+    type Schema = {
+      $ref?: string; type?: string | string[]; properties?: Record<string, Schema>; items?: Schema;
+      additionalProperties?: boolean | Schema; oneOf?: Schema[]; anyOf?: Schema[]; allOf?: Schema[];
+    };
+    type Body = { $ref?: string; content?: Record<string, { schema?: Schema }> };
+    const { paths, components } = await loadSpec() as {
+      paths: Record<string, Record<string, { requestBody?: Body; responses: Record<string, Body> }>>;
+      components: { schemas: Record<string, Schema>; responses: Record<string, Body>; requestBodies: Record<string, Body> };
+    };
+    const open = new Set<string>();
+    const requestSchemas = new Set<Schema>();
+    const responseSchemas = new Set<Schema>();
+    const name = (ref: string) => ref.split("/").at(-1)!;
+    const resolve = (s: Schema) => s.$ref ? components.schemas[name(s.$ref)] : s;
+    const isObject = (s: Schema) => s.type === "object" || (Array.isArray(s.type) && s.type.includes("object")) || !!s.properties;
+
+    function walk(schema: Schema, at: string, request: boolean) {
+      const s = resolve(schema);
+      const seen = request ? requestSchemas : responseSchemas;
+      if (seen.has(s)) return;
+      seen.add(s);
+      if (schema.$ref) at = name(schema.$ref);
+      if (!request) expect(s.additionalProperties, at).not.toBe(false);
+      else if (isObject(s) && s.additionalProperties !== false) open.add(at);
+      for (const union of [s.oneOf, s.anyOf]) {
+        if (!union) continue;
+        if (request) expect(union.map(resolve).filter(isObject).length, at).toBeLessThan(2);
+        for (const part of union) walk(part, at, request);
+      }
+      for (const part of s.allOf ?? []) walk(part, at, request);
+      for (const [key, child] of Object.entries(s.properties ?? {})) walk(child, `${at}.${key}`, request);
+      if (s.items) walk(s.items, at + "[]", request);
+      if (typeof s.additionalProperties === "object") walk(s.additionalProperties, at + ".*", request);
+    }
+
+    for (const methods of Object.values(paths)) {
+      for (const { requestBody, responses } of Object.values(methods)) {
+        const body = requestBody?.$ref ? components.requestBodies[name(requestBody.$ref)] : requestBody;
+        const schema = body?.content?.["application/json"]?.schema;
+        if (schema) walk(schema, "request", true);
+        for (const response of Object.values(responses)) {
+          const answer = response.$ref ? components.responses[name(response.$ref)] : response;
+          for (const media of Object.values(answer.content ?? {})) {
+            if (media.schema) walk(media.schema, "response", false);
+          }
+        }
+      }
+    }
+    expect(open).toEqual(new Set(["UpdateAssetRequest.userMeta", "UpdateVersionRequest.userMeta"]));
+    expect(components.schemas.CreateCompatBucketRequest.properties?.mount).toEqual({ $ref: "#/components/schemas/CreateCompatMountRule" });
+  });
+
   test("request and response bodies are named, not inlined per route", async () => {
     // An inline object body becomes an anonymous Go struct per operation in
     // oapi-codegen (e.g. `JSON200 *struct{ Asset Asset }` on every asset
@@ -195,6 +261,14 @@ describe("OpenAPI document", () => {
     );
     expect(op.responses).toHaveProperty("400");
     expect(op.responses).toHaveProperty("404");
+  });
+
+  test("the operations that start an anonymous session declare X-Session-Id on 201, and no others do", async () => {
+    const { paths } = await loadSpec();
+    const declaring = Object.entries(paths).flatMap(([path, ops]) => Object.entries(ops)
+      .filter(([, op]) => (op.responses["201"] as { headers?: Record<string, unknown> } | undefined)?.headers?.["X-Session-Id"])
+      .map(([method]) => `${method.toUpperCase()} ${path}`));
+    expect(declaring.sort()).toEqual(["POST /api/v1/assets", "POST /api/v1/assets/uploads"]);
   });
 
   test("upload routes share one schema per header enum", async () => {

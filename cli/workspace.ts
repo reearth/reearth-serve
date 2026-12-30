@@ -1,7 +1,7 @@
 import type { Command } from "commander";
 import { PATHS } from "../shared/paths";
 import type { StorageUsage, Workspace, Member, Role } from "../shared/api";
-import { apiGet, apiPost, apiDelete, apiPatch, formatStorageUsage, output } from "./helpers";
+import { apiGet, apiList, apiPost, apiDelete, apiPatch, formatStorageUsage, output } from "./helpers";
 import { loadConfig, saveConfig } from "./config";
 
 interface MeResponse {
@@ -135,15 +135,15 @@ export function registerWorkspaceCommands(
     .action(async () => {
       const opts = program.opts<{ endpoint: string; json: boolean }>();
       const wsId = requireWorkspace();
-      const data = await apiGet<{ members: Member[] }>(opts.endpoint, PATHS.workspaceMembers(wsId));
+      const members = await apiList(opts.endpoint, PATHS.workspaceMembers(wsId), "member", (m: Member) => m.userId);
       if (opts.json) {
-        output(data, true);
+        output({ members }, true);
       } else {
-        if (data.members.length === 0) {
+        if (members.length === 0) {
           console.log("No members.");
           return;
         }
-        for (const m of data.members) {
+        for (const m of members) {
           console.log(formatMember(m));
         }
       }

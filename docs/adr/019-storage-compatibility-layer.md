@@ -93,7 +93,7 @@ on its own, change the two in one `wrangler secret bulk`.
 A **compat bucket** is a name that belongs to one project. Its objects
 are that project's assets; there is no second store. A project holds at most 20
 buckets, since names are shared by every project of a server. The insert itself
-checks the limit, so requests at once cannot pass it. One over it answers `400`.
+checks the limit, so requests at once cannot pass it. One over it answers `409` with `limit_reached`.
 A project that already holds more keeps them.
 
 ```sql

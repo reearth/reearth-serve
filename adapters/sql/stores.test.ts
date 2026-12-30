@@ -1,11 +1,14 @@
+import { paginationQuerySchema } from "../../shared/openapi";
 // The repository layer, exercised against a real SQLite engine
 // (`adapters/memory/sqlite-node.ts`) instead of a hand-written D1 mock. The SQL is
 // the same string the Worker sends to D1, so a syntax or column mistake fails
 // here rather than in production (ADR-012 §3).
 import { describe, expect, test, vi } from "vitest";
-import { createSqliteClient } from "../memory/sqlite-node";
+import { DatabaseSync } from "node:sqlite";
+import { createSqliteClient, DOMAIN_MIGRATIONS, NodeSqlClient } from "../memory/sqlite-node";
+import { readMigrations } from "./ledger";
 import { SqlMemberStore } from "./members";
-import type { SqlClient } from "../../core/sql/port";
+import type { SqlClient, SqlValue } from "../../core/sql/port";
 import {
   SqlCleanupPendingStore,
   SqlJobStore,
@@ -16,7 +19,9 @@ import {
   SqlWorkspaceStore,
 } from "./stores";
 import type { AssetMetadata } from "../../core/asset/model";
-import type { Job } from "../../core/job/model";
+import type { Job, JobType } from "../../core/job/model";
+import { toJobResponse } from "../../core/job/response";
+import { MAX_RETRIES } from "../../core/job/retry-budget";
 import type { Member } from "../../core/member/model";
 import type { Role } from "../../shared/api";
 
@@ -64,7 +69,7 @@ async function memberStore(...members: Required<Member>[]): Promise<SqlMemberSto
 describe("SqlWorkspaceStore", () => {
   const workspace = (id: string) => ({ id, name: `Name of ${id}`, createdAt: 100, updatedAt: 200 });
   const stored = async (sql: SqlClient, id: string) => [
-    await new SqlWorkspaceStore(sql).find(id), await new SqlMemberStore(sql, null).list(id), await new SqlStorageUsageStore(sql).get(`workspace:${id}`),
+    await new SqlWorkspaceStore(sql).find(id), (await new SqlMemberStore(sql, null).list(id, { limit: 200 })).members, await new SqlStorageUsageStore(sql).get(`workspace:${id}`),
   ];
 
   test("create, find", async () => {
@@ -73,7 +78,7 @@ describe("SqlWorkspaceStore", () => {
     const members = new SqlMemberStore(sql, null);
     await store.create(workspace("ws1"), "u1");
     expect(await store.find("ws1")).toEqual(workspace("ws1"));
-    expect(await members.list("ws1")).toEqual([member("u1", "owner", { workspaceId: "ws1", createdAt: 100, updatedAt: 200 })]);
+    expect((await members.list("ws1", { limit: 200 })).members).toEqual([member("u1", "owner", { workspaceId: "ws1", createdAt: 100, updatedAt: 200 })]);
     expect(await store.find("nope")).toBeNull();
   });
 
@@ -121,7 +126,7 @@ describe("SqlWorkspaceStore", () => {
     await store.create(workspace("w"), "a");
     await expect(store.create({ ...workspace("w"), name: "Other" }, "b")).rejects.toThrow(/UNIQUE constraint failed/);
     expect(await store.find("w")).toEqual(workspace("w"));
-    expect((await new SqlMemberStore(sql, null).list("w")).map((m) => m.userId)).toEqual(["a"]);
+    expect((await new SqlMemberStore(sql, null).list("w", { limit: 200 })).members.map((m) => m.userId)).toEqual(["a"]);
   });
 
   test("a workspace is not created over a membership that exists already", async () => {
@@ -130,7 +135,7 @@ describe("SqlWorkspaceStore", () => {
     await seed(sql, member("a", "editor"));
     await expect(store.create(workspace("w"), "a")).rejects.toThrow(/UNIQUE constraint failed/);
     expect(await store.find("w")).toBeNull();
-    expect(await new SqlMemberStore(sql, null).list("w")).toEqual([member("a", "editor")]);
+    expect((await new SqlMemberStore(sql, null).list("w", { limit: 200 })).members).toEqual([member("a", "editor")]);
   });
 
   test("findMany reads the ones that exist, each once", async () => {
@@ -145,7 +150,7 @@ describe("SqlMemberStore", () => {
   const [a, b, c] = ["a", "b", "c"].map((userId) => member(userId, "owner"));
   const editor = member("e", "editor");
   const byUser = async (store: SqlMemberStore, workspaceId: string) =>
-    (await store.list(workspaceId)).sort((m, n) => m.userId.localeCompare(n.userId));
+    (await store.list(workspaceId, { limit: 200 })).members.sort((m, n) => m.userId.localeCompare(n.userId));
 
   test("an addition leaves a membership that exists already alone", async () => {
     const store = await memberStore(a, b);
@@ -165,7 +170,7 @@ describe("SqlMemberStore", () => {
         : store.updateRole(target, "editor", caller);
       const results = await Promise.all([change(a, by[0], first), change(b, by[1], second)]);
       expect(results.filter(r => r === refusal)).toHaveLength(1);
-      expect((await store.list("w")).filter(m => m.role === "owner")).toHaveLength(1);
+      expect((await store.list("w", { limit: 200 })).members.filter(m => m.role === "owner")).toHaveLength(1);
     }
   });
 
@@ -247,7 +252,7 @@ describe("SqlMemberStore", () => {
 
     expect(await store.find("w", "u2")).toEqual(added);
     expect(await store.find("w", "u3")).toBeNull();
-    expect(await store.list("w")).toEqual([owner, added]);
+    expect((await store.list("w", { limit: 200 })).members).toEqual([owner, added]);
     expect(await store.listForCaller()).toEqual([owner, elsewhere]);
 
     expect(await store.remove(added, owner)).toBe("removed");
@@ -256,13 +261,36 @@ describe("SqlMemberStore", () => {
 });
 
 describe("SqlProjectStore", () => {
+  test.each([
+    ["workspace", { kind: "workspace", workspaceId: "w" }],
+    ["owner", { kind: "created", ownerId: "u", withoutWorkspace: true, memberOf: ["w"] }],
+  ] as const)("project pages seek in the %s index without sorting", async (key, scope) => {
+    const planner = new DatabaseSync(":memory:");
+    for (const { sql } of readMigrations([DOMAIN_MIGRATIONS])) planner.exec(sql);
+    const client = new NodeSqlClient(planner);
+    const asked = vi.spyOn(client, "execute");
+    const store = new SqlProjectStore(client);
+    await store.list(scope, { limit: 2 });
+    await store.list(scope, { limit: 2, cursor: { position: 1, id: "p" } });
+    const plans = asked.mock.calls.map(([sql]) =>
+      planner.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(row => String(row.detail)).join("\n"));
+    for (const plan of plans) {
+      expect(plan).toContain(`SEARCH projects USING INDEX idx_projects_${key}_created`);
+      expect(plan).not.toContain("ORDER BY");
+    }
+    expect(plans[1]).toMatch(/created_at.*</);
+    const indexes = planner.prepare("PRAGMA index_list(projects)").all().map(row => row.name);
+    expect(indexes).not.toContain("idx_projects_" + key);
+    planner.close();
+  });
+
   test("save, find, list by owner and workspace, delete", async () => {
     const store = new SqlProjectStore(db());
     await store.save({ id: "p1", name: "P1", createdAt: 100, updatedAt: 100, ownerId: "u1", workspaceId: "ws1" });
     await store.save({ id: "p2", name: "P2", createdAt: 200, updatedAt: 200, ownerId: "u1", workspaceId: "ws2" });
 
     expect((await store.find("p1"))?.name).toBe("P1");
-    expect((await store.list({ kind: "workspace", workspaceId: "ws1" })).map((p) => p.id)).toEqual(["p1"]);
+    expect((await store.list({ kind: "workspace", workspaceId: "ws1" }, { limit: 2 })).map((p) => p.id)).toEqual(["p1"]);
 
     await store.delete("p1");
     expect(await store.find("p1")).toBeNull();
@@ -275,7 +303,7 @@ describe("SqlProjectStore", () => {
     await store.save({ id: "solo", name: "S", createdAt: 100, updatedAt: 100, ownerId: "u1" });
     await store.save({ id: "other", name: "O", createdAt: 400, updatedAt: 400, ownerId: "u2", workspaceId: "ws1" });
 
-    const created = await store.list({ kind: "created", ownerId: "u1", withoutWorkspace: true, memberOf: ["ws1"] });
+    const created = await store.list({ kind: "created", ownerId: "u1", withoutWorkspace: true, memberOf: ["ws1"] }, { limit: 2 });
     expect(created.map((p) => p.id)).toEqual(["kept", "solo"]);
   });
 });
@@ -318,7 +346,7 @@ describe("SqlMetadataStore", () => {
     expect(page1.items.map((a) => a.id)).toEqual(["a3", "a2"]);
     expect(page1.cursor).toBeDefined();
 
-    const page2 = await store.list({ scope: { kind: "project", projectId: "p1" }, limit: 2, cursor: page1.cursor });
+    const page2 = await store.list({ scope: { kind: "project", projectId: "p1" }, ...paginationQuerySchema.parse({ limit: "2", cursor: page1.cursor }) });
     expect(page2.items.map((a) => a.id)).toEqual(["a1"]);
     expect(page2.cursor).toBeUndefined();
   });
@@ -593,6 +621,30 @@ describe("SqlJobStore", () => {
     }
     const picked = (await store.listRetriable(5_000, 3, 1000)).map((j) => j.id);
     expect(picked.sort()).toEqual(expected.sort());
+  });
+
+  test("a job that is said to start again is one that listRetriable returns, whatever its row holds", async () => {
+    const client = db();
+    const store = new SqlJobStore(client);
+    const types = ["archive-extraction", "integrity-verification", "integrity-backfill"];
+    const counts = [undefined, 0, 1, 7];
+    let rows = 0;
+    const put = (type: string, retryCount: SqlValue, meta: string | object) => client.execute(
+      "INSERT INTO jobs (id, asset_id, type, status, created_at, updated_at, retry_count, session_id, meta) VALUES (?1, 'a1', ?2, 'failed', 1, 1, ?3, 's1', ?4)",
+      [`j${rows++}`, type, retryCount, typeof meta === "string" ? meta : JSON.stringify(meta)],
+    );
+    for (const type of [...types, "unknown"]) for (const retryCount of [0, 4, 5, 6, null, "many"]) for (const restarts of [undefined, 99, 100]) {
+      for (const fileCount of counts) for (const retryFileCount of counts) await put(type, retryCount, { restarts, fileCount, retryFileCount });
+      for (const extractedSize of counts) for (const retryExtractedSize of counts) await put(type, retryCount, { restarts, extractedSize, retryExtractedSize });
+    }
+    for (const value of ["9", [5], {}, true]) await put(types[0], 6, { fileCount: 10, retryFileCount: value });
+    for (const retryCount of [0, 6]) await put(types[0], retryCount, "{broken");
+
+    const restarted = new Set(types) as ReadonlySet<JobType>;
+    const picked = new Set((await store.listRetriable(0, MAX_RETRIES, rows)).map((j) => j.id));
+    const restarting = (await store.list({ limit: rows, scope: { kind: "session", sessionId: "s1" } })).items.filter((j) => toJobResponse(j, restarted).willRetry);
+    expect(restarting.length).toBeGreaterThan(500);
+    expect(restarting.filter((j) => !picked.has(j.id))).toEqual([]);
   });
 
   test("a tried job goes behind the others, unless it changed since it was read", async () => {

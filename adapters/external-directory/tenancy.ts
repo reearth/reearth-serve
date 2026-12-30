@@ -9,7 +9,7 @@ import { DirectoryAuthorizer } from "./authorizer";
 
 const ANONYMOUS_SCOPE: TenantScope = {
   workspaces: { find: async () => null, findMany: async () => [] },
-  members: { find: async () => null, list: async () => [], listForCaller: async () => [] },
+  members: { find: async () => null, list: async () => ({ members: [] }), listForCaller: async () => [] },
   authorizer: { check: async () => false },
   admin: null,
 };
@@ -36,7 +36,7 @@ export class DirectoryTenancy implements Tenancy<UserCaller> {
 }
 
 if (import.meta.vitest) {
-  const { test, expect, describe } = import.meta.vitest;
+  const { test, expect, describe, vi } = import.meta.vitest;
   const { Hono } = await import("hono");
   const { MemoryKeyValue } = await import("../memory/memory-kv");
   const { BearerCredential } = await import("../../core/auth/types");
@@ -45,7 +45,7 @@ if (import.meta.vitest) {
   const { TenancyUnavailableError, UnknownAccountError } = await import("../../core/tenancy/port");
   const { SimpleAuthorizer } = await import("../../core/auth/permissions");
   const { withServiceClients } = await import("../../core/tenancy/service-clients");
-  const { enterCaller, tenancyMiddleware } = await import("../../core/tenancy/middleware");
+  const { enterCaller, tenancyMiddleware, tenancyErrorResponse } = await import("../../core/tenancy/middleware");
   const { accessCtx, authorizeAsset, authorizeProject } = await import("../../core/auth/access");
   type AppEnv = import("../../core/types").AppEnv;
   type ProjectStore = import("../../core/project/repository").ProjectStore;
@@ -190,6 +190,34 @@ if (import.meta.vitest) {
       expect(await upload()).toMatchObject({ ok: true });
       answers["GET /api/workspaces"] = [];
       expect(await upload()).toEqual({ ok: false, reason: "not_found" });
+    });
+
+    test("only a consumed directory error logs the first 20 paths and codes", async () => {
+      const { answers, client } = fakeDirectory();
+      const app = serve(new DirectoryTenancy({ client, kv: new MemoryKeyValue(), realm, memory: identityMemory() }));
+      app.onError((err, c) => tenancyErrorResponse(err, c, true) ?? c.text("unexpected", 500));
+      const members = Array.from({ length: 5000 }, (_, i) => ({ user_id: "private".repeat(40) + i, role: "reader" }));
+      answers["GET /api/workspaces"] = [{ id: "ws1", name: "Team", alias: "team", members }];
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        expect((await app.request("/api/v1/assets/session-asset")).status).toBe(200);
+        await new Promise((resolve) => setTimeout(resolve));
+        expect(log).not.toHaveBeenCalled();
+        const res = await app.request("/api/v1/me");
+        expect(res.status).toBe(503);
+        expect(await res.json()).toMatchObject({ code: "authorization_unavailable" });
+        expect(warn.mock.calls.length).toBe(0);
+        expect(log).toHaveBeenCalledExactlyOnceWith(expect.any(TenancyUnavailableError));
+        const message = log.mock.calls[0][0].message;
+        expect(message).toContain("0.members.0.user_id (too_big)");
+        expect(message).toContain("0.members.19.user_id (too_big), 4980 more");
+        expect(message).not.toContain("private");
+        expect(message.length).toBeLessThan(800);
+      } finally {
+        warn.mockRestore();
+        log.mockRestore();
+      }
     });
 
     test("a failed membership read fails only a request that needs it", async () => {

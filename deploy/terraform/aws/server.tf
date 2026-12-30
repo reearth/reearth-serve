@@ -31,6 +31,7 @@ locals {
       BASE_URL                = "https://${var.domain_name}"
       TRUSTED_PROXY_HOPS      = "1"
       INTERNAL_PORT           = "8789"
+      CLEANUP_SCHEDULED       = "true"
       STOP_TIMEOUT_SECONDS    = "55"
       CONTAINER_CALLBACK_URL  = local.callback_url
       OBJECT_STORE_ENDPOINT   = "https://s3.${local.region}.amazonaws.com"

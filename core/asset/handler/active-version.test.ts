@@ -41,7 +41,9 @@ describe.each([
       f.metadata.assets.delete(ASSET_ID);
       return written;
     };
-    expect((await send(f, VERSION_ID)).status).toBe(404);
+    const res = await send(f, VERSION_ID);
+    expect(res.status).toBe(404);
+    expect(await res.json()).toMatchObject({ code: "asset_not_found", status: res.status });
     expect(f.metadata.assets.has(ASSET_ID)).toBe(false);
   });
 });

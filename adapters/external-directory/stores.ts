@@ -1,3 +1,4 @@
+import type { Page } from "../../core/page";
 import type { Member, Workspace } from "../../shared/api";
 import type { MemberStore } from "../../core/member/repository";
 import type { WorkspaceStore } from "../../core/workspace/repository";
@@ -23,8 +24,10 @@ export class DirectoryMemberStore implements MemberStore {
     return (await this.session.snapshot()).get(workspaceId)?.members.get(userId) ?? null;
   }
 
-  async list(workspaceId: string): Promise<Member[]> {
-    return [...((await this.session.snapshot()).get(workspaceId)?.members.values() ?? [])];
+  async list(workspaceId: string, { cursor }: Page) {
+    if (cursor) return { members: [] };
+    const workspace = (await this.session.snapshot()).get(workspaceId);
+    return { members: [...(workspace?.members.values() ?? [])] };
   }
 
   async listForCaller(): Promise<Member[]> {
@@ -64,8 +67,8 @@ if (import.meta.vitest) {
       expect(await workspaceStore.findMany(["ws1", "ws3"])).toEqual([{ id: "ws1", name: "Team" }]);
       expect(await memberStore.find("ws1", "boss")).toEqual({ workspaceId: "ws1", userId: "boss", role: "owner" });
       expect(await memberStore.find("ws1", "nobody")).toBeNull();
-      expect((await memberStore.list("ws1")).map((m) => m.userId)).toEqual(["me", "boss"]);
-      expect(await memberStore.list("ws3")).toEqual([]);
+      expect((await memberStore.list("ws1", { limit: 1 })).members.map((m) => m.userId)).toEqual(["me", "boss"]);
+      expect(await memberStore.list("ws3", { limit: 1 })).toEqual({ members: [] });
       expect(client.workspacesOf).toHaveBeenCalledOnce();
     });
 

@@ -46,11 +46,11 @@ test("D1 writes a membership only while the roles that were read are still true 
   expect(await store.updateRole(editor, "owner", formerOwner)).toBe("changed");
   expect(await store.remove(owner, owner)).toBe("last_owner");
   expect(await store.updateRole(owner, "viewer", owner)).toBe("last_owner");
-  expect(await store.list("w")).toEqual([owner, editor]);
+  expect((await store.list("w", { limit: 200 })).members).toEqual([owner, editor]);
 
   expect(await store.updateRole(editor, "owner", owner)).toMatchObject({ userId: "b", role: "owner", createdAt: 2 });
   expect(await store.remove(owner, owner)).toBe("removed");
-  expect(await store.list("w")).toMatchObject([{ userId: "b", role: "owner" }]);
+  expect((await store.list("w", { limit: 200 })).members).toMatchObject([{ userId: "b", role: "owner" }]);
 });
 
 test("D1 deletes a workspace with its rows only without projects and while the caller has the role", async () => {
@@ -58,7 +58,7 @@ test("D1 deletes a workspace with its rows only without projects and while the c
   const [store, members, projects, usage] = [
     new SqlWorkspaceStore(sql), new SqlMemberStore(sql, null), new SqlProjectStore(sql), new SqlStorageUsageStore(sql),
   ];
-  const stored = async () => [await store.find("d"), await members.list("d"), await usage.get("workspace:d")];
+  const stored = async () => [await store.find("d"), (await members.list("d", { limit: 200 })).members, await usage.get("workspace:d")];
   const owner: Member = { workspaceId: "d", userId: "a", role: "owner", createdAt: 1, updatedAt: 1 };
   await store.create({ id: "d", name: "D", createdAt: 1, updatedAt: 1 }, "a");
   await usage.increment("workspace:d", 10, 1);

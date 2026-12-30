@@ -20,7 +20,7 @@ function enterService(client: ServiceClient, authorizer: Authorizer): { user: Au
       workspaces: { find: async () => null, findMany: async () => [] },
       members: {
         find: async (workspaceId, id) => memberships.find((m) => m.workspaceId === workspaceId && m.userId === id) ?? null,
-        list: async () => [],
+        list: async () => ({ members: [] }),
         listForCaller: async () => memberships,
       },
       authorizer,

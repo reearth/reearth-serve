@@ -103,11 +103,12 @@ const archiveAsset: AssetMetadata = {
   contentType: "application/zip",
   size: 314_572_800,
   createdAt: CREATED_AT,
-  expiresAt: EXPIRES_AT,
+  access: "public",
+  spa: false,
   type: "archive",
   status: "pending",
   archiveFormat: "zip",
-  jobId: "e41b9d27c06a4f8d",
+  jobId: "8f3a2c1d9b7e4f60",
   sha256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
   integrity: "verified",
   projectId: "p_2b7c9e10",
@@ -116,7 +117,7 @@ const archiveAsset: AssetMetadata = {
 export const assetUploadResultExamples = {
   archive: {
     summary: "Archive queued for extraction",
-    description: "Archives get `status: pending` and a `jobId`; poll `GET /api/v1/jobs/{id}` (or the asset) until `ready`. Its entries are then served at `/files/{id}/{entry path}`.",
+    description: "Use the archive's `jobId` to poll `GET /api/v1/jobs/{id}` until `job.status` is `completed` or your deadline passes. A `failed` job may restart automatically. Check `failedFiles` for missing entries and read extracted files at `/files/{id}/{entry path}`.",
     value: { asset: archiveAsset, url: `${BASE}/files/8f3a2c1d9b7e4f60/city.zip` },
   },
   file: {
@@ -130,9 +131,8 @@ export const assetUploadResultExamples = {
         originalSize: 52_428_800,
         contentEncoding: "gzip",
         createdAt: CREATED_AT,
-        expiresAt: EXPIRES_AT,
-        type: "file",
-        status: "ready",
+        access: "public",
+        spa: false,
         sha256: "4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce",
         integrity: "verified",
         projectId: "p_2b7c9e10",
@@ -206,6 +206,13 @@ if (import.meta.vitest) {
   ] as const)("%s examples parse with their schema", (_, schema, examples) => {
     for (const [name, { value }] of Object.entries(examples)) {
       expect(schema.safeParse(value).success, name).toBe(true);
+    }
+  });
+
+  test("project upload examples show the initial site settings and no expiry", () => {
+    for (const { value } of Object.values(assetUploadResultExamples)) {
+      expect(value.asset).toMatchObject({ projectId: expect.any(String), access: "public", spa: false });
+      expect(value.asset).not.toHaveProperty("expiresAt");
     }
   });
 
