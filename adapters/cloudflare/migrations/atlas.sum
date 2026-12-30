@@ -1,4 +1,4 @@
-h1:nanmvT58+txmhhJE0r9z0OEMn8xE78rxJz87WjURinU=
+h1:IJY8DwxZgQidlVdoodrpxyqMzGIdehGqSnAxyT+o28U=
 0001_create_initial_tables.sql h1:p6iCNMN4ea/PgUSrI+zj/mOPjDJ7EKRQtJfPlSKoBNg=
 0002_add_asset_versions.sql h1:6GmzJOxu3yikrtH76hl6jkXmJtedLiCv//UcO/0xr/4=
 0003_add_cleanup_pending.sql h1:4B9Z1S9FNMjj92hxvj1oh0AvakHenHTHCDkn4RxjFd0=
@@ -23,3 +23,4 @@ h1:nanmvT58+txmhhJE0r9z0OEMn8xE78rxJz87WjURinU=
 0022_upload_holds.sql h1:fRlV5u2TOFK+nRCQ0YfQUE5KHKyxmGDX4jG95bbqQMs=
 0023_asset_list_index.sql h1:z5w9Gsu+n2s8rSleCJ6/H20GroQYQPdjHgzBpP0XNeo=
 0024_event_names.sql h1:IaDMdYP5XIstKBB3Ej2iVuoOVKK+HB/yPnOQhRExbWw=
+0025_finish_event_names.sql h1:8fxXfe2KYzK7zclXTbasIGx/cKXzLOd6jtNbsfGoMDs=

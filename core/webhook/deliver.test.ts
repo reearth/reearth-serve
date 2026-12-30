@@ -44,12 +44,11 @@ function signedWith(sent: Sent, secret: string): boolean {
 
 describe("a delivery", () => {
   test.each([
-    ["asset.access.changed", "asset.access_changed", { from: "public", to: "restricted" }],
-    ["asset.active_version.changed", "asset.active_version_changed", { from: null, to: "0000000000000001" }],
-  ] as const)("a pending %s test and its retry carry the complete sample", async (old, type, change) => {
+    ["asset.access_changed", { from: "public", to: "restricted" }],
+    ["asset.active_version_changed", { from: null, to: "0000000000000001" }],
+  ] as const)("a pending %s test and its retry carry the complete sample", async (type, change) => {
     const owner = await w.addEndpoint("p1", HOOK);
-    await w.service.test(owner, "asset.created");
-    await w.db.execute("UPDATE webhook_deliveries SET event_type = ?1", [old]);
+    await w.service.test(owner, type);
     w.transport.answer = () => ({ status: 500, retryAfter: null });
     await deliverDue(w.deps, BUDGET);
     const [row] = await deliveries();
