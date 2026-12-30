@@ -62,6 +62,51 @@ test.each([
   expect(problem).toMatchObject({ errors: [{ code }] });
 });
 
+describe("X-Filename on direct uploads", () => {
+  test.each([
+    ["%E6%9D%B1%e4%ba%ac.txt", "東京.txt"], ["100%25.txt", "100%.txt"], ["a%2520b.txt", "a%20b.txt"],
+    ["a%20b.txt", "a b.txt"], ["a b.txt", "a b.txt"], ["a+b.txt", "a+b.txt"], ["%20edge%20", " edge "],
+    ["%252F", "%2F"], ["%E2%80%8Fname.txt", "\u200fname.txt"], ["a%23%3F.txt", "a#?.txt"],
+    ["x".repeat(255), "x".repeat(255)], ["%E6%9D%B1".repeat(255), "東".repeat(255)],
+  ])("stores the filename after one decode (case %#)", async (header, name) => {
+    const created = await upload("/api/v1/assets", bytes("first"), header);
+    expect(created.status).toBe(201);
+    const { asset, url } = await created.json() as { asset: { id: string; filename: string }; url: string };
+    const next = await upload(`/api/v1/assets/${asset.id}`, bytes("next"), header);
+    expect(next.status).toBe(201);
+    const { version, url: nextUrl } = await next.json() as { version: { id: string; filename: string }; url: string };
+    expect([asset.filename, version.filename], header).toEqual([name, name]);
+    const root = `assets/${asset.id}`;
+    const { keys } = await storage().list(root + "/");
+    expect(keys).toContain(`${root}/${name}`);
+    expect(keys).toContain(`${root}/v/${version.id}/${name}`);
+    const path = `/files/${asset.id}/${encodeURIComponent(name)}`;
+    for (const link of [url, nextUrl]) expect(new URL(link).pathname).toBe(path);
+    if (name === "%2F") expect((await get(path)).status).toBe(400);
+    const file = await get(name === "%2F" ? `/files/${asset.id}` : path);
+    expect(file.headers.get("Content-Disposition")).toContain(`filename="${encodeURIComponent(name)}"`);
+    expect(await file.text()).toBe("next");
+  });
+
+  test("rejects malformed encodings and unsafe decoded names before storing bytes", async () => {
+    const { asset } = await (await upload("/api/v1/assets", bytes("first"), "one.txt")).json() as { asset: { id: string } };
+    const before = storage().size;
+    const invalid = [
+      "", "%", "a%2", "100%.txt", "%C0%AF", "%ED%A0%80", "raw\x80", "raw\xff", "%00", "%0a", "%7F",
+      "..%2Fx", "a%2fb", "a%5Cb", "%2e", "%2e%2E", "a".repeat(256), "%C3%A9".repeat(256),
+    ];
+    for (const path of ["/api/v1/assets", `/api/v1/assets/${asset.id}`]) {
+      for (const header of invalid) {
+        const res = await upload(path, bytes("x"), header);
+        expect(res.status, header).toBe(400);
+        const problem = await expectProblem(res, 400, "invalid_request", "X-Filename");
+        expect(problem).toMatchObject({ errors: [{ code: header ? "invalid_format" : "invalid_type" }] });
+      }
+    }
+    expect(storage().size).toBe(before);
+  });
+});
+
 test.each(["1", "3"])("two bytes do not match Content-Length %s", async (length) => {
   const res = await upload("/api/v1/assets", bytes("ab"), "a.txt", { "Content-Length": length });
   await expectProblem(res, 400, "content_length_mismatch");

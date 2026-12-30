@@ -45,17 +45,26 @@ By default, `upload` and `asset create` print only the URLs. With `--json`, the 
 ### Upload a file (API)
 
 ```bash
-curl -X POST http://localhost:5173/api/v1/assets \
+curl -i -X POST http://localhost:5173/api/v1/assets \
   -H "Content-Type: application/geo+json" \
   -H "X-Filename: myfile.geojson" \
   -H "Content-Length: $(wc -c < myfile.geojson)" \
   --data-binary @myfile.geojson
 ```
 
+For direct uploads of assets and versions, percent-encode the UTF-8 filename once in `X-Filename`. Send `東京.txt` as `%E6%9D%B1%E4%BA%AC.txt`, a space as `%20`, and a literal `%` as `%25`. The server decodes once and returns 400 for malformed encoding or an invalid name. Upload sessions still take the original filename in JSON.
+
+**Breaking change.** Update the server first and all direct upload clients the same day. Raw non-ASCII names and malformed escapes return 400. An old client that sends `a%20b.txt` gets `a b.txt`.
+
+Named URLs reject filenames containing the literal text `%2F`, so `file cp` and `file sync` cannot fetch them. Only single files can use `/files/{id}` instead.
+
 When calling with `Authorization: Bearer <jwt>`, add
 `X-Project-Id: <projectId>` — authenticated uploads must be project-scoped
 and the caller needs `create_asset` on that project (see [Authorization](#authorization)). Anonymous
-(demo-mode) uploads omit both headers and are tracked by `X-Session-Id`.
+(demo-mode) uploads omit both headers and are tracked by `X-Session-Id`. Read
+that ID from the response headers of the first upload, which `-i` prints, and
+keep it secret. Send it in `X-Session-Id` on later requests. Response bodies for
+assets and versions do not include it.
 
 **Asset and version responses.** Unset fields are left out, including in `currentVersion`. A missing `expiresAt` means the asset never expires. A missing `activeVersionId` means no version is pinned. Values inside `userMeta` stay as sent, including `null`.
 
@@ -142,6 +151,7 @@ SSR on Node is out of scope, and any other path returns 404 saying so.
 | `BASE_URL` | `http://localhost:$PORT` | Public base URL used in generated file links |
 | `SQLITE_PATH` | `:memory:` | SQLite database file; in-memory by default. A file survives restarts: each boot applies only pending migrations and refuses to start if an applied one was edited (ADR-020). A file created before the ledger is refused; recreate it |
 | `INTERNAL_API_SECRET` | (unset) | Shared secret for `/api/internal/*`, except the erasure route, and for `POST /internal/cron`; unset ⇒ both refuse every request |
+| `CLEANUP_SCHEDULED` | (unset) | `"true"` when something calls `POST /internal/cron` regularly, which the server cannot see. Failed jobs then answer `willRetry: true` while the server will start them again. Unset, `"false"`, or no `INTERNAL_API_SECRET` ⇒ always `false`, also when a cron does start jobs again. Any other value fails at startup. The files in `deploy/` set it. On Cloudflare it is a `[vars]` entry in `wrangler.toml`, any other value counts as unset, and the secret needs at least 32 characters |
 | `EVENT_ERASURE_SECRET` | (unset) | Secret of `POST /api/internal/events/erasures` alone (ADR-007 §3): 32 characters or more, and not the value of `INTERNAL_API_SECRET`. Unset, too short or the same ⇒ that route answers 503 |
 | `SIGNING_SECRET` | (unset) | HMAC key for the password cookie of protected sites (ADR-013 B7); at least 32 random characters. Unset or shorter ⇒ protected assets answer 503, setting password protection returns 501, and a GCS access token is refused |
 | `CREDENTIALED_ORIGINS` | (unset) | Comma-separated exact origins, besides Serve's own, whose pages may read a protected file with the visitor's cookie; an entry with a path, a wildcard or `null` fails at startup |
@@ -184,6 +194,9 @@ operator does. One tick (event expiry and webhook upkeep, cleanup, both queue dr
 curl -X POST -H "Authorization: Bearer $INTERNAL_API_SECRET" \
   http://localhost:8788/internal/cron
 ```
+
+When something runs it regularly, set `CLEANUP_SCHEDULED=true`. Otherwise
+`willRetry` is `false` for every failed job.
 
 `npm run check:node` checks the settings without starting the server. The process
 makes thumbnails of images up to `THUMBNAIL_MAX_MEGAPIXELS` (default `16`) itself.
@@ -327,7 +340,7 @@ For an asset's `expiresAt`, send `null` for never or a positive whole number of 
 
 **Job responses.** Job details, retry, and extraction return `{"job": ...}`. The list returns `{"jobs": [...]}` with a `cursor` when another page is available. All job times, including `lastRun.startedAt`, are Unix milliseconds. Empty fields are omitted. Pending and running jobs omit `error`, `completedAt`, and `lastRun.endedAt`. A failed job can include one short reason in `error`.
 
-To wait for extraction, poll `GET /api/v1/jobs/{id}` with the archive's `jobId` until `job.status` is `completed` or your deadline passes. Check `failedFiles` for missing entries. A `failed` job can restart automatically or by hand. A late report can still complete an extraction. Neither `failed` nor `retryCount` proves that a failure is final.
+To wait for extraction, poll `GET /api/v1/jobs/{id}` with the archive's `jobId` until `job.status` is `completed`, until it is `failed` with `willRetry: false`, or until your deadline passes. Check `failedFiles` for missing entries. `willRetry` is only on failed jobs. `true` means that the server will start the job again by itself, usually within about ten minutes. `false` means that the server does not promise to start it again. The job can still change after `false`: the server or somebody else can start it again, and a late report can complete an extraction. An older server does not send the field, so keep your deadline there. `retryCount` does not tell you whether a failure is final.
 
 The OpenAPI document also covers file delivery (`/files/{id}/{path}`, marked `security: []`) and declares the `bearerAuth` / `X-Session-Id` security schemes.
 
@@ -789,6 +802,8 @@ Use `asset.access_changed` and `asset.active_version_changed` in event and webho
 For files stored with gzip, sync can skip an unchanged gzip tile when the listing includes a verified SHA-256 and a matching MD5. Without a verified SHA-256, it downloads the tile every time. A single file can also download every time if its MD5 describes the compressed bytes.
 
 With a nonempty listing, `file sync --delete` removes extra local files. After the downloads, it keeps listed files and all hard links to them. A replacement is a new file, so a hard link to the old one can be removed. All symbolic links stay, even dangling ones, but an unlisted link does not protect its target.
+
+Before downloading files, `file sync` and `file cp -r` check that each local path points below the destination folder. If the check rejects a name, the command stops with an error that shows the name and leaves the folder unchanged. Existing symbolic links are still followed.
 
 Before fetching the list, `--delete` refuses an empty destination argument. It also refuses if a symbolic link before `..` makes it unclear which folder is meant and at least one of the two folders exists. Give the folder directly, or use `.` for the current directory.
 

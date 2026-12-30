@@ -22,6 +22,7 @@ import { open } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
 import { decodeJwt } from "jose";
 import { isCompressiblePath } from "@reearth/compressible";
+import { filenameHeader } from "../shared/filename-header";
 import { PATHS } from "../shared/paths";
 import type {
   AssetMetadata, AssetUploadResult, AssetVersion, ErrorCode, MultipartUploadResult, PresignedUploadResult, UploadEncoding,
@@ -125,7 +126,7 @@ async function postDirect(endpoint: string, path: string, p: Payload, caller: Ca
   const headers: Record<string, string> = {
     "Content-Type": p.contentType,
     "Content-Length": String(p.data.byteLength),
-    "X-Filename": p.fileName,
+    ...filenameHeader(p.fileName),
     "X-Content-SHA256": p.sha256,
     ...(await caller()),
   };

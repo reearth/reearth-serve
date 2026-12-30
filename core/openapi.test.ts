@@ -361,6 +361,14 @@ describe("OpenAPI document", () => {
     expect(op.responses).toHaveProperty("404");
   });
 
+  test("the operations that start an anonymous session declare X-Session-Id on 201, and no others do", async () => {
+    const { paths } = await loadSpec();
+    const declaring = Object.entries(paths).flatMap(([path, ops]) => Object.entries(ops)
+      .filter(([, op]) => (op.responses["201"] as { headers?: Record<string, unknown> } | undefined)?.headers?.["X-Session-Id"])
+      .map(([method]) => `${method.toUpperCase()} ${path}`));
+    expect(declaring.sort()).toEqual(["POST /api/v1/assets", "POST /api/v1/assets/uploads"]);
+  });
+
   test("upload routes share one schema per header enum", async () => {
     // oapi-codegen generates one Go type per inline enum per route; a $ref'd
     // schema gives both routes the same ContentEncoding / XSkipExtraction.

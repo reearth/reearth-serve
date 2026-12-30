@@ -11,14 +11,14 @@ import { assetUploadResultExamples } from "../../openapi-examples";
 import { uploadResultResponseSchema } from "../../../shared/openapi";
 import { BLOB_UNAVAILABLE_MESSAGE } from "../../blob/usecase";
 import { uploadErrorResponse } from "./errors";
-import { contentEncodingHeaderParam, contentLengthHeaderParam, contentSha256HeaderParam, filenameHeaderParam, jsonError, jsonResponse, originalSizeHeaderParam, projectIdHeaderParam, skipExtractionHeaderParam, uploadCapacityDescription } from "../../openapi";
+import { contentEncodingHeaderParam, contentLengthHeaderParam, contentSha256HeaderParam, filenameHeaderParam, jsonError, jsonResponse, originalSizeHeaderParam, projectIdHeaderParam, skipExtractionHeaderParam, startedSessionHeaders, uploadCapacityDescription } from "../../openapi";
 
 export function registerUploadRoute(app: Hono<AppEnv>) {
   app.post("/",
     describeRoute({
       tags: ["Assets"],
       summary: "Upload a file (direct streaming)",
-      description: "Upload a file using streaming body. Set filename via X-Filename header.",
+      description: "Stream the file in the request body. Send its percent-encoded UTF-8 name in X-Filename.",
       parameters: [
         filenameHeaderParam,
         contentLengthHeaderParam,
@@ -34,7 +34,7 @@ export function registerUploadRoute(app: Hono<AppEnv>) {
         content: { "*/*": { schema: { type: "string", format: "binary" } } },
       },
       responses: {
-        201: jsonResponse("Upload result", uploadResultResponseSchema, assetUploadResultExamples),
+        201: { ...jsonResponse("Upload result", uploadResultResponseSchema, assetUploadResultExamples), headers: startedSessionHeaders },
         400: jsonError("Invalid headers or body (`invalid_request`), missing X-Project-Id (`project_required`), wrong body length (`content_length_mismatch`), or invalid gzip data (`not_gzip`)"),
         401: jsonError("Anonymous upload disabled, or invalid token / session ID"),
         404: jsonError("Project not found"),

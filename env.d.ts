@@ -51,6 +51,8 @@ interface Env {
   CREDENTIALED_ORIGINS?: string;
   // Extraction settings
   EXTRACTION_STUCK_THRESHOLD_SECONDS?: string;
+  // "true" where a cron trigger runs the cleanup. Failed jobs then say whether they start again.
+  CLEANUP_SCHEDULED?: string;
   // "true" stores uploads by hash (ADR-017, Rollout). Unset: off, and a
   // rollback to a release from before ADR-017 is safe.
   BLOB_STORAGE_ENABLED?: string;
