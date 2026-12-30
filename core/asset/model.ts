@@ -46,6 +46,8 @@ interface AssetLedgerFields extends StorageFields {
    * The row's file fields then describe bytes that no longer exist.
    */
   originalDeleted?: boolean;
+  /** The anonymous session that owns the asset. Its ID is a credential, so responses drop it. */
+  sessionId?: string;
 }
 
 export type AssetVersion = ApiAssetVersion & StorageFields;
