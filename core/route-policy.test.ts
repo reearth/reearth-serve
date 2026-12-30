@@ -8,8 +8,7 @@ import { SignJWT, type JWTVerifyGetKey } from "jose";
 import * as access from "./auth/access";
 import { MAX_BODY_BYTES } from "./body-limit";
 import { encodeEventCursor } from "./event/cursor";
-import { problemMiddleware } from "./error-bridge";
-import { checkApiErrors, expectProblem as expectHttpProblem, withDetail } from "./errors.testing";
+import { checkApiErrors, expectRegisteredProblem, expectProblem as expectHttpProblem, withDetail } from "./errors.testing";
 import { admitOnly, AdmittedAuthorizer } from "./tenancy/admitted";
 import { createApp, siteApp } from "./app";
 import { gcsApp } from "./compat/gcs/app";
@@ -203,7 +202,9 @@ async function send(app: Hono<never>, call: Call): Promise<Response> {
     headers: { ...(json && { "Content-Type": "application/json" }), ...(call.host && { Host: call.host }), ...call.headers },
     body: call.body === undefined ? undefined : json ? JSON.stringify(call.body) : call.body as string,
   });
-  return { status: res.status, headers: Object.fromEntries(res.headers), text: await res.text() };
+  const text = await res.text();
+  if (res.status >= 400 && call.path.startsWith("/api/v1/")) expectRegisteredProblem(res, JSON.parse(text), call.path);
+  return { status: res.status, headers: Object.fromEntries(res.headers), text };
 }
 
 function appsFor(deps: Deps): Record<Surface, Hono<never>> {
@@ -987,7 +988,6 @@ describe("REST request validation", () => {
 
   test.each(validators)("$route rejects an invalid $target", async ({ handler, target, route }) => {
     const app = new Hono<AppEnv>();
-    app.use("*", problemMiddleware);
     app.post("/", handler, (c) => c.body(null, 204));
     const res = await app.request("/?limit=x&limit=y&prefix=x&prefix=y&workspaceId=x&workspaceId=y", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: "[]",
