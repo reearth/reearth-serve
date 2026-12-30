@@ -156,7 +156,7 @@ describe.each(["asset", "version"] as const)("X-Original-Size and Content-Encodi
     return result[kind];
   }
 
-  test.each(["123abc", "-1", "+5", "1.5", "1e3", "9007199254740992", "9223372036854775808"])(
+  test.each(["123abc", "-1", "+5", "1.5", "1e3", "500, 500", "9007199254740992", "9223372036854775808"])(
     "refuses X-Original-Size %s before reading the file", async (size) => {
       const { res, touched } = await send({ "Content-Encoding": "gzip", "X-Original-Size": size });
       expect(touched).toEqual(NOTHING);
@@ -180,7 +180,7 @@ describe.each(["asset", "version"] as const)("X-Original-Size and Content-Encodi
     expect(stored.originalSize).toBe(originalSize);
   });
 
-  test.each(["br", "x-gzip", "unknown", "gzip, br"])("refuses Content-Encoding %s before reading the file", async (encoding) => {
+  test.each(["br", "x-gzip", "unknown", "gzip, br", "gzip, gzip"])("refuses Content-Encoding %s before reading the file", async (encoding) => {
     const { res, touched } = await send({ "Content-Encoding": encoding });
     expect(touched).toEqual(NOTHING);
     expect(res.headers.has("X-Session-Id")).toBe(false);
@@ -208,8 +208,8 @@ describe.each(["asset", "version"] as const)("X-Original-Size and Content-Encodi
     const id = asset?.id ?? path.split("/").at(-1);
     const list = await get(`/api/v1/assets/${id}/files`);
     const entry = await get(`/files/${id}/data/a.json`);
-    const paths = (await list.text()).split('"').filter((_, i, parts) => parts[i - 2] === "path");
-    return { fields: Object.keys(version ?? asset!).sort(), list: [list.status, ...paths], entry: [entry.status, await entry.text()] };
+    const lines = (await list.text()).trim().split("\n").map((line) => JSON.parse(line) as { path?: string });
+    return { fields: Object.keys(version ?? asset!).sort(), list: [list.status, ...lines.flatMap((line) => line.path ?? [])], entry: [entry.status, await entry.text()] };
   }
 
   test.each(["identity", "Identity"])("a zip sent with Content-Encoding %s reads like one sent without it", async (encoding) => {
