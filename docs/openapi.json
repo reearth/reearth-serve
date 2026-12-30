@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Serve API",
-    "description": "Spatial Data Delivery API. Except for health and documentation, /api/v1 rejects unknown query parameters and rejects If-Match and Idempotency-Key on writes with 400 invalid_request. For lists other than events, pass each returned cursor with the same filters until a response omits it. Follow this rule even for lists that fit on one page today. Rows added or deleted between requests may appear or be missing.",
+    "description": "Spatial Data Delivery API. Except for health and documentation, /api/v1 rejects unknown query parameters and rejects If-Match and Idempotency-Key on writes with 400 invalid_request. Response fields marked with x-extensible-enum can gain new values, so clients must accept values they do not recognize. For lists other than events, pass each returned cursor with the same filters until a response omits it. Follow this rule even for lists that fit on one page today. Rows added or deleted between requests may appear or be missing.",
     "version": "1.0.0"
   },
   "servers": [
@@ -78,33 +78,23 @@
     "schemas": {
       "AssetType": {
         "type": "string",
-        "enum": [
+        "x-extensible-enum": [
           "file",
           "archive"
-        ],
-        "x-enum-varnames": [
-          "AssetTypeFile",
-          "AssetTypeArchive"
         ]
       },
       "AssetStatus": {
         "type": "string",
-        "enum": [
+        "x-extensible-enum": [
           "pending",
           "ready",
           "extracting",
           "failed"
-        ],
-        "x-enum-varnames": [
-          "AssetStatusPending",
-          "AssetStatusReady",
-          "AssetStatusExtracting",
-          "AssetStatusFailed"
         ]
       },
       "ArchiveFormat": {
         "type": "string",
-        "enum": [
+        "x-extensible-enum": [
           "zip",
           "tar",
           "tar.gz",
@@ -112,29 +102,15 @@
           "tar.xz",
           "tar.zst",
           "7z"
-        ],
-        "x-enum-varnames": [
-          "ArchiveFormatZip",
-          "ArchiveFormatTar",
-          "ArchiveFormatTarGz",
-          "ArchiveFormatTarBz2",
-          "ArchiveFormatTarXz",
-          "ArchiveFormatTarZst",
-          "ArchiveFormat7z"
         ]
       },
       "FailureClass": {
         "description": "Impact of the failure. Only present on failed jobs.",
         "type": "string",
-        "enum": [
+        "x-extensible-enum": [
           "missing-feature",
           "slower-reads",
           "rejected-version"
-        ],
-        "x-enum-varnames": [
-          "FailureClassMissingFeature",
-          "FailureClassSlowerReads",
-          "FailureClassRejectedVersion"
         ]
       },
       "AssetAccess": {
@@ -152,28 +128,18 @@
       },
       "Integrity": {
         "type": "string",
-        "enum": [
+        "x-extensible-enum": [
           "verified",
           "pending",
           "failed"
-        ],
-        "x-enum-varnames": [
-          "IntegrityVerified",
-          "IntegrityPending",
-          "IntegrityFailed"
         ]
       },
       "JobType": {
         "type": "string",
-        "enum": [
+        "x-extensible-enum": [
           "archive-extraction",
           "integrity-verification",
           "integrity-backfill"
-        ],
-        "x-enum-varnames": [
-          "JobTypeArchiveExtraction",
-          "JobTypeIntegrityVerification",
-          "JobTypeIntegrityBackfill"
         ]
       },
       "ContentEncoding": {
@@ -207,17 +173,11 @@
       },
       "ErrorCode": {
         "type": "string",
-        "enum": [
+        "x-extensible-enum": [
           "checksum_mismatch",
           "upload_under_verification",
           "verification_stopped",
           "blob_unavailable"
-        ],
-        "x-enum-varnames": [
-          "ErrorCodeChecksumMismatch",
-          "ErrorCodeUploadUnderVerification",
-          "ErrorCodeVerificationStopped",
-          "ErrorCodeBlobUnavailable"
         ]
       },
       "Role": {
@@ -233,6 +193,15 @@
           "RoleAdmin",
           "RoleEditor",
           "RoleViewer"
+        ]
+      },
+      "RoleValue": {
+        "type": "string",
+        "x-extensible-enum": [
+          "owner",
+          "admin",
+          "editor",
+          "viewer"
         ]
       },
       "Workspace": {
@@ -282,7 +251,7 @@
             "type": "string"
           },
           "role": {
-            "$ref": "#/components/schemas/Role"
+            "$ref": "#/components/schemas/RoleValue"
           },
           "createdAt": {
             "description": "Milliseconds since the epoch. Absent when an external directory keeps no timestamp.",
@@ -436,7 +405,7 @@
               },
               "format": {
                 "type": "string",
-                "enum": [
+                "x-extensible-enum": [
                   "tar",
                   "tar.gz",
                   "pack"
@@ -464,7 +433,7 @@
             "properties": {
               "skipped": {
                 "type": "string",
-                "enum": [
+                "x-extensible-enum": [
                   "small",
                   "too-large"
                 ]
@@ -498,17 +467,11 @@
       },
       "ThumbnailSize": {
         "type": "string",
-        "enum": [
+        "x-extensible-enum": [
           "xs",
           "sm",
           "md",
           "lg"
-        ],
-        "x-enum-varnames": [
-          "ThumbnailSizeXs",
-          "ThumbnailSizeSm",
-          "ThumbnailSizeMd",
-          "ThumbnailSizeLg"
         ]
       },
       "Thumbnails": {
@@ -673,6 +636,14 @@
           "createdAt"
         ]
       },
+      "AssetAccessValue": {
+        "type": "string",
+        "x-extensible-enum": [
+          "public",
+          "password",
+          "restricted"
+        ]
+      },
       "Asset": {
         "type": "object",
         "properties": {
@@ -749,7 +720,7 @@
             "type": "number"
           },
           "access": {
-            "$ref": "#/components/schemas/AssetAccess"
+            "$ref": "#/components/schemas/AssetAccessValue"
           },
           "spa": {
             "type": "boolean"
@@ -864,6 +835,13 @@
           "SiteHostKindCustom"
         ]
       },
+      "SiteHostKindValue": {
+        "type": "string",
+        "x-extensible-enum": [
+          "subdomain",
+          "custom"
+        ]
+      },
       "SiteHost": {
         "type": "object",
         "properties": {
@@ -880,7 +858,7 @@
             "type": "string"
           },
           "kind": {
-            "$ref": "#/components/schemas/SiteHostKind"
+            "$ref": "#/components/schemas/SiteHostKindValue"
           },
           "previews": {
             "type": "boolean"
@@ -895,9 +873,17 @@
             ]
           },
           "certificateStatus": {
-            "type": [
-              "string",
-              "null"
+            "anyOf": [
+              {
+                "type": "string",
+                "x-extensible-enum": [
+                  "pending",
+                  "active"
+                ]
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "disabledAt": {
@@ -1066,7 +1052,7 @@
           },
           "status": {
             "type": "string",
-            "enum": [
+            "x-extensible-enum": [
               "pending",
               "running",
               "completed",
@@ -1378,6 +1364,98 @@
           "urlTemplate"
         ]
       },
+      "ProblemCode": {
+        "type": "string",
+        "description": "Only codes listed in x-error-codes are stable. New codes can appear.",
+        "x-extensible-enum": [
+          "project_required",
+          "content_length_mismatch",
+          "not_gzip",
+          "asset_password_protected",
+          "asset_not_archive",
+          "asset_without_project",
+          "already_extracted",
+          "original_deleted",
+          "concurrent_change",
+          "last_usable_version",
+          "extraction_in_progress",
+          "storage_capacity_exceeded",
+          "declared_size_exceeded",
+          "presigned_uploads_unavailable",
+          "delivery_tokens_unavailable",
+          "password_protection_unavailable",
+          "upload_cancel_unconfirmed",
+          "workspace_required",
+          "project_not_empty",
+          "workspace_not_empty",
+          "member_exists",
+          "last_owner",
+          "managed_externally",
+          "not_for_service_clients",
+          "job_completed",
+          "nothing_to_run",
+          "rate_limited",
+          "thumbnails_unavailable",
+          "thumbnail_unsupported",
+          "source_missing",
+          "thumbnail_queue_unavailable",
+          "limit_reached",
+          "name_taken",
+          "cursor_ahead",
+          "webhooks_unavailable",
+          "webhook_url_refused",
+          "webhook_disabled",
+          "host_lookup_failed",
+          "unknown_upstream",
+          "bucket_not_empty",
+          "bucket_without_upstream",
+          "project_without_workspace",
+          "storage_api_unavailable",
+          "site_hosts_unavailable",
+          "name_invalid",
+          "name_reserved",
+          "name_released",
+          "domain_not_verified",
+          "previews_unavailable",
+          "not_custom_domain",
+          "authentication_required",
+          "invalid_token",
+          "unknown_account",
+          "invalid_session",
+          "permission_denied",
+          "address_blocked",
+          "asset_not_found",
+          "version_not_found",
+          "upload_not_found",
+          "project_not_found",
+          "workspace_not_found",
+          "member_not_found",
+          "job_not_found",
+          "host_not_found",
+          "webhook_not_found",
+          "bucket_not_found",
+          "credential_not_found",
+          "storage_quota_exceeded",
+          "authorization_unavailable",
+          "invalid_parts",
+          "checksum_mismatch",
+          "upload_under_verification",
+          "verification_stopped",
+          "blob_unavailable",
+          "route_not_found",
+          "method_not_allowed",
+          "invalid_json",
+          "invalid_request",
+          "body_incomplete",
+          "body_timeout",
+          "body_too_large",
+          "unsupported_media_type",
+          "server_busy",
+          "internal_error",
+          "files_not_ready",
+          "files_not_readable"
+        ]
+      },
       "Problem": {
         "type": "object",
         "properties": {
@@ -1390,8 +1468,7 @@
             "maximum": 9007199254740991
           },
           "code": {
-            "type": "string",
-            "description": "Only codes listed in x-error-codes are stable. New codes can appear."
+            "$ref": "#/components/schemas/ProblemCode"
           },
           "detail": {
             "type": "string"
@@ -1697,7 +1774,7 @@
                   "type": "number"
                 },
                 "role": {
-                  "$ref": "#/components/schemas/Role"
+                  "$ref": "#/components/schemas/RoleValue"
                 }
               },
               "required": [
@@ -1832,8 +1909,7 @@
             "maximum": 9007199254740991
           },
           "code": {
-            "type": "string",
-            "description": "Only codes listed in x-error-codes are stable. New codes can appear."
+            "$ref": "#/components/schemas/ProblemCode"
           },
           "detail": {
             "type": "string"
@@ -1966,6 +2042,13 @@
           "CompatStripRuleSkipTop"
         ]
       },
+      "CompatStripRuleValue": {
+        "type": "string",
+        "x-extensible-enum": [
+          "none",
+          "skip-top"
+        ]
+      },
       "CompatMountRule": {
         "type": "object",
         "properties": {
@@ -1978,7 +2061,7 @@
             "maximum": 8
           },
           "strip": {
-            "$ref": "#/components/schemas/CompatStripRule"
+            "$ref": "#/components/schemas/CompatStripRuleValue"
           }
         },
         "required": [
@@ -2012,6 +2095,14 @@
           "CompatProtocolS3"
         ]
       },
+      "CompatObjectAccessValue": {
+        "type": "string",
+        "description": "The access a new object in the bucket gets when its write names no ACL. Applied when the object is created: changing it never changes an existing object.",
+        "x-extensible-enum": [
+          "public",
+          "restricted"
+        ]
+      },
       "CompatBucket": {
         "type": "object",
         "properties": {
@@ -2035,7 +2126,7 @@
             "type": "number"
           },
           "defaultObjectAccess": {
-            "$ref": "#/components/schemas/CompatObjectAccess"
+            "$ref": "#/components/schemas/CompatObjectAccessValue"
           },
           "upstream": {
             "description": "The operator's upstream profile that is read for a key this bucket has nothing under.",
@@ -2345,6 +2436,14 @@
         ],
         "description": "A key file for `gcs`, an access key for `s3`."
       },
+      "CompatProtocolValue": {
+        "type": "string",
+        "description": "The API a credential signs for: the GCS-compatible one or the S3-compatible one.",
+        "x-extensible-enum": [
+          "gcs",
+          "s3"
+        ]
+      },
       "CompatCredential": {
         "type": "object",
         "properties": {
@@ -2358,10 +2457,10 @@
             "type": "string"
           },
           "role": {
-            "$ref": "#/components/schemas/Role"
+            "$ref": "#/components/schemas/RoleValue"
           },
           "protocol": {
-            "$ref": "#/components/schemas/CompatProtocol"
+            "$ref": "#/components/schemas/CompatProtocolValue"
           },
           "clientEmail": {
             "description": "The service account of a `gcs` credential; null for an `s3` one.",
@@ -2465,21 +2564,16 @@
       },
       "WebhookDisabledReason": {
         "type": "string",
-        "enum": [
+        "description": "`manual`: turned off through the API. `failures`: 50 failed attempts in a row over at least 24 hours. `gone`: the receiver answered 410.",
+        "x-extensible-enum": [
           "manual",
           "failures",
           "gone"
-        ],
-        "description": "`manual`: turned off through the API. `failures`: 50 failed attempts in a row over at least 24 hours. `gone`: the receiver answered 410.",
-        "x-enum-varnames": [
-          "WebhookDisabledReasonManual",
-          "WebhookDisabledReasonFailures",
-          "WebhookDisabledReasonGone"
         ]
       },
       "WebhookDeliveryError": {
         "type": "string",
-        "enum": [
+        "x-extensible-enum": [
           "http_status",
           "redirect",
           "timeout",
@@ -2494,35 +2588,14 @@
           "event_missing",
           "secret_unavailable",
           "project_limit"
-        ],
-        "x-enum-varnames": [
-          "WebhookDeliveryErrorHttpStatus",
-          "WebhookDeliveryErrorRedirect",
-          "WebhookDeliveryErrorTimeout",
-          "WebhookDeliveryErrorDns",
-          "WebhookDeliveryErrorRefusedAddress",
-          "WebhookDeliveryErrorRefusedUrl",
-          "WebhookDeliveryErrorConnection",
-          "WebhookDeliveryErrorTls",
-          "WebhookDeliveryErrorLeaseExpired",
-          "WebhookDeliveryErrorExpired",
-          "WebhookDeliveryErrorEndpointDisabled",
-          "WebhookDeliveryErrorEventMissing",
-          "WebhookDeliveryErrorSecretUnavailable",
-          "WebhookDeliveryErrorProjectLimit"
         ]
       },
       "WebhookDeliveryKind": {
         "type": "string",
-        "enum": [
+        "x-extensible-enum": [
           "event",
           "replay",
           "test"
-        ],
-        "x-enum-varnames": [
-          "WebhookDeliveryKindEvent",
-          "WebhookDeliveryKindReplay",
-          "WebhookDeliveryKindTest"
         ]
       },
       "WebhookDeliveryStatus": {
@@ -2614,6 +2687,40 @@
           "updatedAt"
         ]
       },
+      "EventTypeValue": {
+        "type": "string",
+        "x-extensible-enum": [
+          "asset.created",
+          "asset.updated",
+          "asset.deleted",
+          "asset.status_changed",
+          "asset.access_changed",
+          "asset.active_version_changed",
+          "asset.version.created",
+          "asset.version.updated",
+          "asset.version.status_changed",
+          "asset.version.deleted",
+          "site_host.claimed",
+          "site_host.verified",
+          "site_host.disabled",
+          "site_host.enabled",
+          "site_host.previews_changed",
+          "site_host.released",
+          "webhook.created",
+          "webhook.updated",
+          "webhook.disabled",
+          "webhook.deleted"
+        ]
+      },
+      "WebhookDeliveryStatusValue": {
+        "type": "string",
+        "description": "`failed` is final: no attempt is left. A failed attempt that will be repeated is `pending`.",
+        "x-extensible-enum": [
+          "pending",
+          "succeeded",
+          "failed"
+        ]
+      },
       "WebhookDelivery": {
         "type": "object",
         "properties": {
@@ -2625,7 +2732,7 @@
             "type": "string"
           },
           "eventType": {
-            "$ref": "#/components/schemas/EventType"
+            "$ref": "#/components/schemas/EventTypeValue"
           },
           "kind": {
             "$ref": "#/components/schemas/WebhookDeliveryKind"
@@ -2635,7 +2742,7 @@
             "description": "0 for the first delivery of an event to this endpoint, then 1, 2 and so on."
           },
           "status": {
-            "$ref": "#/components/schemas/WebhookDeliveryStatus"
+            "$ref": "#/components/schemas/WebhookDeliveryStatusValue"
           },
           "attempts": {
             "type": "number"
@@ -2881,7 +2988,10 @@
             "properties": {
               "status": {
                 "type": "string",
-                "const": "failed"
+                "const": "failed",
+                "x-enum-varnames": [
+                  "ReplayWebhookRequestFilterStatusFailed"
+                ]
               },
               "after": {
                 "description": "Unix milliseconds. Only deliveries created then or later.",
@@ -2907,6 +3017,28 @@
           },
           "type": {
             "type": "string",
+            "x-extensible-enum": [
+              "asset.created",
+              "asset.updated",
+              "asset.deleted",
+              "asset.status_changed",
+              "asset.access_changed",
+              "asset.active_version_changed",
+              "asset.version.created",
+              "asset.version.updated",
+              "asset.version.status_changed",
+              "asset.version.deleted",
+              "site_host.claimed",
+              "site_host.verified",
+              "site_host.disabled",
+              "site_host.enabled",
+              "site_host.previews_changed",
+              "site_host.released",
+              "webhook.created",
+              "webhook.updated",
+              "webhook.disabled",
+              "webhook.deleted"
+            ],
             "description": "Such as `asset.version.created`. New types can be added."
           },
           "schemaVersion": {
@@ -2927,7 +3059,11 @@
             "properties": {
               "type": {
                 "type": "string",
-                "description": "`user`, `service` or `system`."
+                "x-extensible-enum": [
+                  "user",
+                  "service",
+                  "system"
+                ]
               },
               "id": {
                 "description": "For a user, a random ID used only in this project's events. Null for the system.",
@@ -4343,7 +4479,7 @@
           "Assets"
         ],
         "summary": "Claim a site host for an asset",
-        "description": "Claims a name (ADR-013 B2) or registers a custom domain (B5). For `subdomain`, `hostname` may be the bare label or the full host. For `custom` it is the whole hostname the customer owns; the response carries the TXT record to publish and the CNAME target, and the host does not resolve until `POST …/verify` passes. A domain that another project claimed but did not verify can be claimed once this project's TXT record is published. Until then the 409 names that record. Project archive assets only; editor or above; 20 active names per project.",
+        "description": "Claims a name (ADR-013 B2) or registers a custom domain (B5). For `subdomain`, `hostname` may be the bare label or the full host. Only the same project can reclaim a released subdomain. For `custom` it is the whole hostname the customer owns; the response carries the TXT record to publish and the CNAME target, and the host does not resolve until `POST …/verify` passes. A domain that another project claimed but did not verify can be claimed once this project's TXT record is published. Until then the 409 names that record. Project archive assets only; editor or above; 20 active names per project. A new subdomain requires fewer than 100 released subdomains and fewer than 20 active hosts. Reclaiming moves a released subdomain to active. Releasing it does the reverse. At 119 subdomains in total, an operator must free at least one before the project can claim a new name.",
         "responses": {
           "201": {
             "description": "Host claimed",
@@ -4369,7 +4505,7 @@
             "$ref": "#/components/responses/AssetNotFound"
           },
           "409": {
-            "description": "Name taken, on cooldown, or project name limit reached",
+            "description": "Name taken, custom domain on cooldown, or project name limit reached",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4532,7 +4668,7 @@
           "Assets"
         ],
         "summary": "Release a site host",
-        "description": "Releases the name (ADR-013 B3). The host answers 410 for 30 days and the name cannot be claimed again until that cooldown ends. A custom domain that was never verified has no cooldown.",
+        "description": "A released subdomain answers 410 until the same project claims it again. A verified custom domain is held for 30 days. An unverified one is free immediately.",
         "responses": {
           "204": {
             "description": "Host released"
@@ -5633,6 +5769,7 @@
           "Projects"
         ],
         "summary": "List site hosts of a project",
+        "description": "By default, lists active hosts. Set released=true for held subdomains and verified custom domains released in the last 30 days, newest release first.",
         "responses": {
           "200": {
             "description": "Hosts in the project",
@@ -5645,7 +5782,14 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "description": "Invalid released filter",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5660,6 +5804,17 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/Id"
+          },
+          {
+            "in": "query",
+            "name": "released",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
           }
         ]
       }

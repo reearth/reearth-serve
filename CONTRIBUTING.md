@@ -43,6 +43,23 @@ with only the first, every API request answers 500.
 | `npm run typegen` | Generate Wrangler + React Router types |
 | `npm run cli -- <command>` | Run CLI commands |
 
+### Compatibility cases
+
+`e2e/compatibility.ndjson` holds examples from earlier releases. Append one JSON
+line with `kind`, `input` and `expected`, ending in LF. Use the original writer
+and synthetic keys unique to this file. Save a signed request and public key
+instead of a private key. The secret scanner skips its two most general rules for
+this file, so read each new line for real secrets. Update the count and reader in
+`core/compatibility.test.ts`.
+
+Keep every existing line in place. If the owner decides to end support for a
+form, append `{"kind":"retired","input":{"line":N},"expected":"reason"}` with
+the original line number and the reason. Leave the original count unchanged.
+When reverting a change, keep its lines in the file. If other cases use a
+retired case's data, retire only those that no longer work.
+For a conflict, merge main, keep its lines first, then append yours and check
+any new retirement numbers.
+
 ### Running E2E Tests
 
 ```bash

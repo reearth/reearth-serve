@@ -36,8 +36,8 @@ export function component<T extends z.ZodType>(ref: string, schema: T, meta: Rec
 }
 
 /**
- * A named string enum. `x-enum-varnames` prefixes each Go constant with the
- * type name (`RoleOwner`, `ArchiveFormatTarGz`); oapi-codegen otherwise emits
+ * A named request enum. `x-enum-varnames` prefixes each Go constant with the
+ * type name (`RoleOwner`, `ContentEncodingGzip`); oapi-codegen otherwise emits
  * bare `Owner` / `Pending` constants unless two enums happen to collide.
  */
 export function enumComponent<T extends z.ZodEnum>(ref: string, schema: T): T {
@@ -47,12 +47,20 @@ export function enumComponent<T extends z.ZodEnum>(ref: string, schema: T): T {
   return component(ref, schema, { "x-enum-varnames": varnames });
 }
 
+// Only the document accepts future values. The server still checks the same Zod enum.
+export function responseEnum<T extends z.ZodEnum>(schema: T, ref?: string): T {
+  const requestRef = schema.meta()?.ref;
+  if (requestRef && (!ref || ref === requestRef)) throw new Error("A response enum needs a distinct component name");
+  const open = schema.meta({ enum: undefined, "x-enum-varnames": undefined, "x-extensible-enum": schema.options });
+  return ref ? component(ref, open) : open;
+}
+
 // --- Enums ---
 
-export const assetTypeSchema = enumComponent("AssetType", z.enum(["file", "archive"]));
-export const assetStatusSchema = enumComponent("AssetStatus", z.enum(["pending", "ready", "extracting", "failed"]));
-export const archiveFormatSchema = enumComponent("ArchiveFormat", z.enum(["zip", "tar", "tar.gz", "tar.bz2", "tar.xz", "tar.zst", "7z"]));
-export const failureClassSchema = enumComponent("FailureClass", z.enum(["missing-feature", "slower-reads", "rejected-version"]));
+export const assetTypeSchema = responseEnum(z.enum(["file", "archive"]), "AssetType");
+export const assetStatusSchema = responseEnum(z.enum(["pending", "ready", "extracting", "failed"]), "AssetStatus");
+export const archiveFormatSchema = responseEnum(z.enum(["zip", "tar", "tar.gz", "tar.bz2", "tar.xz", "tar.zst", "7z"]), "ArchiveFormat");
+export const failureClassSchema = responseEnum(z.enum(["missing-feature", "slower-reads", "rejected-version"]), "FailureClass");
 /**
  * How an asset's files are guarded (ADR-013 B7, ADR-014 §1).
  *
@@ -75,7 +83,7 @@ export const assetAccessSchema = enumComponent("AssetAccess", z.enum(["public", 
  * - `failed` — a declared hash did not match. Reserved: such an upload is
  *   deleted outright, so no row is ever served with this value today.
  */
-export const integritySchema = enumComponent("Integrity", z.enum(["verified", "pending", "failed"]));
+export const integritySchema = responseEnum(z.enum(["verified", "pending", "failed"]), "Integrity");
 /**
  * What a job does.
  *
@@ -87,7 +95,7 @@ export const integritySchema = enumComponent("Integrity", z.enum(["verified", "p
  *   and records the result as `verified` (ADR-017 P4). Nothing was declared,
  *   so there is nothing to reject: a failure leaves the row as it was.
  */
-export const jobTypeSchema = enumComponent("JobType", z.enum(["archive-extraction", "integrity-verification", "integrity-backfill"]));
+export const jobTypeSchema = responseEnum(z.enum(["archive-extraction", "integrity-verification", "integrity-backfill"]), "JobType");
 export const jobStatusSchema = z.enum(["pending", "running", "completed", "failed"]);
 
 // Upload request headers (`Content-Encoding`, `X-Skip-Extraction`). Named so
@@ -124,13 +132,14 @@ export const uploadEncodingSchema = enumComponent("UploadEncoding", z.enum(["gzi
  * already stores the bytes never changes a response (ADR-017 §4). The
  * `blob_claimed` code that P5 briefly defined is gone; it was never released.
  */
-export const errorCodeSchema = enumComponent("ErrorCode", z.enum([
+export const errorCodeSchema = responseEnum(z.enum([
   "checksum_mismatch", "upload_under_verification", "verification_stopped", "blob_unavailable",
-]));
+]), "ErrorCode");
 
 // --- Role ---
 
 export const roleSchema = enumComponent("Role", z.enum(["owner", "admin", "editor", "viewer"]));
+export const roleValueSchema = responseEnum(roleSchema, "RoleValue");
 
 // --- Workspace ---
 
@@ -152,7 +161,7 @@ export const createWorkspaceBodySchema = component("CreateWorkspaceRequest", z.s
 export const memberSchema = component("Member", z.object({
   workspaceId: z.string(),
   userId: z.string(),
-  role: roleSchema,
+  role: roleValueSchema,
   createdAt: directoryTimestamp,
   updatedAt: directoryTimestamp,
 }));
@@ -240,15 +249,15 @@ export const containerSchema = component("Container", z.union([
   z.object({ index: z.string(), directory: directorySpanSchema, rootPrefix: z.string() }),
   z.object({
     index: z.string(),
-    format: z.enum(["tar", "tar.gz", "pack"]),
+    format: responseEnum(z.enum(["tar", "tar.gz", "pack"])),
     pack: z.string().optional(),
     entryCount: z.number(),
     rootPrefix: z.string(),
   }),
-  z.object({ skipped: z.enum(["small", "too-large"]), directory: directorySpanSchema, rootPrefix: z.string() }),
+  z.object({ skipped: responseEnum(z.enum(["small", "too-large"])), directory: directorySpanSchema, rootPrefix: z.string() }),
 ]));
 
-export const thumbnailSizeSchema = enumComponent("ThumbnailSize", z.enum(["xs", "sm", "md", "lg"]));
+export const thumbnailSizeSchema = responseEnum(z.enum(["xs", "sm", "md", "lg"]), "ThumbnailSize");
 
 /** The WebP thumbnails that exist. Absent until they are first generated; read-only. */
 export const thumbnailsSchema = component("Thumbnails", z.object({
@@ -327,7 +336,7 @@ export const assetMetadataSchema = component("Asset", z.object({
    * asset is consumed — a protected asset needs a credentialed fetch. The
    * password hash, its salt and its version are never exposed.
    */
-  access: assetAccessSchema.optional(),
+  access: responseEnum(assetAccessSchema, "AssetAccessValue").optional(),
   /**
    * SPA fallback (ADR-013 C1). When true, a miss inside the extracted archive
    * that does not look like a request for an asset file is answered with the
@@ -372,10 +381,10 @@ export const certificateStatusSchema = z.enum(["pending", "active"]);
  */
 export const siteHostSchema = component("SiteHost", z.object({
   hostname: z.string(),
-  /** Null once the name has been released and is living out its cooldown. */
+  /** Null once the name has been released. */
   assetId: z.string().nullable(),
   projectId: z.string(),
-  kind: siteHostKindSchema,
+  kind: responseEnum(siteHostKindSchema, "SiteHostKindValue"),
   /** Whether `v{n}--` / `latest--` hosts resolve (ADR-013 B4). */
   previews: z.boolean(),
   /**
@@ -391,7 +400,7 @@ export const siteHostSchema = component("SiteHost", z.object({
    */
   verifiedAt: z.number().nullable().optional(),
   /** The provisioner's last word on the certificate (ADR-013 B5). */
-  certificateStatus: z.string().nullable().optional(),
+  certificateStatus: z.string().meta({ "x-extensible-enum": certificateStatusSchema.options }).nullable().optional(),
   disabledAt: z.number().nullable().optional(),
   releasedAt: z.number().nullable().optional(),
   createdAt: z.number(),
@@ -508,7 +517,7 @@ const jobTime = z.number().describe("Unix time in milliseconds.");
 export const jobSchema = component("Job", storedJobSchema.omit({
   sessionId: true, retryFileCount: true, retryExtractedSize: true,
 }).extend({
-  status: jobStatusSchema.describe("A `completed` job has finished. A `failed` job can restart automatically or by hand. A late report can still complete an extraction."),
+  status: responseEnum(jobStatusSchema).describe("A `completed` job has finished. A `failed` job can restart automatically or by hand. A late report can still complete an extraction."),
   retryCount: z.number().optional().describe("Retry counter for the current job. Progress can reset it. It does not tell you whether a failure is final."),
   createdAt: jobTime,
   updatedAt: jobTime,
@@ -702,10 +711,15 @@ export const ERROR_CODES = {
 
 export const MAX_FIELD_ERRORS = 20;
 
+const problemCodeSchema = component("ProblemCode",
+  z.string().describe("Only codes listed in x-error-codes are stable. New codes can appear."),
+  { "x-extensible-enum": Object.keys(ERROR_CODES) },
+);
+
 export const problemSchema = component("Problem", z.object({
   title: z.string(),
   status: z.number().int(),
-  code: z.string().describe("Only codes listed in x-error-codes are stable. New codes can appear."),
+  code: problemCodeSchema,
   detail: z.string(),
   errors: z.array(z.object({ field: z.string(), code: z.string(), detail: z.string() })).max(MAX_FIELD_ERRORS).optional(),
 }));

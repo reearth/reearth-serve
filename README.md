@@ -308,10 +308,10 @@ For an asset's `expiresAt`, send `null` for never or a positive whole number of 
 | `POST` | `/api/v1/assets/:id/signed-urls` | Mint a delivery token for a restricted asset (`{ prefix?, versionId?, expiresIn? }`) |
 | `GET` | `/api/v1/assets/:id/hosts` | List the asset's site hosts (named subdomains and custom domains) |
 | `GET` | `/api/v1/assets/:id/hosts/:hostname` | Get one host, with the DNS still to publish while a custom domain is unverified |
-| `POST` | `/api/v1/assets/:id/hosts` | Claim a name or register a custom domain (`{ hostname, kind? }`). A taken name, a release cooldown or the project limit returns 409, a server without `SITE_HOST_SUFFIX` 501 |
+| `POST` | `/api/v1/assets/:id/hosts` | Claim a name or register a custom domain (`{ hostname, kind? }`). A taken name, a custom domain on cooldown or the project limit returns 409, a server without `SITE_HOST_SUFFIX` 501 |
 | `POST` | `/api/v1/assets/:id/hosts/:hostname/verify` | Check a custom domain's TXT record and publish it |
 | `PATCH` | `/api/v1/assets/:id/hosts/:hostname` | Disable/enable a name and toggle previews (`{ disabled?, previews? }`) |
-| `DELETE` | `/api/v1/assets/:id/hosts/:hostname` | Release a name (410 and held for 30 days; a custom domain that was never verified is free at once and answers 404) |
+| `DELETE` | `/api/v1/assets/:id/hosts/:hostname` | Release a host. The project keeps its subdomains (410). Verified custom domains are held for 30 days. Unverified domains are free at once (404) |
 | `GET` | `/api/v1/jobs` | List jobs (`?limit=20`) |
 | `GET` | `/api/v1/jobs/:id` | Get job status and progress |
 | `POST` | `/api/v1/jobs/:id/retry` | Retry a failed job, at most three times an hour together with `/extract`. `409` when it is completed, nothing is left to run or it changed meanwhile, `429` with `Retry-After` past the limit |
@@ -320,7 +320,7 @@ For an asset's `expiresAt`, send `null` for never or a positive whole number of 
 | `POST` | `/api/v1/projects` | Create project |
 | `GET` | `/api/v1/projects/:id` | Get project, with its `storageUsage` (`null` while nothing has been counted) |
 | `DELETE` | `/api/v1/projects/:id` | Delete project (409 while it still has an asset) |
-| `GET` | `/api/v1/projects/:id/hosts` | List every site host in the project |
+| `GET` | `/api/v1/projects/:id/hosts` | List active hosts. Use `?released=true` for released names the project still holds, newest first |
 | `GET` | `/api/v1/projects/:id/compat/buckets` | List the project's storage compatibility buckets (ADR-019) |
 | `POST` | `/api/v1/projects/:id/compat/buckets` | Create a bucket (`{ name, mount?, defaultObjectAccess? }`); names are unique across the server, and `storage`, `upload`, `download` and `batch` are refused (400) because the GCS API's paths start with them. `defaultObjectAccess` is `restricted` unless set to `public` |
 | `PATCH` | `/api/v1/projects/:id/compat/buckets/:bucket` | Change `defaultObjectAccess` for objects created after the change; existing objects keep their access. Admin or above |
@@ -342,7 +342,11 @@ For an asset's `expiresAt`, send `null` for never or a positive whole number of 
 
 To wait for extraction, poll `GET /api/v1/jobs/{id}` with the archive's `jobId` until `job.status` is `completed`, until it is `failed` with `willRetry: false`, or until your deadline passes. Check `failedFiles` for missing entries. `willRetry` is only on failed jobs. `true` means that the server will start the job again by itself, usually within about ten minutes. `false` means that the server does not promise to start it again. The job can still change after `false`: the server or somebody else can start it again, and a late report can complete an extraction. An older server does not send the field, so keep your deadline there. `retryCount` does not tell you whether a failure is final.
 
-The OpenAPI document also covers file delivery (`/files/{id}/{path}`, marked `security: []`) and declares the `bearerAuth` / `X-Session-Id` security schemes. Shared models (`Asset`, `AssetVersion`, `FileEntry`, `Job`, `Project`, `Workspace`, `Member`, `Problem`, `Error`, upload sessions) the request bodies (`CreateUploadSessionRequest`, `UpdateAssetRequest`, `UploadPart`, …) and the response envelopes (`AssetResponse`, `ProjectListResponse`, …) are emitted as named `components.schemas` via `component()` in `shared/api.ts` / `shared/openapi.ts`, as are the enums `Role`, `AssetType`, `AssetStatus`, `ArchiveFormat`, `FailureClass`, `Integrity`, `JobType`, `UploadEncoding` and `ErrorCode` (`enumComponent()`) and the upload header enums `ContentEncoding` and `XSkipExtraction`, each with `x-enum-varnames` so Go constants are prefixed (`RoleOwner`), so generated clients such as oapi-codegen get stable type names. Repeated parameters are shared `components.parameters`: path IDs (`Id`, `VersionId`, `UserId`), list queries (`Limit`, `Cursor`, `WorkspaceFilter`, `ProjectFilter`) and upload headers (`ProjectIdHeader`, `FilenameHeader`, …). `core/openapi.ts` swaps every inline parameter identical to one of them for a `$ref`, so routes need no wiring; a copy that differs (say, in its description) stays inline and fails the duplicate-parameter test. Error responses work the same way: routes write `jsonError("Asset not found")`, and any response used by more than one operation must be one of the shared `components.responses` in `core/openapi.ts` (`Unauthorized`, `BadRequest`, `AssetNotFound`, …), which it is swapped for. Success bodies use `jsonResponse(description, schema, examples?)`. `core/openapi.ts` also holds the upload header parameters, `schemaRef()` for pointing at a named schema, and the document metadata. When a handler starts reading a header or returning a new status, declare it in that route's `describeRoute`. Request/response examples (single PUT and multipart upload sessions, completion, upload results, the NDJSON file listing, health) live in `core/openapi-examples.ts`, typed against the shared API types. `npm run check` lints the generated document with Redocly's recommended OpenAPI 3.1 rules plus strict example validation (`core/openapi.test.ts`) and fails on any error.
+The OpenAPI document also covers file delivery (`/files/{id}/{path}`, marked `security: []`) and declares the `bearerAuth` / `X-Session-Id` security schemes.
+
+Response fields marked with `x-extensible-enum` can gain new values, so clients must accept values they do not recognize. Request enums stay closed. Use `enumComponent()` for a request list and `responseEnum()` for a response list. For example, `Role` lists the roles a client can send and `RoleValue` lists the roles it can expect to receive. Only request enums use `x-enum-varnames` to prefix Go constants such as `RoleOwner`.
+
+Shared models, request bodies and response envelopes use named `components.schemas` via `component()` in `shared/api.ts` and `shared/openapi.ts`. Repeated parameters are shared `components.parameters`: path IDs (`Id`, `VersionId`, `UserId`), list queries (`Limit`, `Cursor`, `WorkspaceFilter`, `ProjectFilter`) and upload headers (`ProjectIdHeader`, `FilenameHeader`, …). `core/openapi.ts` swaps every inline parameter identical to one of them for a `$ref`, so routes need no wiring; a copy that differs (say, in its description) stays inline and fails the duplicate-parameter test. Error responses work the same way: routes write `jsonError("Asset not found")`, and any response used by more than one operation must be one of the shared `components.responses` in `core/openapi.ts` (`Unauthorized`, `BadRequest`, `AssetNotFound`, …), which it is swapped for. Success bodies use `jsonResponse(description, schema, examples?)`. `core/openapi.ts` also holds the upload header parameters, `schemaRef()` for pointing at a named schema, and the document metadata. When a handler starts reading a header or returning a new status, declare it in that route's `describeRoute`. Request/response examples (single PUT and multipart upload sessions, completion, upload results, the NDJSON file listing, health) live in `core/openapi-examples.ts`, typed against the shared API types. `npm run check` lints the generated document with Redocly's recommended OpenAPI 3.1 rules plus strict example validation (`core/openapi.test.ts`) and fails on any error.
 
 #### REST API errors
 
@@ -549,6 +553,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H 'content-type: application/jso
 ```bash
 reearth-serve asset host add <assetId> kawasaki-flood-map   # → https://kawasaki-flood-map.sites.example.net/
 reearth-serve asset host list <assetId>                     # hostname, state, URL
+reearth-serve project hosts <projectId> --released           # hostname, state, release time
 reearth-serve asset host disable <assetId> kawasaki-flood-map   # or --all for every name
 reearth-serve asset host enable <assetId> --all
 reearth-serve asset host update <assetId> kawasaki-flood-map --previews on
@@ -556,7 +561,29 @@ reearth-serve asset host show <assetId> kawasaki-flood-map    # state, kind, ver
 reearth-serve asset host remove <assetId> kawasaki-flood-map
 ```
 
-New names are 3–50 characters of `[a-z0-9-]` with no leading or trailing hyphen and no `--` anywhere (`--` is reserved for preview hosts, and 50 characters leave room for their prefix), are not made up of 16 or more hexadecimal digits, and are not on the reserved list (`v<n>`, and words such as `www`, `api`, `admin` and `latest`, which are also blocked as hyphen-delimited parts, so `api-v2` is out). An existing name of more than 50 characters or of 17 or more hexadecimal digits keeps working, but once it is released nobody can claim it again; `asset host disable` takes its site down and keeps the name. Claiming requires **editor or above** on the asset's **project**: demo-mode assets cannot hold a name, and only archives can, since a single file has no site. Twenty active names per project; one asset may have several names. A name has three states: **enabled** (it serves the site), **disabled** (`asset host disable` — the host answers `503` with a "This site is temporarily unavailable" page, `Retry-After: 3600`, and the name stays held, so taking a site down no longer means deleting the asset), and **released**. Removing a name **releases** it rather than deleting it — for 30 days the host answers `410` with a plain "This site has moved or been removed" page and nobody can claim it, which closes the subdomain-takeover path where a stale link starts serving someone else's content. Deleting an asset releases its names the same way. ID hosts and `/files/:id/` are unaffected by any of this. See [ADR-013 B2–B3](./docs/adr/013-static-site-hosting.md).
+New names are 3–50 characters of `[a-z0-9-]` with no leading or trailing hyphen and no `--` anywhere (`--` is reserved for preview hosts, and 50 characters leave room for their prefix), are not made up of 16 or more hexadecimal digits, and are not on the reserved list (`v<n>`, and words such as `www`, `api`, `admin` and `latest`, which are also blocked as hyphen-delimited parts, so `api-v2` is out). An existing name of more than 50 characters or of 17 or more hexadecimal digits keeps working, but once it is released nobody can claim it again; `asset host disable` takes its site down and keeps the name. Claiming requires **editor or above** on the asset's **project**: demo-mode assets cannot hold a name, and only archives can, since a single file has no site. A project can have 20 active names, including disabled names.
+
+A new subdomain requires **fewer than 100 released subdomains and fewer than 20 active hosts**.
+Reclaiming a subdomain moves it from released to active. Releasing it moves it back.
+At 119 subdomains in total, only an operator can make room by freeing at least one.
+The project can still release names and delete assets. Custom domains count only toward the active limit.
+
+Use `project hosts <projectId> --released` to see released subdomains and verified custom domains still in their 30-day wait.
+Add `--json` for the full list as JSON. Without `--released`, the command shows active hosts.
+Older servers may reject the filter. If a server ignores it, the CLI reports an error when it receives active hosts.
+An empty response still displays as an empty list.
+
+Use `asset host disable` to pause a site. The host answers `503` with `Retry-After: 3600`.
+Removing the name or deleting the asset **releases** the name. The host answers `410`.
+Only the same project can claim that subdomain again, immediately, for any of its archives.
+The site starts enabled with previews off and normally serves immediately.
+If a lookup overlaps the claim, visitors may still see `410` for up to a minute.
+The name stays held even if the project is deleted.
+
+Deploy this version to all servers and cleanup jobs before issuing the first name.
+An older version can still remove released names.
+
+ID hosts and `/files/:id/` are unaffected by any of this. See [ADR-013 B2–B3](./docs/adr/013-static-site-hosting.md).
 
 **Preview hosts.** A name can also serve its own version history, under `--` (a wildcard certificate covers one label, so `v3.name.serve…` would need a second one): `v3--kawasaki-flood-map.sites.example.net` is version 3, pinned, and `latest--kawasaki-flood-map.sites.example.net` is the newest version, whatever the active one is. It is never cached as immutable, because it moves on the next upload. Every file a preview serves has `X-Robots-Tag: noindex`, so only the production name is indexed. Version numbers are sequential and therefore guessable, so previews are **off by default** and are turned on per name (`asset host update <id> <name> --previews on`); the ID-form hosts (`<versionId>.sites.example.net`) stay available for review either way. `v0` is the original upload, where the asset has a version 0 (see `ORIGINAL_VERSIONS`) and previews were turned on since that exists. `v01` and anything else on the left of the `--` are `404`; a disabled name's previews are `503` and a released name's `410`, like the name itself. See [ADR-013 B4](./docs/adr/013-static-site-hosting.md).
 
@@ -594,9 +621,9 @@ reearth-serve asset host show <assetId> map.city.example.jp   # certificate: pen
    (`rate_limited`) with `Retry-After: 3600`.
 
 The hostname must be a real DNS name of at least two labels and may not be
-under `SITE_HOST_SUFFIX` or equal to the apex. Authorization, the per-project
-quota and disable/enable are exactly as for a name. A verified domain has the
-same 30-day release cooldown, and releasing it also gives its certificate up; a
+under `SITE_HOST_SUFFIX` or equal to the apex. Authorization, the active
+quota and disable/enable are exactly as for a name. Releasing a verified domain gives up its
+certificate and starts a 30-day wait, even for the same project. A
 domain that was never verified has no cooldown. When a domain moves to another
 project, delete the old TXT record. **Previews are
 not available**: `v<n>--` has no meaning on a domain the customer owns, so
