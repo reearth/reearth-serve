@@ -74,10 +74,10 @@ export function registerFileCommands(program: Command, file: Command) {
         if (cmdOpts.long) {
           const files = await collectFiles(opts.endpoint, PATHS.assetFiles(assetId, prefix), auth);
           if (files.length === 0) {
-            console.log("No files (extraction may be in progress)");
+            console.log("No files");
             return;
           }
-          const maxSize = Math.max(...files.map((f) => formatBytes(f.size).length));
+          const maxSize = files.reduce((width, f) => Math.max(width, formatBytes(f.size).length), 0);
           for (const f of files) {
             const size = formatBytes(f.size).padStart(maxSize);
             console.log(`${size}  ${f.contentType.padEnd(30)}  ${f.path}`);
@@ -91,7 +91,7 @@ export function registerFileCommands(program: Command, file: Command) {
           count++;
         }
         if (count === 0) {
-          console.log("No files (extraction may be in progress)");
+          console.log("No files");
         }
       }
     });
@@ -259,7 +259,7 @@ export function registerFileCommands(program: Command, file: Command) {
         if (opts.json) {
           output({ ok: true, downloaded: 0, skipped: 0, deleted: 0 }, true);
         } else {
-          console.log("No files to sync (extraction may be in progress)");
+          console.log("No files");
         }
         return;
       }

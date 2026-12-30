@@ -33,8 +33,9 @@ async function upload({ name, bytes }) {
 async function timedListing({ id, session }) {
   const started = performance.now();
   const res = await fetch(`${endpoint}/api/v1/assets/${id}/files`, { headers: session ? { "X-Session-Id": session } : {} });
+  if (res.status !== 200) throw new Error(`list ${id}: HTTP ${res.status}`);
   const text = await res.text();
-  return { ms: performance.now() - started, entries: text.split("\n").filter(Boolean).length, status: res.status };
+  return { ms: performance.now() - started, entries: text.split("\n").filter(Boolean).length };
 }
 
 const results = [];
