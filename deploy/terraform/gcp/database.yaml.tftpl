@@ -15,7 +15,7 @@ write_files:
         --user 666:666 --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
         --publish 8080:8080 --volume /mnt/disks/database/sqld:/var/lib/sqld \
         --env SQLD_NODE=standalone --env SQLD_CHECKPOINT_INTERVAL_S=10 \
-        --env SQLD_AUTH_JWT_KEY=${public_key} \
+        --env SQLITE_TMPDIR=/var/lib/sqld --env SQLD_AUTH_JWT_KEY=${public_key} \
         --entrypoint docker-entrypoint.sh ${image} /bin/sqld
       ExecStop=/usr/bin/docker stop --time 60 sqld
       Restart=always

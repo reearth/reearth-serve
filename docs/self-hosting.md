@@ -209,9 +209,6 @@ Cloud Run ends a request after an hour. An extraction that reads one archive for
 longer starts again from the last point it saved. For a very large `tar.gz` that is
 the beginning, so it may never finish.
 
-A new `database.digest` or `public_key` replaces the database's machine. Its data is
-on another disk and stays. Serve cannot answer for a minute or two.
-
 The cron runs every minute, and Cloud Run bills each run as a full minute. Change
 `cron_schedule` to run it less often. Extraction and thumbnails then start later.
 
@@ -261,9 +258,22 @@ Under many parallel writes, a libSQL server can stop taking writes
 hang, while reads and its health path still answer. A restart ends it. The Compose
 file and the cloud modules set `SQLD_CHECKPOINT_INTERVAL_S=10`. The server then
 writes its log back into the database file every 10 seconds instead of after
-commits, which takes away the known trigger. Set the same value on a libSQL server
-that you run yourself. The log needs more disk between two runs: up to about
-110 MiB in our tests, where it was below 20 MiB.
+commits, which takes away the known trigger. The log needs more disk between two
+runs: up to about 110 MiB in our tests, where it was below 20 MiB.
+
+With the timer, the server also rebuilds its database file after a large delete,
+once the file has at least 256 MiB and more than half of it is free. The file then
+shrinks to the data that is left. Writes wait until the rebuild ends: 2 to 3 seconds
+in our tests with 270 MiB left, and longer with more data or a slower disk. Serve
+gives up on a write after 15 seconds.
+
+The rebuild needs free disk for about three times the data that is left. Part of
+that is a temporary copy, which `SQLITE_TMPDIR=/var/lib/sqld` puts on the data disk
+because `/tmp` is in memory. If that copy does not fit, the file keeps its size, and
+the server logs `vacuum failed` and tries again every 10 seconds.
+
+On a libSQL server that you run yourself, set the same timer, and set
+`SQLITE_TMPDIR` to a folder on its data disk.
 
 ## Move from Cloudflare
 
@@ -297,7 +307,12 @@ empty.
   that it does not name are only wasted space.
 - The AWS and Google Cloud modules take a snapshot of the database's disk every
   6 hours and keep a week of them. They keep deleted files for 30 days. With
-  Docker, back up both volumes yourself.
+  Docker, back up both volumes yourself. Stop the database before you copy its
+  volume, because a copy made while it writes can lack data.
+- On AWS and Google Cloud, a new database image, a new `public_key` or a module
+  update that changes the machine's start-up text replaces the database's machine.
+  Its data is on another disk and stays. Serve cannot answer for a minute or two, and
+  while the old machine stops. Apply such a change at a quiet time.
 - To update, build the new images, those of the jobs included, and start the server. The server applies new migrations
   when it starts. It stops cleanly on SIGTERM.
 - When `DATABASE_AUTH_TOKEN` expires or changes, store the new one and restart.
