@@ -495,11 +495,12 @@ describe("project upload results", () => {
       const { versions } = runtime.deps;
       const before = await versions.count(id);
       const { createVersion } = SqlAtomicWrites.prototype;
-      vi.spyOn(SqlAtomicWrites.prototype, "createVersion").mockImplementationOnce(async function (this: SqlAtomicWrites, write) {
-        await createVersion.call(this, write);
+      const write = vi.spyOn(SqlAtomicWrites.prototype, "createVersion").mockImplementationOnce(async function (this: SqlAtomicWrites, row) {
+        await createVersion.call(this, row);
         throw new Error("no answer from the database");
       });
       expect(await missing(await finish("editor", versionId))).toEqual(await missing(await finish("editor", unknown)));
+      write.mockRestore();
       expect(await versions.count(id)).toBe(before + 1);
       expect((await finish("u1", versionId)).status).toBe(201);
     });
@@ -537,6 +538,9 @@ describe("project upload results", () => {
       }
       expect(await stored()).toEqual(before);
       expect(queue).toHaveBeenCalledOnce();
+      for (const user of ["viewer", "outside", ""]) {
+        expect(await missing(await finish(user, versionId))).toEqual(await missing(await finish(user, unknown)));
+      }
     });
   });
 });
