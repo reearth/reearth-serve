@@ -661,6 +661,7 @@ export const ERROR_CODES = {
   thumbnails_unavailable: 501, thumbnail_unsupported: 422, source_missing: 409, thumbnail_queue_unavailable: 503,
   limit_reached: 409, name_taken: 409,
   cursor_ahead: 400, webhooks_unavailable: 501, webhook_url_refused: 400, webhook_disabled: 409,
+  host_lookup_failed: 503,
   unknown_upstream: 400, bucket_not_empty: 409, bucket_without_upstream: 409,
   project_without_workspace: 400, storage_api_unavailable: 503,
   site_hosts_unavailable: 501, name_invalid: 400, name_reserved: 400, name_released: 409,
