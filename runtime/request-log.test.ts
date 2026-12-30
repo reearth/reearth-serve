@@ -197,7 +197,7 @@ async function casesOf(w: World, runtime: Runtime): Promise<Record<Surface, Case
   const etagOf = async (reply: Promise<Reply>) => ({ "If-None-Match": (await reply).headers.get("ETag")! });
   const file = `/files/${ids.open}/${MARK}.txt`;
   const query = `?${MARK}=${MARK}#${MARK}`;
-  const FILE = "/files/:id/:path{.+}";
+  const FILE = "/files/:id/:path{[\\s\\S]+}";
 
   const upload = (path: string, headers = {}) => api(path, { method: "POST", body: MARK, headers: { ...user, "X-Filename": `${MARK}.txt`, "Content-Type": "text/plain", "X-Project-Id": `${MARK}-project`, ...headers } });
   await s3("PUT", `/${BUCKET}/${MARK}/${MARK}-a.txt`, { body: MARK });
@@ -213,7 +213,8 @@ async function casesOf(w: World, runtime: Runtime): Promise<Record<Surface, Case
   return {
     api: [
       { name: "health", status: 200, route: "/api/v1/health", send: api(`/api/v1/health${query}`) },
-      { name: "an asset", status: 200, route: "/api/v1/assets/:id", send: api(`/api/v1/assets/${ids.open}${query}`, { headers: user }) },
+      { name: "an asset", status: 200, route: "/api/v1/assets/:id", send: api(`/api/v1/assets/${ids.open}`, { headers: user }) },
+      { name: "a query parameter that the route has not", status: 400, route: "/api/v1/*", send: api(`/api/v1/assets/${ids.open}${query}`, { headers: user }) },
       { name: "a list", status: 200, route: "/api/v1/assets", send: api(`/api/v1/assets?projectId=${MARK}-project`, { headers: user }) },
       { name: "an upload", status: 201, route: "/api/v1/assets", send: upload("/api/v1/assets") },
       { name: "a new version", status: 201, route: "/api/v1/assets/:id", send: upload(`/api/v1/assets/${ids.renewed}`) },
