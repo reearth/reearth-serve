@@ -14,7 +14,7 @@ let configDir: string;
 let server: Server;
 let origin: string;
 let requests: string[];
-let reply: { status: number; body: string; files?: string[]; interrupt?: true | ServerResponse[] };
+let reply: { status: number; body: string; files?: string[]; prefix?: string; interrupt?: true | ServerResponse[] };
 let pages: (typeof reply)[] | undefined;
 
 beforeEach(async () => {
@@ -36,7 +36,7 @@ beforeEach(async () => {
       res.writeHead(403).end("Part refused");
       return;
     }
-    if (reply.files && req.url === "/api/v1/assets/a/files") {
+    if (reply.files && req.url === "/api/v1/assets/a/files" + (reply.prefix ? `?prefix=${encodeURIComponent(reply.prefix)}` : "")) {
       res.end(reply.files.map(path => JSON.stringify({ path, size: 8, contentType: "text/plain" })).join("\n"));
       return;
     }
@@ -558,6 +558,54 @@ test.each([200, 404])("sync rejects an empty destination but accepts a dot with 
   expect(readdirSync(cwd)).toEqual(["extra"]);
   expect((await run(".")).code).toBe(0);
   expect(readdirSync(cwd)).toEqual(status === 200 ? ["note"] : []);
+});
+
+test.each([
+  ["sync", "../note"], ["sync --delete", ".."], ["sync --delete", "/note"], ["sync", ""], ["cp -r", "../note"], ["cp -r -f", "sub/../../note"],
+])("%s refuses a list that names %j before it changes anything", { timeout: 60_000 }, async (command, name) => {
+  reply = { status: 200, body: "new text", files: ["good", name] };
+  const dest = join(configDir, "dest");
+  mkdirSync(dest);
+  const kept = [join(configDir, "note"), join(dest, "extra")];
+  for (const path of kept) writeFileSync(path, "old");
+  const [verb, ...flags] = command.split(" ");
+  const error = `The file list names ${JSON.stringify(name)}, which is not a file inside the destination folder. Nothing was changed.`;
+
+  expect(await cli("file", verb, "a", dest, ...flags)).toEqual({ code: 1, stdout: "", stderr: `Error: ${error}\n` });
+  const { code, stdout } = await cli("--json", "file", verb, "a", dest, ...flags);
+  expect(code).toBe(1);
+  expect(JSON.parse(stdout)).toEqual({ ok: false, error });
+
+  expect(requests).toEqual(Array(2).fill("GET /api/v1/assets/a/files"));
+  for (const path of kept) expect(readFileSync(path, "utf8")).toBe("old");
+  expect(readdirSync(dest)).toEqual(["extra"]);
+});
+
+test("a refused list creates no folder and prints the name without control characters", { timeout: 60_000 }, async () => {
+  reply = { status: 200, body: "new text", files: ["good", "../\u001b[2J\u009b\nnote"] };
+  const { code, stderr } = await cli("file", "sync", "a", join(configDir, "dest"));
+  expect(code).toBe(1);
+  expect(stderr).toContain('"../\\u001b[2J \\nnote"');
+  expect(stderr).toMatch(/^[^\p{Cc}]*\n$/u);
+  expect(readdirSync(configDir)).not.toContain("dest");
+});
+
+test("cp -r checks the path that is left after the prefix", { timeout: 60_000 }, async () => {
+  reply = { status: 200, body: "new text", files: ["tiles/a..b", "tiles/.../note"], prefix: "tiles/" };
+  const dest = join(configDir, "dest");
+  expect((await cli("file", "cp", "-r", "a:tiles/", dest)).code).toBe(0);
+  expect(readFileSync(join(dest, "a..b"), "utf8")).toBe("new text");
+  expect(readFileSync(join(dest, ".../note"), "utf8")).toBe("new text");
+
+  for (const name of ["tiles/../note", "tiles///note", "tiles/"]) {
+    reply.files = ["tiles/good", name];
+    requests = [];
+    const { code, stderr } = await cli("file", "cp", "-r", "a:tiles/", dest);
+    expect(code).toBe(1);
+    expect(stderr).toContain(JSON.stringify(name));
+    expect(requests).toEqual(["GET /api/v1/assets/a/files?prefix=tiles%2F"]);
+  }
+  expect(readdirSync(dest).sort()).toEqual(["...", "a..b"]);
 });
 
 test("list commands send page parameters unchanged and show the server's explanation", { timeout: 60_000 }, async () => {
