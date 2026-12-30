@@ -823,10 +823,10 @@ test.each(jsonRoutes)("%s checks the media type before parsing JSON", async (rou
   }
 });
 
-test("only JSON operations declare 415 and only minting and completion allow absent JSON", () => {
+test("only operations that take JSON or a file declare 415 and only minting and completion allow absent JSON", () => {
   for (const { route, op } of operations) {
     const json = !!op.requestBody?.content["application/json"];
-    expect(415 in op.responses, route).toBe(json);
+    expect(415 in op.responses, route).toBe(json || !!op.requestBody?.content["*/*"]);
     if (json) expect(op.requestBody?.required, route).toBe(!route.endsWith("/signed-urls") && !route.endsWith("/complete"));
   }
 });

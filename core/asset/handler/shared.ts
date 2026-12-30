@@ -6,8 +6,9 @@ import type { Project } from "../../project/model";
 import { blobScope } from "../../blob/model";
 import type { BlobContext } from "../../blob/usecase";
 import { CONTENT_SHA256_HEADER, parseSha256Header } from "../integrity";
+import { readOriginalSize } from "../original-size";
 import { decodeFilenameHeader } from "../../../shared/filename-header";
-import { isSafeFilename } from "../../../shared/api";
+import { contentEncodingHeaderSchema, isSafeFilename } from "../../../shared/api";
 
 /**
  * Block uploads from unauthenticated callers when anonymous uploads are
@@ -95,7 +96,10 @@ export function uploadScope(
  * (ADR-017 §4).
  */
 export function parseDirectUploadHeaders(c: Context<AppEnv>):
-  | { filename: string; size: number; sha256: string | undefined; body: ReadableStream<Uint8Array> }
+  | {
+    filename: string; size: number; sha256: string | undefined; body: ReadableStream<Uint8Array>;
+    contentEncoding?: string; originalSize?: number;
+  }
   | Response {
   const encodedFilename = c.req.header("X-Filename");
   const sha256 = parseSha256Header(c.req.header(CONTENT_SHA256_HEADER));
@@ -117,9 +121,18 @@ export function parseDirectUploadHeaders(c: Context<AppEnv>):
   if (sha256 === "invalid") {
     return invalidField(c, CONTENT_SHA256_HEADER, "X-Content-SHA256 must be 64 hex characters", "invalid_format");
   }
+  const contentEncoding = c.req.header("Content-Encoding")?.toLowerCase();
+  if (contentEncoding && !contentEncodingHeaderSchema.safeParse(contentEncoding).success) {
+    return problem(c, "unsupported_media_type", "Content-Encoding must be gzip or identity.");
+  }
+  const declaredSize = c.req.header("X-Original-Size");
+  const originalSize = readOriginalSize(declaredSize);
+  if (declaredSize && originalSize === undefined) {
+    return invalidField(c, "X-Original-Size", `X-Original-Size must contain only digits and be at most ${Number.MAX_SAFE_INTEGER}`, "invalid_format");
+  }
   const body = rawBody ?? (size === 0 ? emptyBody() : null);
   if (!body) return invalidField(c, "body", "Missing request body", "invalid_type");
-  return { filename, size, sha256, body };
+  return { filename, size, sha256, body, contentEncoding, originalSize };
 }
 
 function emptyBody(): ReadableStream<Uint8Array> {

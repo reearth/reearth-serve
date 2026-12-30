@@ -11,7 +11,7 @@ import { usageScopes } from "../usecase/shared";
 import { versionUploadResultResponseSchema, idParamSchema } from "../../../shared/openapi";
 import { uploadErrorResponse } from "./errors";
 import { waitingOrStopped } from "../../integrity/verification";
-import { contentEncodingHeaderParam, contentLengthHeaderParam, contentSha256HeaderParam, filenameHeaderParam, jsonError, jsonResponse, originalSizeHeaderParam, skipExtractionHeaderParam, uploadCapacityDescription } from "../../openapi";
+import { contentEncodingHeaderParam, contentLengthHeaderParam, contentSha256HeaderParam, filenameHeaderParam, jsonError, jsonResponse, originalSizeHeaderParam, skipExtractionHeaderParam, unsupportedContentEncodingDescription, uploadCapacityDescription } from "../../openapi";
 
 export function registerUploadVersionRoute(app: Hono<AppEnv>) {
   app.post("/:id",
@@ -39,6 +39,7 @@ export function registerUploadVersionRoute(app: Hono<AppEnv>) {
         404: jsonError("Asset not found"),
         413: jsonError(uploadCapacityDescription),
         409: jsonError("The asset's first upload is still being verified against its declared SHA-256 (`code: upload_under_verification`) or that verification ran out of retries (`code: verification_stopped`; retry the job the message names), or a concurrent change on the server kept the upload from being stored (`code: blob_unavailable`; upload again)"),
+        415: jsonError(unsupportedContentEncodingDescription),
         422: jsonError("Declared SHA-256 does not match the uploaded bytes; nothing was stored"),
       },
     }),
@@ -59,11 +60,8 @@ export function registerUploadVersionRoute(app: Hono<AppEnv>) {
 
       const parsed = parseDirectUploadHeaders(c);
       if (parsed instanceof Response) return parsed;
-      const { filename, size, sha256, body } = parsed;
+      const { filename, size, sha256, body, contentEncoding, originalSize } = parsed;
 
-      const contentEncoding = c.req.header("Content-Encoding") || undefined;
-      const originalSizeHeader = c.req.header("X-Original-Size");
-      const originalSize = originalSizeHeader ? parseInt(originalSizeHeader, 10) : undefined;
       const skipExtraction = c.req.header("X-Skip-Extraction") === "true";
       const extractionQueue = c.get("extractionQueue");
       const thumbnailQueue = c.get("thumbnailQueue");
