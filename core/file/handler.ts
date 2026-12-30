@@ -488,6 +488,11 @@ const jsonError = (description: string) => ({
   content: { "application/json": { schema: resolver(errorResponseSchema) } },
 });
 
+const archiveRedirect = (description: string) => ({
+  description,
+  headers: { ...nosniff, ...corsHeaders, Location: stringHeader("Target path on the same origin") },
+});
+
 // `/:id` and `/:id/` serve an archive's index.html; only the path form is documented.
 fileRoutes.on("GET", ["/:id", "/:id/"], serveRoute);
 fileRoutes.get(FILE_PATH,
@@ -538,10 +543,10 @@ fileRoutes.get(FILE_PATH,
         },
         content: { "*/*": { schema: { type: "string", format: "binary" } } },
       },
-      301: {
-        description: "A directory without its trailing slash; `Location` adds it. An archive's `_redirects` rules may also answer `302`, `307` or `308`",
-        headers: { ...nosniff, ...corsHeaders, Location: stringHeader("The same path with a trailing slash") },
-      },
+      301: archiveRedirect("A directory without its trailing slash, or a permanent redirect from the archive's `_redirects` rules"),
+      302: archiveRedirect("Temporary redirect from the archive's `_redirects` rules"),
+      307: archiveRedirect("Temporary redirect preserving the method"),
+      308: archiveRedirect("Permanent redirect preserving the method"),
       304: {
         description: "`If-None-Match` matched the current `ETag`. No body",
         headers: {
@@ -575,7 +580,14 @@ fileRoutes.get(FILE_PATH,
         },
       },
       403: jsonError("A delivery token for this restricted asset that does not cover the path or the version, and no bearer"),
-      404: jsonError("Asset, file, or thumbnail not found, or a restricted asset the bearer's caller may not read. An archive with a root `404.html` answers with that page instead"),
+      404: {
+        description: "Asset, file, or thumbnail not found, or a restricted asset the bearer's caller may not read. An archive with a root `404.html` answers with that page instead",
+        headers: { ...nosniff, ...corsHeaders },
+        content: {
+          "application/json": { schema: resolver(errorResponseSchema) },
+          "text/html": { schema: { type: "string" } },
+        },
+      },
       429: {
         ...jsonError("Too many wrong passwords for this asset, from this client or from all clients together; wait for `Retry-After`"),
         headers: { ...nosniff, ...corsHeaders, "Retry-After": stringHeader("Seconds until the window rolls over") },

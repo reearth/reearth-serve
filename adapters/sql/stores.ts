@@ -135,6 +135,13 @@ export class SqlWorkspaceStore implements WorkspaceStore, WorkspaceAdmin {
 // SqlProjectStore
 // ---------------------------------------------------------------------------
 
+/** The API answers a project as it is read, and leaves out a workspace that is not set. */
+function rowToProject(row: Record<string, unknown>): Project {
+  const project = rowToModel<Project>(row);
+  if (project.workspaceId == null) delete project.workspaceId;
+  return project;
+}
+
 export class SqlProjectStore implements ProjectStore {
   constructor(private db: SqlClient) {}
 
@@ -151,7 +158,7 @@ export class SqlProjectStore implements ProjectStore {
 
   async find(id: string): Promise<Project | null> {
     const row = await queryFirst(this.db, "SELECT * FROM projects WHERE id = ?1", [id]);
-    return row ? rowToModel<Project>(row) : null;
+    return row ? rowToProject(row) : null;
   }
 
   async list(scope: ProjectListScope, { limit, cursor }: Page): Promise<Project[]> {
@@ -166,7 +173,7 @@ export class SqlProjectStore implements ProjectStore {
       `SELECT * FROM projects WHERE ${clause}${after} ORDER BY created_at DESC, id DESC LIMIT ?`,
       [...binds, ...(cursor ? [cursor.position, cursor.id] : []), limit],
     );
-    return rows.map((r) => rowToModel<Project>(r));
+    return rows.map(rowToProject);
   }
 
   async delete(id: string): Promise<DeleteProjectResult> {

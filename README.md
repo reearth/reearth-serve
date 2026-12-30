@@ -839,4 +839,6 @@ See [ROADMAP.md](./ROADMAP.md) for the full development roadmap.
 
 ## Contributing
 
+The end-to-end tests, also those with an external directory, compare each `/api/v1` and `/files` answer they receive with the OpenAPI document of the running server. A status, media type, field or value the document does not name fails the test, so change the answer or its `describeRoute`.
+
 See [CONTRIBUTING.md](./CONTRIBUTING.md) for development setup, scripts, deployment, testing, and database migrations.
