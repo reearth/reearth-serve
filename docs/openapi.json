@@ -3366,6 +3366,16 @@
           }
         }
       },
+      "WebhookChangeUnavailable": {
+        "description": "The server is busy, access could not be checked, or the host of a given url could not be looked up. The code says which",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
       "WebhooksNotConfigured": {
         "description": "Webhooks are not configured on this server",
         "content": {
@@ -4521,7 +4531,7 @@
           "Assets"
         ],
         "summary": "List files in asset (NDJSON stream)",
-        "description": "Returns a stream of newline-delimited JSON (`application/x-ndjson`): one `FileEntry` object per line, each terminated by `\\n`. The schema below describes a single line. Read the body line by line rather than as one JSON document.",
+        "description": "Returns a stream of newline-delimited JSON (`application/x-ndjson`): one `FileEntry` object per line, each terminated by `\\n`. The schema below describes a single line. A readable list with no matches returns an empty stream. In-place entries take precedence over the manifest. After extraction, Serve checks the original if missed entries are enabled. If the reader refuses a zip or an archive without a recorded index, Serve can use the manifest alone. Refusal of another indexed format or an open reader unable to list returns 409 even for an unmatched prefix. An unrecovered storage error before streaming returns 500. Discard interrupted lists.",
         "responses": {
           "200": {
             "description": "NDJSON stream of file entries",
@@ -4555,6 +4565,16 @@
           },
           "404": {
             "$ref": "#/components/responses/AssetNotFound"
+          },
+          "409": {
+            "description": "No list is available. Extraction is pending or running (`files_not_ready`), or it finished, failed or was skipped (`files_not_readable`). If cleanup or a manual retry restarts a failed extraction, the code returns to `files_not_ready` while the job is open.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -5940,7 +5960,7 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
-          "503": {
+          "501": {
             "description": "The host of the chosen protocol is not configured",
             "content": {
               "application/problem+json": {
@@ -5949,6 +5969,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/TenancyUnavailable"
           }
         },
         "parameters": [
@@ -6218,7 +6241,7 @@
             "$ref": "#/components/responses/WebhooksNotConfigured"
           },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WebhookChangeUnavailable"
           }
         },
         "parameters": [
@@ -6322,7 +6345,7 @@
             "$ref": "#/components/responses/WebhooksNotConfigured"
           },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WebhookChangeUnavailable"
           }
         },
         "parameters": [
@@ -8016,11 +8039,12 @@
     "webhooks_unavailable": 501,
     "webhook_url_refused": 400,
     "webhook_disabled": 409,
+    "host_lookup_failed": 503,
     "unknown_upstream": 400,
     "bucket_not_empty": 409,
     "bucket_without_upstream": 409,
     "project_without_workspace": 400,
-    "storage_api_unavailable": 503,
+    "storage_api_unavailable": 501,
     "site_hosts_unavailable": 501,
     "name_invalid": 400,
     "name_reserved": 400,
@@ -8060,6 +8084,8 @@
     "body_timeout": 408,
     "body_too_large": 413,
     "server_busy": 503,
-    "internal_error": 500
+    "internal_error": 500,
+    "files_not_ready": 409,
+    "files_not_readable": 409
   }
 }

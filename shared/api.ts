@@ -661,8 +661,9 @@ export const ERROR_CODES = {
   thumbnails_unavailable: 501, thumbnail_unsupported: 422, source_missing: 409, thumbnail_queue_unavailable: 503,
   limit_reached: 409, name_taken: 409,
   cursor_ahead: 400, webhooks_unavailable: 501, webhook_url_refused: 400, webhook_disabled: 409,
+  host_lookup_failed: 503,
   unknown_upstream: 400, bucket_not_empty: 409, bucket_without_upstream: 409,
-  project_without_workspace: 400, storage_api_unavailable: 503,
+  project_without_workspace: 400, storage_api_unavailable: 501,
   site_hosts_unavailable: 501, name_invalid: 400, name_reserved: 400, name_released: 409,
   domain_not_verified: 409, previews_unavailable: 400, not_custom_domain: 400,
   authentication_required: 401, invalid_token: 401, unknown_account: 401, invalid_session: 401,
@@ -674,6 +675,7 @@ export const ERROR_CODES = {
   invalid_parts: 400, checksum_mismatch: 422, upload_under_verification: 409, verification_stopped: 409, blob_unavailable: 409,
   route_not_found: 404, method_not_allowed: 405, invalid_json: 400, invalid_request: 400,
   body_incomplete: 400, body_timeout: 408, body_too_large: 413, server_busy: 503, internal_error: 500,
+  files_not_ready: 409, files_not_readable: 409,
 } as const satisfies Record<string, number>;
 
 export const MAX_FIELD_ERRORS = 20;
