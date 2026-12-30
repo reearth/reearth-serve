@@ -579,6 +579,7 @@ Only the same project can claim that subdomain again, immediately, for any of it
 The site starts enabled with previews off and normally serves immediately.
 If a lookup overlaps the claim, visitors may still see `410` for up to a minute.
 The name stays held even if the project is deleted.
+Only an operator can [free a released subdomain](./docs/self-hosting.md#free-a-released-site-name) for another project.
 
 Deploy this version to all servers and cleanup jobs before issuing the first name.
 An older version can still remove released names.

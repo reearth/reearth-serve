@@ -35,6 +35,7 @@
     "perf:profile": "tsx scripts/perf/budgets/profile.ts",
     "db:hash": "bash scripts/atlas.sh migrate hash --env d1 && bash scripts/atlas.sh migrate hash --env node",
     "db:check": "bash scripts/db-check.sh",
+    "site-names:free": "NODE_OPTIONS=--experimental-sqlite tsx scripts/free-site-name.ts",
     "keys:revoke": "NODE_OPTIONS=--experimental-sqlite tsx scripts/revoke-service-keys.ts",
     "build:node": "node scripts/build-node.mjs",
     "start:node": "NODE_OPTIONS=--experimental-sqlite tsx runtime/node/start.ts",

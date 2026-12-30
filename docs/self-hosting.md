@@ -280,6 +280,44 @@ empty.
 5. Set `SIGNING_SECRET` to the old value, so that password cookies and signed links
    stay valid. Then start Serve.
 
+## Free a released site name
+
+This command supports a Node SQLite file or D1. It cannot connect to a
+running sqld server.
+
+A released subdomain stays with its project indefinitely, even if the project
+is deleted. Leave it alone if the same project will use it again.
+
+**Freeing removes only the reservation.** The current site suffix, naming
+rules and project limits still apply. No project can reclaim a label longer
+than 50 characters, a label made up of 16 or more hexadecimal digits, or
+a reserved name. There is no undo command. The project event log does
+not record this operation.
+
+1. Inspect the full lowercase host, including the port for a local site.
+   The command shows the project ID, the project name or `deleted`, and the
+   release time. It changes nothing.
+
+   ```sh
+   npm run site-names:free -- --sqlite serve.sqlite --name map.sites.example.net
+   ```
+
+2. Check that the project can give up the address. To free it, repeat the
+   command with `--free` and the exact project ID shown in step 1.
+
+   ```sh
+   npm run site-names:free -- --sqlite serve.sqlite --name map.sites.example.net --free --project p1
+   ```
+
+For D1, replace `--sqlite serve.sqlite` with `--d1 <database> --local` or
+`--d1 <database> --remote`. Use `--config <file>` to select the configuration.
+Local D1 also accepts `--persist-to <directory>`.
+
+The command refuses active hosts, custom domains, missing names and mismatched
+projects. It checks the claim and release times again when it deletes the row.
+If the name changed during the command, inspect it again. The host can still answer
+`410` for up to a minute. A new claim clears the cached answer.
+
 ## Backups and updates
 
 - The database and the bucket belong together. Restore the database first. Files
