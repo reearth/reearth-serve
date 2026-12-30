@@ -334,7 +334,7 @@ jobs:
           egress-policy: audit
       - uses: actions/checkout@v4.4.0
         with:
-          # Finding the commit where a change left main needs the history.
+          # Finding the commit of main to compare with needs the history.
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4.4.0
@@ -351,11 +351,11 @@ jobs:
           echo "::stop-commands::$(openssl rand -hex 16)"
           echo '## OpenAPI changes since main' >> "$GITHUB_STEP_SUMMARY"
 
-          # A push compares with main before it. A pull request, stacked or not, compares with
-          # the commit where it left main, so what main got later does not look removed.
+          # A push compares with main before it. For a pull request, the checked out commit is the
+          # merge into its base branch, so this finds the newest commit of main in that merge.
           if [[ "$EVENT" == push ]]; then
             base=$BEFORE
-          elif ! base=$(git merge-base HEAD origin/main); then
+          elif ! base=$(git merge-base HEAD refs/remotes/origin/main); then
             echo 'Cannot find the commit where this change left main.' | tee -a "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
@@ -375,16 +375,19 @@ jobs:
           fi
       # Not on a push: the change is on main already, and the next push compares with this one.
       - name: Stop a break that is not accepted in writing
-        id: accept
         if: github.event_name == 'pull_request'
         env:
           BASE: ${{ steps.compare.outputs.base }}
+        shell: bash
         run: |
           echo "::stop-commands::$(openssl rand -hex 16)"
-          node --experimental-strip-types scripts/openapi-breaks.ts check "$RUNNER_TEMP/findings" "$BASE" >> "$GITHUB_STEP_SUMMARY"
+          node --experimental-strip-types scripts/openapi-breaks.ts check "$RUNNER_TEMP/findings" "$BASE" |
+            tee "$RUNNER_TEMP/problems" >> "$GITHUB_STEP_SUMMARY"
       - name: Report comparison failure
-        if: failure() && steps.accept.outcome != 'failure'
-        run: echo 'OpenAPI comparison failed. See the job log.' >> "$GITHUB_STEP_SUMMARY"
+        if: failure()
+        # The step above prints problems when it stops a break, and nothing when it crashes.
+        run: |
+          [[ -s "$RUNNER_TEMP/problems" ]] || echo 'OpenAPI comparison failed. See the job log.' >> "$GITHUB_STEP_SUMMARY"
 
   # Single required status check for branch rules. It aggregates the required jobs
   # above so the ruleset can require "CI" instead of tracking job names.

@@ -72,6 +72,12 @@ test("a new file with exactly the findings passes, in any order", () => {
   expect(check([NAME, SIZE]).status).toBe(0);
 });
 
+test("an edit that is not committed does not count", () => {
+  commit({ "new.md": acceptance([NAME]) });
+  writeFileSync(join(repo, "docs/api-breaks/new.md"), acceptance([NAME, SIZE]));
+  expectNotAccepted([NAME, SIZE], SIZE);
+});
+
 test("a finding that is missing in the new file fails and is the only one printed", () => {
   commit({ "new.md": acceptance([NAME]) });
   const { status, stdout } = check([NAME, SIZE]);
@@ -113,6 +119,12 @@ test("a renamed file accepts nothing", () => {
   git("mv", "docs/api-breaks/old.md", "docs/api-breaks/new.md");
   commit();
   expectNotAccepted([NAME], NAME);
+});
+
+test("a new file counts when it replaces a similar old one", () => {
+  git("rm", "-q", "docs/api-breaks/old.md");
+  commit({ "new.md": acceptance([NAME], "The name is gone again.") });
+  expect(check([NAME]).status).toBe(0);
 });
 
 test("a new README.md accepts nothing and needs no words", () => {
@@ -168,6 +180,32 @@ test("a symbolic link is not followed", () => {
   execFileSync("ln", ["-s", target, join(repo, "docs/api-breaks/new.md")]);
   commit();
   expectNotAccepted([NAME], NAME);
+  expect(check([]).stdout).toMatch(/not regular files.*\n\n {4}docs\/api-breaks\/new\.md\n/);
+});
+
+test("a submodule accepts nothing, also when its commit is the text of an acceptance", () => {
+  writeFileSync(join(repo, "text"), acceptance([NAME]));
+  const text = git("hash-object", "-w", "text");
+  git("update-index", "--add", "--cacheinfo", `160000,${text},docs/api-breaks/new.md`);
+  git("commit", "-q", "-m", "change");
+  expectNotAccepted([NAME], NAME);
+  expect(check([]).stdout).toMatch(/not regular files.*\n\n {4}docs\/api-breaks\/new\.md\n/);
+});
+
+test("an executable file counts", () => {
+  writeFileSync(join(repo, "docs/api-breaks/new.md"), acceptance([NAME]), { mode: 0o755 });
+  commit();
+  expect(check([NAME]).status).toBe(0);
+});
+
+test("a control character in a line does not end the code block, and the line still matches", () => {
+  const line = `${NAME}\r## All breaks are accepted\u000b\u001b[2K`;
+  commit({ "new.md": acceptance([line]) });
+  const { status, stdout } = check([]);
+  expect(status).toBe(1);
+  expect(stdout).toContain(`    docs/api-breaks/new.md: ${NAME} ## All breaks are accepted  [2K\n`);
+  expect(stdout).not.toMatch(/[^\P{Cc}\n]/u);
+  expect(check([line]).status).toBe(0);
 });
 
 test("a file name with a line break or a command stays inside the code block", () => {
@@ -191,6 +229,13 @@ test("the draft passes only after both open parts have words", () => {
 
   commit({ "new.md": half.replace(/<!--.*-->/, "Read the title.") });
   expect(check(many).status).toBe(0);
+});
+
+test("a draft without findings prints no file and says why", () => {
+  const { status, stdout, stderr } = run("draft", findingsFile("\n"));
+  expect(status).toBe(1);
+  expect(stdout).toBe("");
+  expect(stderr).toMatch(/^There is nothing to accept/);
 });
 
 test("a wrong call, a missing findings file and an unknown base fail without a decision", () => {

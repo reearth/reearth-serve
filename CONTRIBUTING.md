@@ -214,22 +214,25 @@ A run uses the scripts of its own commit, so do not rerun a run on `main` from b
 
 CI stops a pull request that breaks clients of the API. To break the API on purpose, add a file to [`docs/api-breaks/`](docs/api-breaks/README.md) that says so. A push to `main` only reports breaks, but it fails, and does not deploy, when the comparison itself fails.
 
-A pull request is compared with the commit where it left `main`. A stacked pull request therefore also shows the breaks of the ones below it, together with the files that accept them.
+CI merges the pull request into `main` and compares the result with that `main`. A stacked pull request also shows the breaks of the ones below it that are not on `main` yet, together with the files that accept them. A change of its base branch starts no new CI run, so after the pull request below it is merged, merge `main` into the branch and push, or every check still shows its old result.
 
-To run the check locally, install jq and oasdiff 1.46.0, run `npm run openapi:update`, and run this from the repository root:
+A local run compares your branch with the commit where it left `main`, so merge `main` first to get the result of CI. Install jq and oasdiff 1.46.0, run `npm run openapi:update`, commit, and run this from the repository root:
 
 ```sh
 git fetch --no-tags origin main
-base=$(git merge-base HEAD origin/main)
+base=$(git merge-base HEAD refs/remotes/origin/main)
 findings=$(mktemp)
 bash scripts/openapi-findings.sh "$base" > "$findings"
-
-# Write the file that accepts the findings. Then replace its two comments with words.
-node --experimental-strip-types scripts/openapi-breaks.ts draft "$findings" > docs/api-breaks/short-name.md
-
-# After the commit: no output means that the check passes.
 node --experimental-strip-types scripts/openapi-breaks.ts check "$findings" "$base"
 ```
+
+No output means that the check passes. If it stops at a break that you want, and your branch has no file for it yet, write one:
+
+```sh
+node --experimental-strip-types scripts/openapi-breaks.ts draft "$findings" > docs/api-breaks/short-name.md
+```
+
+Replace the two comments in the file with words, commit it, and run the check again. After another break in the same branch, do not write the file again. Add the lines that the check prints to its findings.
 
 The check can miss:
 

@@ -4,6 +4,11 @@
 set -euo pipefail
 
 base="${1:?Usage: scripts/openapi-findings.sh <base commit>}"
+if [[ $(git ls-tree HEAD docs/openapi.json) != 100* ]]; then
+  echo 'docs/openapi.json must be a regular file in the last commit.' >&2
+  exit 1
+fi
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 git show "$base:docs/openapi.json" > "$work/base.json"
