@@ -8,8 +8,7 @@ import { SignJWT, type JWTVerifyGetKey } from "jose";
 import * as access from "./auth/access";
 import { MAX_BODY_BYTES } from "./body-limit";
 import { encodeEventCursor } from "./event/cursor";
-import { problemMiddleware } from "./error-bridge";
-import { checkApiErrors, expectProblem as expectHttpProblem, withDetail } from "./errors.testing";
+import { checkApiErrors, expectRegisteredProblem, expectProblem as expectHttpProblem, withDetail } from "./errors.testing";
 import { admitOnly, AdmittedAuthorizer } from "./tenancy/admitted";
 import { createApp, siteApp } from "./app";
 import { gcsApp } from "./compat/gcs/app";
@@ -19,6 +18,7 @@ import type { PresignedUrlGenerator } from "./asset/repository";
 import { storageKey } from "./asset/usecase/shared";
 import { buildNodeRuntime } from "../runtime/node/deps";
 import { MemoryDnsResolver } from "../adapters/memory/dns";
+import { writeZip } from "../adapters/memory/zip";
 import { SIGNING_SECRET } from "../adapters/memory/fixture";
 
 // hono keeps app.use and route handlers in one list; only the use() calls tell them apart.
@@ -202,7 +202,9 @@ async function send(app: Hono<never>, call: Call): Promise<Response> {
     headers: { ...(json && { "Content-Type": "application/json" }), ...(call.host && { Host: call.host }), ...call.headers },
     body: call.body === undefined ? undefined : json ? JSON.stringify(call.body) : call.body as string,
   });
-  return { status: res.status, headers: Object.fromEntries(res.headers), text: await res.text() };
+  const text = await res.text();
+  if (res.status >= 400 && call.path.startsWith("/api/v1/")) expectRegisteredProblem(res, JSON.parse(text), call.path);
+  return { status: res.status, headers: Object.fromEntries(res.headers), text };
 }
 
 function appsFor(deps: Deps): Record<Surface, Hono<never>> {
@@ -228,9 +230,10 @@ async function world(anonymousUploadEnabled = false) {
   const workspace = (await as(owner, { method: "POST", path: "/api/v1/workspaces", body: { name: "W" } }, 201)).workspace.id as string;
   await as(other, { method: "POST", path: "/api/v1/workspaces", body: { name: "Other" } }, 201);
   const project = (await as(owner, { method: "POST", path: "/api/v1/projects", body: { name: "P", workspaceId: workspace } }, 201)).project.id as string;
+  const emptyZip = new TextDecoder().decode(writeZip([]));
   const archive = (await as(owner, {
-    method: "POST", path: "/api/v1/assets", body: "PK\x03\x04",
-    headers: upload("site.zip", "application/zip", "PK\x03\x04", { "X-Project-Id": project, "X-Skip-Extraction": "true" }),
+    method: "POST", path: "/api/v1/assets", body: emptyZip,
+    headers: upload("site.zip", "application/zip", emptyZip, { "X-Project-Id": project, "X-Skip-Extraction": "true" }),
   }, 201)).asset.id as string;
   const file = (await as(owner, {
     method: "POST", path: "/api/v1/assets", body: "hello",
@@ -985,7 +988,6 @@ describe("REST request validation", () => {
 
   test.each(validators)("$route rejects an invalid $target", async ({ handler, target, route }) => {
     const app = new Hono<AppEnv>();
-    app.use("*", problemMiddleware);
     app.post("/", handler, (c) => c.body(null, 204));
     const res = await app.request("/?limit=x&limit=y&prefix=x&prefix=y&workspaceId=x&workspaceId=y", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: "[]",

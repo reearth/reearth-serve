@@ -9,6 +9,8 @@ import { openArchive, type ArchiveDeps, type ArchiveReader, type ArchiveSource }
 import { accessCtx, authorizeAsset, deniedResponse } from "../../auth/access";
 import { fileListExamples } from "../../openapi-examples";
 import { fileEntrySchema, idParamSchema, fileListQuerySchema } from "../../../shared/openapi";
+import { isOpen } from "../../job/model";
+import { problem } from "../../errors";
 import { jsonError } from "../../openapi";
 import { storedMediaType } from "../../file/media-type";
 
@@ -17,10 +19,11 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
     describeRoute({
       tags: ["Assets"],
       summary: "List files in asset (NDJSON stream)",
-      description: "Returns a stream of newline-delimited JSON (`application/x-ndjson`): one `FileEntry` object per line, each terminated by `\\n`. The schema below describes a single line. Read the body line by line rather than as one JSON document.",
+      description: "Returns a stream of newline-delimited JSON (`application/x-ndjson`): one `FileEntry` object per line, each terminated by `\\n`. The schema below describes a single line. A readable list with no matches returns an empty stream. In-place entries take precedence over the manifest. After extraction, Serve checks the original if missed entries are enabled. If the reader refuses a zip or an archive without a recorded index, Serve can use the manifest alone. Refusal of another indexed format or an open reader unable to list returns 409 even for an unmatched prefix. An unrecovered storage error before streaming returns 500. Discard interrupted lists.",
       responses: {
         200: { description: "NDJSON stream of file entries", content: { "application/x-ndjson": { schema: resolver(fileEntrySchema), examples: fileListExamples } } },
         404: jsonError("Asset not found"),
+        409: jsonError("No list is available. Extraction is pending or running (`files_not_ready`), or it finished, failed or was skipped (`files_not_readable`). If cleanup or a manual retry restarts a failed extraction, the code returns to `files_not_ready` while the job is open."),
       },
     }),
     param(idParamSchema),
@@ -67,21 +70,38 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
     }
 
     for (const layout of layouts.filter((l) => l.archive)) {
+      if (inPlace) {
+        const original = await listingReader(archiveDeps, inPlace);
+        if (original === "unlistable") break;
+        if (original) return ndjson(entryLines(original, prefix));
+      }
       const manifest = await storage.get(manifestKey(layout));
+      const source = missed ?? (!manifest && !inPlace && layout === layouts[0] ? zipSource(layout) : null);
+      const reader = source && await listingReader(archiveDeps, source).catch(async error => {
+        await manifest?.body.cancel();
+        throw error;
+      });
+      if (reader === "unlistable") {
+        await manifest?.body.cancel();
+        break;
+      }
       if (manifest) {
-        const extracted = missed ? new PathSet() : null;
+        const extracted = reader ? new PathSet() : null;
         const stored = manifest.body
           .pipeThrough(new TextDecoderStream())
           .pipeThrough(filterNdjsonByPrefix(prefix, extracted ? (path) => extracted.add(path) : undefined))
           .pipeThrough(new TextEncoderStream());
-        if (!missed || !extracted) return ndjson(stored);
-        return ndjson(followedBy(stored, () => linesInPlace(archiveDeps, missed, prefix, (path) => !extracted.has(path))));
+        if (!reader || !extracted) return ndjson(stored);
+        return ndjson(followedBy(stored, () => entryLines(reader, prefix, path => !extracted.has(path))));
       }
-      const source = layout === layouts[0] ? (inPlace ?? missed ?? zipSource(layout)) : null;
-      const lines = source && (await linesInPlace(archiveDeps, source, prefix));
-      if (lines) return ndjson(lines);
+      if (reader) return ndjson(entryLines(reader, prefix));
     }
-    return ndjson("");
+    const { status, jobId } = served?.version ?? asset;
+    const waiting = status === "pending" || status === "extracting";
+    const job = !waiting && jobId ? await c.get("jobs").find(jobId) : null;
+    return waiting || (job && isOpen(job))
+      ? problem(c, "files_not_ready", "The file list is not ready. Try again after extraction.")
+      : problem(c, "files_not_readable", "The archive cannot be listed.");
   });
 }
 
@@ -90,36 +110,34 @@ function zipSource(layout: Layout): ArchiveSource | null {
   return layout.archiveFormat === "zip" ? archiveSource(layout) : null;
 }
 
-async function linesInPlace(
-  deps: ArchiveDeps,
-  source: ArchiveSource,
-  prefix: string,
-  wanted?: (path: string) => boolean,
-): Promise<ReadableStream<Uint8Array> | null> {
+async function listingReader(deps: ArchiveDeps, source: ArchiveSource): Promise<ArchiveReader | "unlistable" | null> {
   const opened = await openArchive(deps, source);
-  if (opened.ok && (await opened.reader.listable())) return entryLines(opened.reader, prefix, wanted);
+  if (opened.ok && await opened.reader.listable()) return opened.reader;
   console.warn(`list-files: ${source.key} is not listable in place (${opened.ok ? "too many replaced entries" : opened.reason})`);
-  return null;
+  return opened.ok || (source.index && source.format) ? "unlistable" : null;
 }
 
 function followedBy(
   first: ReadableStream<Uint8Array>,
-  openNext: () => Promise<ReadableStream<Uint8Array> | null>,
+  openNext: () => ReadableStream<Uint8Array>,
 ): ReadableStream<Uint8Array> {
-  let reader: ReadableStreamDefaultReader<Uint8Array> | null = first.getReader();
+  let reader = first.getReader();
   let opened = false;
+  let cancelled = false;
   return new ReadableStream({
     async pull(controller) {
-      while (reader) {
+      for (;;) {
         const { done, value } = await reader.read();
+        if (cancelled) return;
         if (!done) return controller.enqueue(value);
-        reader = opened ? null : ((await openNext())?.getReader() ?? null);
+        if (opened) return controller.close();
+        reader = openNext().getReader();
         opened = true;
       }
-      controller.close();
     },
     async cancel(reason) {
-      await reader?.cancel(reason);
+      cancelled = true;
+      await reader.cancel(reason);
     },
   });
 }
@@ -157,18 +175,19 @@ export function entryLines(
 export function filterNdjsonByPrefix(prefix: string, onPath?: (path: string) => void): TransformStream<string, string> {
   const passes = (line: string): boolean => {
     if (!line) return false;
-    if (!prefix && !onPath) return true;
+    let path: unknown;
     try {
-      const { path } = JSON.parse(line) as { path: string };
-      if (!path.startsWith(prefix)) return false;
-      onPath?.(path);
-      return true;
+      path = JSON.parse(line).path;
     } catch {
-      return false; // a malformed line is left out
+      throw new Error("Invalid file list entry");
     }
+    if (typeof path !== "string") throw new Error("Invalid file list entry");
+    if (!path.startsWith(prefix)) return false;
+    onPath?.(path);
+    return true;
   };
   const handOn = (lines: string[], controller: TransformStreamDefaultController<string>) => {
-    const passed = lines.filter(passes);
+    const passed = lines.filter(prefix || onPath ? passes : Boolean);
     if (passed.length > 0) controller.enqueue(passed.join("\n") + "\n");
   };
   let rest = "";
@@ -179,6 +198,12 @@ export function filterNdjsonByPrefix(prefix: string, onPath?: (path: string) => 
       handOn(lines, controller);
     },
     flush(controller) {
+      if (!rest) return;
+      try {
+        fileEntrySchema.parse(JSON.parse(rest));
+      } catch {
+        throw new Error("Invalid file list entry");
+      }
       handOn([rest], controller);
     },
   });

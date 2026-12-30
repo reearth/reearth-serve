@@ -11,10 +11,8 @@ import { denyAnonymousUpload } from "./shared";
 import { jobResponseSchema, idParamSchema } from "../../../shared/openapi";
 import { jsonError, jsonResponse } from "../../openapi";
 import { failureClassOf } from "../../job/failure-class";
-import type { Job } from "../../job/model";
+import { isOpen, type Job } from "../../job/model";
 import { startOver, tooManyStarts, tooManyStartsSpec, type StartResult } from "../../job/start-limit";
-
-const isOpen = ({ status }: Job) => status === "pending" || status === "running";
 
 export function registerExtractRoute(app: Hono<AppEnv>) {
   app.post("/:id/extract",

@@ -19,10 +19,7 @@ import {
 import type { DnsResolver } from "./dns";
 import type { CustomHostnameProvisioner } from "./provisioner";
 import { apexHost } from "./middleware";
-import type { SiteHost, SiteHostKind, SiteHostPatch, SiteHostStore } from "./repository";
-
-/** Per-project cap on active names. Raised per plan later (B2). */
-export const SITE_HOST_QUOTA = 20;
+import { SITE_HOST_QUOTA, type SiteHost, type SiteHostKind, type SiteHostPatch, type SiteHostStore } from "./repository";
 
 /** How long a released name is held before it can be claimed again (B3). */
 export const RELEASE_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
@@ -123,7 +120,6 @@ export async function claimSiteHost(deps: SiteHostDeps, params: ClaimParams): Pr
   if (existing) {
     const held = await holdError(deps, existing, params.asset.projectId, token, now);
     if (held) return held;
-    await deps.hosts.remove(existing);
   }
 
   const host: SiteHost = {
@@ -143,13 +139,10 @@ export async function claimSiteHost(deps: SiteHostDeps, params: ClaimParams): Pr
     createdAt: now,
     createdBy: params.userId,
   };
-  // A concurrent claim that won the race owns the row; report it as taken
-  // rather than overwriting it. No row at all means the asset was deleted
-  // after the caller read it, and the insert refused to name it.
-  if (!await deps.hosts.insert(host)) {
-    if (!await deps.hosts.find(hostname)) return notFoundRefusal("asset_not_found");
-    return { ok: false, code: "name_taken", detail: NAME_ERRORS.taken };
-  }
+  const result = await deps.hosts.insert(host, existing);
+  if (result === "asset_not_found") return notFoundRefusal(result);
+  if (result === "name_taken") return { ok: false, code: result, detail: NAME_ERRORS.taken };
+  if (result === "limit_reached") return { ok: false, code: result, detail: SITE_HOST_ERRORS.quota };
 
   // The resolver may have cached this hostname as a miss (a visitor who tried
   // the name before it existed); drop it so the site is live immediately.

@@ -494,7 +494,9 @@ export async function* streamNdjson(
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "";
   for (;;) {
-    const { done, value } = await reader.read();
+    const { done, value } = await reader.read().catch((cause: unknown) => {
+      throw new Error("File list interrupted", { cause });
+    });
     if (done) break;
     buffer += value;
     const lines = buffer.split("\n");
