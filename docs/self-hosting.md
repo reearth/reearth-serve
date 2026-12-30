@@ -258,19 +258,24 @@ Under many parallel writes, a libSQL server can stop taking writes
 hang, while reads and its health path still answer. A restart ends it. The Compose
 file and the cloud modules set `SQLD_CHECKPOINT_INTERVAL_S=10`. The server then
 writes its log back into the database file every 10 seconds instead of after
-commits, which takes away the known trigger. The log needs more disk between two
-runs: up to about 110 MiB in our tests, where it was below 20 MiB.
+commits, which takes away the known trigger. The log then holds everything that was
+written since the last run, so its size has no fixed limit. It reached about 110 MiB
+under many small writes and 712 MiB while we loaded 703 MiB of data. Leave free disk
+for the most that you write in 10 seconds, also when you import a database.
 
 With the timer, the server also rebuilds its database file after a large delete,
 once the file has at least 256 MiB and more than half of it is free. The file then
 shrinks to the data that is left. Writes wait until the rebuild ends: 2 to 3 seconds
 in our tests with 270 MiB left, and longer with more data or a slower disk. Serve
-gives up on a write after 15 seconds.
+gives up on a write after 15 seconds. A database that is already in this state is
+rebuilt about 10 seconds after its first start with the timer.
 
 The rebuild needs free disk for about three times the data that is left. Part of
-that is a temporary copy, which `SQLITE_TMPDIR=/var/lib/sqld` puts on the data disk
-because `/tmp` is in memory. If that copy does not fit, the file keeps its size, and
-the server logs `vacuum failed` and tries again every 10 seconds.
+that is a temporary copy. `SQLITE_TMPDIR=/var/lib/sqld` puts it, and SQLite's other
+temporary files, on the data disk because `/tmp` is in memory. If the copy does not
+fit, the file keeps its size, and the server logs `vacuum failed` and tries again
+every 10 seconds. Each try can fill the disk and make writes wait, so add disk when
+you see that message.
 
 On a libSQL server that you run yourself, set the same timer, and set
 `SQLITE_TMPDIR` to a folder on its data disk.
