@@ -10,6 +10,7 @@ import type { z } from "zod";
 import { siteFixture, token } from "../../adapters/memory/site-fixture";
 import { errorXml, fakeStore } from "../../adapters/s3/fake-store";
 import { S3PresignedUrlGenerator } from "../../adapters/s3/presigned";
+import { SqlAtomicWrites } from "../../adapters/sql/writes";
 import { storageKey, versionStorageKey } from "../../core/asset/usecase/shared";
 import { expectProblem } from "../../core/errors.testing";
 import { createApp } from "../../core/app";
@@ -488,6 +489,32 @@ describe("project upload results", () => {
       }
       expect(await missing(await finish("editor", versionId))).toEqual(await missing(await finish("editor", unknown)));
       expect((await finish("u1", versionId)).status).toBe(201);
+    });
+
+    test("a version whose write is stored but reports an error is read as a repetition", async () => {
+      const { versions } = runtime.deps;
+      const before = await versions.count(id);
+      const { createVersion } = SqlAtomicWrites.prototype;
+      vi.spyOn(SqlAtomicWrites.prototype, "createVersion").mockImplementationOnce(async function (this: SqlAtomicWrites, write) {
+        await createVersion.call(this, write);
+        throw new Error("no answer from the database");
+      });
+      expect(await missing(await finish("editor", versionId))).toEqual(await missing(await finish("editor", unknown)));
+      expect(await versions.count(id)).toBe(before + 1);
+      expect((await finish("u1", versionId)).status).toBe(201);
+    });
+
+    test("a version added while a failed completion looks for it is read as a repetition", async () => {
+      const { blobRefs, storage } = runtime.deps;
+      const find = blobRefs.find.bind(blobRefs);
+      vi.spyOn(storage, "head").mockRejectedValueOnce(new Error("storage is unavailable"));
+      const reservation = vi.spyOn(blobRefs, "find").mockImplementationOnce(async (key) => {
+        const reserved = await find(key);
+        expect((await finish("u1", versionId)).status).toBe(201);
+        return reserved;
+      });
+      expect(await missing(await finish("editor", versionId))).toEqual(await missing(await finish("editor", unknown)));
+      expect(reservation).toHaveBeenCalled();
     });
 
     test("every role that may create and read gets the same version again, and nothing is written", async () => {
