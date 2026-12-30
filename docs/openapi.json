@@ -4577,7 +4577,7 @@
           "Assets"
         ],
         "summary": "List files in asset (NDJSON stream)",
-        "description": "Returns a stream of newline-delimited JSON (`application/x-ndjson`): one `FileEntry` object per line, each terminated by `\\n`. The schema below describes a single line. Read the body line by line rather than as one JSON document.",
+        "description": "Returns a stream of newline-delimited JSON (`application/x-ndjson`): one `FileEntry` object per line, each terminated by `\\n`. The schema below describes a single line. A readable list with no matches returns an empty stream. In-place entries take precedence over the manifest. After extraction, Serve checks the original if missed entries are enabled. If the reader refuses a zip or an archive without a recorded index, Serve can use the manifest alone. Refusal of another indexed format or an open reader unable to list returns 409 even for an unmatched prefix. An unrecovered storage error before streaming returns 500. Discard interrupted lists.",
         "responses": {
           "200": {
             "description": "NDJSON stream of file entries",
@@ -4611,6 +4611,16 @@
           },
           "404": {
             "$ref": "#/components/responses/AssetNotFound"
+          },
+          "409": {
+            "description": "No list is available. Extraction is pending or running (`files_not_ready`), or it finished, failed or was skipped (`files_not_readable`). If cleanup or a manual retry restarts a failed extraction, the code returns to `files_not_ready` while the job is open.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -8180,6 +8190,8 @@
     "body_too_large": 413,
     "unsupported_media_type": 415,
     "server_busy": 503,
-    "internal_error": 500
+    "internal_error": 500,
+    "files_not_ready": 409,
+    "files_not_readable": 409
   }
 }
