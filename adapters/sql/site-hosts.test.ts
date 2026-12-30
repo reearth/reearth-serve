@@ -1,10 +1,12 @@
 // `SqlSiteHostStore` against a real SQLite engine, so the SQL the Worker sends
 // to D1 is the SQL a test executes (ADR-012 §3, ADR-013 B2).
 import { describe, expect, test, vi } from "vitest";
+import { MemoryCustomHostnames } from "../memory/custom-hostnames";
+import { MemorySiteHostStore } from "../memory/fixture";
 import { createSqliteClient } from "../memory/sqlite-node";
 import { SqlSiteHostStore } from "./site-hosts";
 import { EventRecorder } from "./events";
-import { claimSiteHost } from "../../core/site/usecase";
+import { claimSiteHost, purgeReleasedCustomDomains, releaseSiteHost, updateSiteHost, verifySiteHost } from "../../core/site/usecase";
 import { verificationRecordValue, verificationToken } from "../../core/site/custom";
 import { SITE_HOST_QUOTA, type SiteHost } from "../../core/site/repository";
 
@@ -48,18 +50,202 @@ function host(over: Partial<SiteHost> = {}): SiteHost {
   };
 }
 
+describe.each(["SQLite", "memory"])("%s released names", (engine) => {
+  const asset = {
+    id: ASSET_IDS[0], projectId: "p1", type: "archive" as const, filename: "site.zip",
+    contentType: "application/zip", size: 1, createdAt: 0, expiresAt: 0,
+  };
+  const other = { ...asset, id: ASSET_IDS[1], projectId: "p2" };
+  const hostname = host().hostname;
+  const day = 86400000;
+
+  async function released(kind: SiteHost["kind"] = "subdomain", verifiedAt: number | null = null) {
+    const db = createSqliteClient();
+    const ids = new Set(ASSET_IDS);
+    const hosts = engine === "memory" ? new MemorySiteHostStore((id) => ids.has(id)) : storeWith(ASSET_IDS, db);
+    await hosts.insert(host({ kind, verifiedAt, disabledAt: 4, previews: true, previewsOriginal: true }));
+    await hosts.release(host(), 2000);
+    const deps = { hosts, suffix: SUFFIX };
+    const claim = (target = asset, now = 3000) => claimSiteHost(deps, { asset: target, hostname, userId: "next", now });
+    return { deps, hosts, claim, db, ids };
+  }
+
+  describe.each([1000, 4000])("reclaim at %i", (now) => {
+    test.each(["disable", "enable", "previews", "release"])("the original claim alone accepts a delayed %s operation", async (action) => {
+      const db = createSqliteClient();
+      const seed = engine === "memory" ? new MemorySiteHostStore() : storeWith(ASSET_IDS, db);
+      const hosts = engine === "memory" ? seed : new SqlSiteHostStore(db, new EventRecorder(db, { webhooks: false }));
+      const deps = { hosts, suffix: SUFFIX };
+      const params = { hostname, assetId: asset.id, projectId: asset.projectId, now };
+      await seed.insert(host({ disabledAt: action === "enable" ? 1000 : null }));
+
+      const replace = async () => {
+        expect(await releaseSiteHost(deps, params)).toEqual({ ok: true });
+        const result = await claimSiteHost(deps, { hostname, asset, now, userId: "new" });
+        expect(result).toMatchObject({ ok: true, host: { createdAt: Math.max(now, 1001) } });
+        if (action === "enable") expect((await updateSiteHost(deps, { ...params, disabled: true })).ok).toBe(true);
+      };
+      const update = hosts.update.bind(hosts);
+      const release = hosts.release.bind(hosts);
+      if (action === "release") {
+        vi.spyOn(hosts, "release").mockImplementationOnce(async (...args) => {
+          await replace();
+          return release(...args);
+        });
+      } else {
+        vi.spyOn(hosts, "update").mockImplementationOnce(async (...args) => {
+          await replace();
+          return update(...args);
+        });
+      }
+
+      const result = action === "release" ? await releaseSiteHost(deps, params) : await updateSiteHost(deps, {
+        ...params, ...(action === "previews" ? { previews: true } : { disabled: action === "disable" }),
+      });
+      expect(result).toMatchObject({ ok: false, code: "host_not_found" });
+      expect(await hosts.find(hostname)).toMatchObject({
+        assetId: asset.id, releasedAt: null, createdBy: "new", createdAt: Math.max(now, 1001),
+        disabledAt: action === "enable" ? now : null, previews: false,
+      });
+      if (engine === "SQLite") {
+        const events = (await db.execute("SELECT type FROM events ORDER BY seq")).rows.map((row) => row.type);
+        expect(events).toEqual(["site_host.released", "site_host.claimed", ...(action === "enable" ? ["site_host.disabled"] : [])]);
+      }
+    });
+  });
+
+  test("an active subdomain stays with its current claim even after a matching read", async () => {
+    const hosts = engine === "memory" ? new MemorySiteHostStore() : store();
+    await hosts.insert(host());
+    const seen = await hosts.find(hostname);
+    expect(await hosts.insert(host({ createdAt: 2000 }), seen)).toBe("name_taken");
+    expect(await hosts.find(hostname)).toEqual(host());
+  });
+
+  test("a released subdomain has no certificate to mark released", async () => {
+    const { hosts } = await released();
+    expect(await hosts.markCertificateReleased(hostname, host().createdAt)).toBe(false);
+    expect((await hosts.find(hostname))?.certificateStatus).toBeNull();
+  });
+
+  test("late verification leaves the newer released claim's certificate alone", async () => {
+    const hosts = engine === "memory" ? new MemorySiteHostStore() : store();
+    const provisioner = new MemoryCustomHostnames();
+    const original = host({ kind: "custom", hostname: "map.example.test", verifiedAt: 1, certificateStatus: "pending" });
+    const next = { ...original, createdAt: 32 * day, verifiedAt: 32 * day, certificateStatus: "active" };
+    await hosts.insert(original);
+    vi.spyOn(provisioner, "provision").mockImplementationOnce(async () => {
+      await hosts.release(original, 2000);
+      await hosts.insert(next, await hosts.find(original.hostname));
+      await hosts.release(next, 33 * day);
+      return { status: "active" };
+    });
+    const result = await verifySiteHost({ hosts, suffix: SUFFIX, provisioner }, { assetId: asset.id, hostname: original.hostname });
+    expect(result).toMatchObject({ ok: false, code: "host_not_found" });
+    expect(await hosts.find(original.hostname)).toMatchObject({ createdAt: next.createdAt, releasedAt: 33 * day, certificateStatus: "active" });
+    expect(provisioner.deprovisioned).toEqual([]);
+  });
+
+  test("a certificate release belongs to one custom claim", async () => {
+    const { hosts } = await released("custom", 2);
+    const old = (await hosts.find(hostname))!;
+    const next = host({ kind: "custom", verifiedAt: 3, certificateStatus: "active", createdAt: 999 });
+    expect(await hosts.insert(next, old)).toBe("claimed");
+    const current = (await hosts.find(hostname))!;
+    expect(current.createdAt).toBe(1001);
+    expect(await hosts.release(current, 4000)).toBe(true);
+    expect(await hosts.markCertificateReleased(hostname, old.createdAt)).toBe(false);
+    expect((await hosts.find(hostname))?.certificateStatus).toBe("active");
+    expect(await hosts.markCertificateReleased(hostname, current.createdAt)).toBe(true);
+  });
+
+  test.each([29, 31, 3653])("the project keeps its name after %i days", async (days) => {
+    const { deps, hosts, claim } = await released();
+    const now = 2000 + days * day;
+    const taken = { ok: false, code: "name_taken", detail: "name is taken" };
+    expect(await claim(other, now)).toEqual(taken);
+    expect(await purgeReleasedCustomDomains(deps, { now })).toEqual([]);
+    expect(await claim(other, now)).toEqual(taken);
+    expect((await claim(asset, now)).ok).toBe(true);
+    expect(await hosts.find(hostname)).toMatchObject({
+      assetId: asset.id, createdBy: "next", createdAt: now, disabledAt: null, previews: false, releasedAt: null,
+    });
+    expect((await hosts.find(hostname))?.previewsOriginal).toBeFalsy();
+  });
+
+  test("only one concurrent claim by the owner succeeds", async () => {
+    const { claim } = await released();
+    const results = await Promise.all([claim(other), claim(), claim()]);
+    expect(results.map((r) => r.ok || r.code)).toEqual(["name_taken", true, "name_taken"]);
+  });
+
+  test("the store checks the owner and both kinds at replacement", async () => {
+    const { hosts, deps, claim } = await released();
+    const seen = (await hosts.find(hostname))!;
+    const insert = vi.spyOn(hosts, "insert");
+    expect(await claim(other)).toMatchObject({ ok: false, code: "name_taken" });
+    const custom = { ...deps, suffix: ".new.example.test" };
+    expect(await claimSiteHost(custom, { asset, hostname, kind: "custom", userId: null, now: 40 * day }))
+      .toEqual({ ok: false, code: "name_taken", detail: "name is taken" });
+    expect(insert).not.toHaveBeenCalled();
+    expect(await hosts.insert(host({ assetId: other.id, projectId: other.projectId }), seen)).toBe("name_taken");
+    expect(await hosts.insert(host({ kind: "custom" }), seen)).toBe("name_taken");
+    expect(await hosts.insert(host(), { ...seen, kind: "custom" })).toBe("name_taken");
+    expect(await hosts.find(hostname)).toEqual(seen);
+  });
+
+  test("a missing target asset leaves the released name held", async () => {
+    const { hosts, claim, db, ids } = await released();
+    const seen = (await hosts.find(hostname))!;
+    vi.spyOn(hosts, "find").mockImplementationOnce(async () => {
+      ids.delete(asset.id);
+      if (engine === "SQLite") await db.execute("DELETE FROM assets WHERE id = ?1", [asset.id]);
+      return seen;
+    });
+    expect(await claim()).toMatchObject({ code: "asset_not_found" });
+    expect(await hosts.find(hostname)).toEqual(seen);
+  });
+
+  test.each([null, 1000])("only verified custom domains wait 30 days (verified at %s)", async (verifiedAt) => {
+    const { hosts, deps } = await released("custom", verifiedAt);
+    const claim = (now: number) => claimSiteHost({ ...deps, suffix: ".new.example.test" },
+      { asset, hostname, kind: "custom", userId: null, now });
+    if (verifiedAt) {
+      expect(await claim(2000 + 30 * day - 1)).toMatchObject({ code: "name_released" });
+      expect((await claim(2000 + 30 * day)).ok).toBe(true);
+    } else {
+      expect((await claim(2000)).ok).toBe(true);
+    }
+    expect(await hosts.release((await hosts.find(hostname))!, 31 * day)).toBe(true);
+    expect(await purgeReleasedCustomDomains(deps, { now: 62 * day })).toEqual([hostname]);
+  });
+});
+
 describe("site claims", () => {
   const asset = {
     id: ASSET_IDS[1], projectId: "p2", type: "archive" as const, filename: "site.zip",
     contentType: "application/zip", size: 1, createdAt: 0, expiresAt: 0,
   };
 
+  test("release and reclaim record one event each for the corresponding asset", async () => {
+    const db = createSqliteClient();
+    const seed = storeWith([...ASSET_IDS, "previous"], db);
+    const hostname = host().hostname;
+    await seed.insert(host({ assetId: "previous", projectId: "p2" }));
+    const hosts = new SqlSiteHostStore(db, new EventRecorder(db, { webhooks: false }));
+    await hosts.release(host({ assetId: "previous" }), 2000);
+    expect((await claimSiteHost({ hosts, suffix: SUFFIX }, { asset, hostname, userId: "u2", now: 3000 })).ok).toBe(true);
+    expect((await db.execute("SELECT type, asset_id FROM events ORDER BY rowid")).rows).toEqual([
+      { type: "site_host.released", asset_id: "previous" }, { type: "site_host.claimed", asset_id: asset.id },
+    ]);
+  });
+
   test("the last slot goes to one claim and records one event", async () => {
     const db = createSqliteClient();
     const seed = storeWith(ASSET_IDS, db);
     await seed.insert(host());
     await seed.insert(host({ hostname: "past", assetId: asset.id, projectId: asset.projectId }));
-    await seed.release("past", asset.id, 5);
+    await seed.release(host({ hostname: "past", assetId: asset.id }), 5);
     for (let i = 1; i < SITE_HOST_QUOTA; i++) {
       await seed.insert(host({ hostname: `site-${i}${SUFFIX}`, assetId: asset.id, projectId: asset.projectId }));
     }
@@ -103,8 +289,8 @@ describe("site claims", () => {
     await seed.insert(current);
     const hosts = new SqlSiteHostStore(db, new EventRecorder(db, { webhooks: false }));
     const dns = { async lookupTxt() {
-      if (change === "verified") await seed.update(hostname, ASSET_IDS[0], { verifiedAt: 7 });
-      if (change === "released") await seed.release(hostname, ASSET_IDS[0], 8);
+      if (change === "verified") await seed.update(current, { verifiedAt: 7 });
+      if (change === "released") await seed.release(current, 8);
       if (target === "deleted") await db.execute("DELETE FROM assets WHERE id = ?1", [asset.id]);
       return [verificationRecordValue(await verificationToken("p2", hostname))];
     } };
@@ -135,18 +321,18 @@ describe("SqlSiteHostStore", () => {
     const hostname = `flood-map${SUFFIX}`;
     await s.insert(host());
 
-    await s.update(hostname, "3f9a1c2b4d5e6f70", { disabledAt: 4000 });
+    await s.update(host(), { disabledAt: 4000 });
     expect(await s.find(hostname)).toEqual(host({ disabledAt: 4000 }));
 
     // previews alone leaves disabled_at where it was, and the other way round.
-    await s.update(hostname, "3f9a1c2b4d5e6f70", { previews: true });
+    await s.update(host(), { previews: true });
     expect(await s.find(hostname)).toEqual(host({ disabledAt: 4000, previews: true, previewsOriginal: true }));
 
-    await s.update(hostname, "3f9a1c2b4d5e6f70", { disabledAt: null });
+    await s.update(host(), { disabledAt: null });
     expect(await s.find(hostname)).toEqual(host({ disabledAt: null, previews: true, previewsOriginal: true }));
 
     // An empty patch issues no statement at all.
-    await s.update(hostname, "3f9a1c2b4d5e6f70", {});
+    await s.update(host(), {});
     expect(await s.find(hostname)).toEqual(host({ previews: true, previewsOriginal: true }));
   });
 
@@ -161,20 +347,20 @@ describe("SqlSiteHostStore", () => {
     expect(await s.find("map.city.example.jp")).toEqual(host(custom));
 
     // Verification writes both columns at once…
-    await s.update("map.city.example.jp", "3f9a1c2b4d5e6f70", { verifiedAt: 7000, certificateStatus: "pending" });
+    await s.update(host({ hostname: "map.city.example.jp" }), { verifiedAt: 7000, certificateStatus: "pending" });
     expect(await s.find("map.city.example.jp")).toEqual(
       host({ ...custom, verifiedAt: 7000, certificateStatus: "pending" }),
     );
 
     // …and the single-row GET refreshes only the certificate afterwards.
-    await s.update("map.city.example.jp", "3f9a1c2b4d5e6f70", { certificateStatus: "active" });
+    await s.update(host({ hostname: "map.city.example.jp" }), { certificateStatus: "active" });
     expect(await s.find("map.city.example.jp")).toEqual(
       host({ ...custom, verifiedAt: 7000, certificateStatus: "active" }),
     );
 
     // A subdomain keeps both columns null through a B3/B4 patch.
     await s.insert(host());
-    await s.update(`flood-map${SUFFIX}`, "3f9a1c2b4d5e6f70", { previews: true });
+    await s.update(host(), { previews: true });
     const row = await s.find(`flood-map${SUFFIX}`);
     expect(row?.verificationToken).toBeNull();
     expect(row?.certificateStatus).toBeNull();
@@ -184,9 +370,9 @@ describe("SqlSiteHostStore", () => {
     const s = store();
     const hostname = `flood-map${SUFFIX}`;
     await s.insert(host({ disabledAt: 4000 }));
-    await s.release(hostname, "3f9a1c2b4d5e6f70", 9000);
+    await s.release(host(), 9000);
 
-    await s.update(hostname, "3f9a1c2b4d5e6f70", { disabledAt: null, previews: true });
+    await s.update(host(), { disabledAt: null, previews: true });
     const row = await s.find(hostname);
     expect(row?.releasedAt).toBe(9000);
     expect(row?.disabledAt).toBe(4000);
@@ -204,7 +390,7 @@ describe("SqlSiteHostStore", () => {
   test("a released row still holds the name against a new claim", async () => {
     const s = store();
     await s.insert(host());
-    await s.release(`flood-map${SUFFIX}`, "3f9a1c2b4d5e6f70", 9000);
+    await s.release(host(), 9000);
     expect(await s.insert(host({ createdAt: 9500 }))).toBe("name_taken");
   });
 
@@ -221,7 +407,7 @@ describe("SqlSiteHostStore", () => {
     expect((await s.listByProject("p1")).length).toBe(3);
     expect((await s.listByProject("p2")).map((h) => h.hostname)).toEqual([`d${SUFFIX}`]);
 
-    await s.release(`a${SUFFIX}`, "3f9a1c2b4d5e6f70", 5000);
+    await s.release(host({ hostname: `a${SUFFIX}`, createdAt: 2000 }), 5000);
     expect((await s.listByAsset("3f9a1c2b4d5e6f70")).map((h) => h.hostname)).toEqual([
       `b${SUFFIX}`, `c${SUFFIX}`,
     ]);
@@ -231,16 +417,16 @@ describe("SqlSiteHostStore", () => {
   test("release sets released_at and nulls asset_id", async () => {
     const s = store();
     await s.insert(host());
-    await s.release(`flood-map${SUFFIX}`, "3f9a1c2b4d5e6f70", 9000);
+    await s.release(host(), 9000);
     const row = await s.find(`flood-map${SUFFIX}`);
     expect(row).toMatchObject({ releasedAt: 9000, assetId: null, projectId: "p1" });
   });
 
-  test("release does not restart the cooldown of an already-released row", async () => {
+  test("releasing twice keeps the first release time", async () => {
     const s = store();
     await s.insert(host());
-    await s.release(`flood-map${SUFFIX}`, "3f9a1c2b4d5e6f70", 9000);
-    await s.release(`flood-map${SUFFIX}`, "3f9a1c2b4d5e6f70", 20000);
+    await s.release(host(), 9000);
+    await s.release(host(), 20000);
     expect((await s.find(`flood-map${SUFFIX}`))?.releasedAt).toBe(9000);
   });
 
@@ -260,34 +446,34 @@ describe("SqlSiteHostStore", () => {
     await s.insert(custom("unverified.example.com", { verifiedAt: null, certificateStatus: null }));
     await s.insert(custom("live.example.com"));
     await s.insert(host({ hostname: `sub${SUFFIX}` }));
-    await s.release("b.example.com", "3f9a1c2b4d5e6f70", 2000);
-    await s.release("a.example.com", "3f9a1c2b4d5e6f70", 1000);
-    await s.release("unverified.example.com", "3f9a1c2b4d5e6f70", 1000);
-    await s.release(`sub${SUFFIX}`, "3f9a1c2b4d5e6f70", 1000);
+    await s.release(host({ hostname: "b.example.com" }), 2000);
+    await s.release(host({ hostname: "a.example.com" }), 1000);
+    await s.release(host({ hostname: "unverified.example.com" }), 1000);
+    await s.release(host({ hostname: `sub${SUFFIX}` }), 1000);
 
     expect((await s.listCertificatesToRelease(10)).map((h) => h.hostname)).toEqual(["a.example.com", "b.example.com"]);
     expect((await s.listCertificatesToRelease(1)).map((h) => h.hostname)).toEqual(["a.example.com"]);
 
-    await s.markCertificateReleased("a.example.com");
+    await s.markCertificateReleased("a.example.com", 1000);
     // An active row is never marked: the guard is released_at IS NOT NULL.
-    await s.markCertificateReleased("live.example.com");
+    await s.markCertificateReleased("live.example.com", 1000);
     expect((await s.listCertificatesToRelease(10)).map((h) => h.hostname)).toEqual(["b.example.com"]);
     expect((await s.find("live.example.com"))?.certificateStatus).toBe("active");
   });
 
-  test("purgeReleasedBefore takes only rows past the cutoff, bounded by limit", async () => {
+  test("cleanup takes only custom domains past the cutoff, bounded by limit", async () => {
     const s = store();
-    await s.insert(host({ hostname: `old${SUFFIX}` }));
-    await s.insert(host({ hostname: `older${SUFFIX}` }));
-    await s.insert(host({ hostname: `fresh${SUFFIX}` }));
-    await s.insert(host({ hostname: `active${SUFFIX}` }));
-    await s.release(`old${SUFFIX}`, "3f9a1c2b4d5e6f70", 2000);
-    await s.release(`older${SUFFIX}`, "3f9a1c2b4d5e6f70", 1000);
-    await s.release(`fresh${SUFFIX}`, "3f9a1c2b4d5e6f70", 9000);
+    await s.insert(host({ kind: "custom", hostname: `old${SUFFIX}` }));
+    await s.insert(host({ kind: "custom", hostname: `older${SUFFIX}` }));
+    await s.insert(host({ kind: "custom", hostname: `fresh${SUFFIX}` }));
+    await s.insert(host({ kind: "custom", hostname: `active${SUFFIX}` }));
+    await s.release(host({ hostname: `old${SUFFIX}` }), 2000);
+    await s.release(host({ hostname: `older${SUFFIX}` }), 1000);
+    await s.release(host({ hostname: `fresh${SUFFIX}` }), 9000);
 
-    expect(await s.purgeReleasedBefore(5000, 1)).toEqual([`older${SUFFIX}`]);
-    expect(await s.purgeReleasedBefore(5000, 10)).toEqual([`old${SUFFIX}`]);
-    expect(await s.purgeReleasedBefore(5000, 10)).toEqual([]);
+    expect(await s.purgeCustomDomainsBefore(5000, 1)).toEqual([`older${SUFFIX}`]);
+    expect(await s.purgeCustomDomainsBefore(5000, 10)).toEqual([`old${SUFFIX}`]);
+    expect(await s.purgeCustomDomainsBefore(5000, 10)).toEqual([]);
     // The fresh release and the active row are still there.
     expect(await s.find(`fresh${SUFFIX}`)).not.toBeNull();
     expect(await s.find(`active${SUFFIX}`)).not.toBeNull();
@@ -299,10 +485,10 @@ describe("SqlSiteHostStore", () => {
     const held = host({ kind: "custom", hostname: "maps.example.com" });
     await seed.insert(held);
     const active = await seed.find(held.hostname);
-    await seed.release(held.hostname, ASSET_IDS[0], 2000);
+    await seed.release(held, 2000);
     const seen = state === "active" ? active : await seed.find(held.hostname);
     expect(seen).not.toBeNull();
-    expect(await seed.purgeReleasedBefore(2001, 1)).toEqual([held.hostname]);
+    expect(await seed.purgeCustomDomainsBefore(2001, 1)).toEqual([held.hostname]);
 
     const s = new SqlSiteHostStore(db, new EventRecorder(db, { webhooks: false }));
     const next = { ...held, assetId: ASSET_IDS[1], projectId: "p2", createdAt: 3000 };
@@ -320,7 +506,7 @@ describe("SqlSiteHostStore", () => {
       certificateStatus: "active", previews: true, previewsOriginal: true,
     });
     await s.insert(previous);
-    await s.release(previous.hostname, ASSET_IDS[0], 6);
+    await s.release(previous, 6);
     const held = { ...previous, assetId: null, releasedAt: 6 };
     expect(await s.listCertificatesToRelease(10)).toEqual([held]);
     const next = host({ assetId: ASSET_IDS[1], projectId: "p2", createdAt: 8, createdBy: "u2" });
@@ -329,24 +515,24 @@ describe("SqlSiteHostStore", () => {
       expect(await s.find(held.hostname)).toEqual(held);
     }
     expect(await s.insert(next, held)).toBe("claimed");
-    expect(await s.find(held.hostname)).toEqual(next);
+    expect(await s.find(held.hostname)).toEqual({ ...next, createdAt: previous.createdAt + 1 });
     expect(await s.listCertificatesToRelease(10)).toEqual([]);
   });
 
   test("update changes nothing for an asset that does not hold the name", async () => {
     const s = store();
     await s.insert(host());
-    expect(await s.update(`flood-map${SUFFIX}`, "fedcba9876543210", { verifiedAt: 7000 })).toBe(false);
+    expect(await s.update(host({ assetId: ASSET_IDS[1] }), { verifiedAt: 7000 })).toBe(false);
     expect(await s.find(`flood-map${SUFFIX}`)).toEqual(host());
-    expect(await s.update(`flood-map${SUFFIX}`, "3f9a1c2b4d5e6f70", { verifiedAt: 7000 })).toBe(true);
+    expect(await s.update(host(), { verifiedAt: 7000 })).toBe(true);
   });
 
   test("release changes nothing for an asset that does not hold the name", async () => {
     const s = store();
     await s.insert(host());
-    expect(await s.release(`flood-map${SUFFIX}`, "fedcba9876543210", 9000)).toBe(false);
+    expect(await s.release(host({ assetId: ASSET_IDS[1] }), 9000)).toBe(false);
     expect(await s.find(`flood-map${SUFFIX}`)).toEqual(host());
-    expect(await s.release(`flood-map${SUFFIX}`, "3f9a1c2b4d5e6f70", 9000)).toBe(true);
+    expect(await s.release(host(), 9000)).toBe(true);
     expect((await s.find(`flood-map${SUFFIX}`))?.releasedAt).toBe(9000);
   });
 });

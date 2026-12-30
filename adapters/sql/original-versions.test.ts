@@ -159,8 +159,8 @@ test("previews turned on again on a host from before version 0 leave an event, s
   } as SiteHost;
   await stores.siteHosts.insert(host);
   await events();
-  await stores.siteHosts.update(host.hostname, "a1", { previews: true });
+  await stores.siteHosts.update(host, { previews: true });
   expect(await events()).toEqual([["site_host.previews_changed", { assetId: "a1", kind: "subdomain", previews: true }]]);
-  await stores.siteHosts.update(host.hostname, "a1", { previews: true });
+  await stores.siteHosts.update(host, { previews: true });
   expect(await events()).toEqual([]);
 });

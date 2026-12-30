@@ -196,7 +196,7 @@ What happens to the rest of the project:
 | Workspace usage counter | Unchanged. Each asset delete already took the asset off it. |
 | Storage compatibility buckets, key bindings, resumable upload sessions, credentials (ADR-019) | Deleted with the project row. What unfinished uploads staged is queued for cleanup in the same write. |
 | Presigned upload sessions | Kept until they expire. They can no longer be completed. A file already uploaded for one is not served, and the scheduled run deletes it a day after the session expired ([ADR-000](./000-ephemeral-asset-hosting.md)). |
-| Site names (ADR-013) | An active name needs an asset, so none is left. Released names finish their cooldown and are then purged. |
+| Site names (ADR-013) | An active name needs an asset, so none is left. Released subdomains stay with the deleted project indefinitely. Cleanup purges only custom domains. |
 | Extraction jobs | Rows of deleted assets stay, and nobody can read them through the API. |
 
 Deleting a workspace, which needs it to have no projects, deletes its `workspace:<id>` counter in the same write.
