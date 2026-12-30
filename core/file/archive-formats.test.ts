@@ -138,7 +138,7 @@ describe("before extraction", () => {
     if (kind === "asset") f.versions.versions.delete(VERSION_ID);
     const row = kind === "asset" ? asset : f.row();
     const id = kind === "asset" ? ASSET_ID : "job1";
-    Object.assign(row, { archiveFormat: "tar", jobId: id, status: "failed", fileCount: undefined });
+    Object.assign(row, { archiveFormat: "tar", jobId: id, status: "failed", fileCount: undefined, createdAt: Date.UTC(2026, 11, 1) });
     Object.assign(f.jobs.job, { id, versionId: kind === "asset" ? undefined : VERSION_ID, projectId: asset.projectId, status: "failed" });
     await expectProblem(await f.requestList(), 409, "files_not_readable");
     const retry = await f.app.request(`/api/v1/jobs/${id}/retry`, { method: "POST", headers: f.auth });
@@ -155,6 +155,16 @@ describe("before extraction", () => {
     await f.put(kind === "asset" ? `assets/${ASSET_ID}/_archive/_manifest.jsonl` : `${ROOT}/_archive/_manifest.jsonl`, new Uint8Array());
     expect(await f.list()).toEqual([]);
     expect(find).not.toHaveBeenCalled();
+  });
+
+  test("a failed legacy extraction with files waits while a retry is open", async () => {
+    const f = await arrive(TAR, { settings: NO_ARCHIVE_SETTINGS, status: "failed" });
+    Object.assign(f.row(), { createdAt: Date.UTC(2026, 10, 7), jobId: f.jobs.job.id });
+    await f.put(`${ROOT}/files/retried.txt`, new Uint8Array(1));
+    await f.put(`assets/${ASSET_ID}/_archive/_manifest.jsonl`, new Uint8Array());
+    await expectProblem(await f.requestList(), 409, "files_not_ready");
+    f.jobs.job.status = "failed";
+    await expectProblem(await f.requestList(), 409, "files_not_readable");
   });
 
   test("a file served while its archive is still being extracted is not kept for good", async () => {
@@ -455,6 +465,32 @@ describe("the extractor's report", () => {
     await f.put(original, site("newer"));
     f.versions.versions.set(VERSION_ID, { ...f.row(), size: site("newer").byteLength });
     expect((await f.get("old")).headers.get("Location")).toBe(`/files/${ASSET_ID}/newer`);
+  });
+
+  test.each([false, true])("a replaceable tar rechecks a list but reads a warm entry once (index %s)", async withIndex => {
+    const f = await arrive(TAR, { withIndex });
+    const key = `assets/${ASSET_ID}/${TAR.name}`;
+    await f.put(key, bytesOf(TAR.name));
+    f.versions.versions.delete(VERSION_ID);
+    Object.assign(f.metadata.assets.get(ASSET_ID)!, {
+      filename: TAR.name, size: bytesOf(TAR.name).length, archiveFormat: "tar", status: "extracting",
+      createdAt: Date.now(), storeEtag: (await f.storage.head(key))!.etag, container: withIndex ? TAR.container : undefined,
+    });
+    const path = golden(TAR.name)[0].path;
+    expect((await f.get(path)).status).toBe(200);
+    const head = vi.spyOn(f.storage, "head");
+    const get = vi.spyOn(f.storage, "get");
+    expect((await f.get(path)).status).toBe(200);
+    expect(head).not.toHaveBeenCalled();
+    expect(get).toHaveBeenCalledTimes(1);
+    await f.list();
+    expect(head).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledTimes(1);
+    const replacement = new Uint8Array(bytesOf(TAR.name).length);
+    replacement.set(tarOf("new.txt", "changed"));
+    await f.put(key, replacement);
+    expect((await f.list()).map(e => e.path)).toEqual(["new.txt"]);
+    expect(await (await f.get("new.txt")).text()).toBe("changed");
   });
 
   test("reads the site rules once for requests that come together", async () => {

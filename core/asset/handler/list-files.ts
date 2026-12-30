@@ -19,7 +19,7 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
     describeRoute({
       tags: ["Assets"],
       summary: "List files in asset (NDJSON stream)",
-      description: "Returns a stream of newline-delimited JSON (`application/x-ndjson`): one `FileEntry` object per line, each terminated by `\\n`. The schema below describes a single line. A readable list with no matches returns an empty stream. In-place entries take precedence over the manifest. After extraction, Serve checks the original if missed entries are enabled. If the reader refuses a zip or an archive without a recorded index, Serve can use the manifest alone. Refusal of another indexed format or an open reader unable to list returns 409 even for an unmatched prefix. An unrecovered storage error before streaming returns 500. Discard interrupted lists.",
+      description: "Returns a stream of newline-delimited JSON (`application/x-ndjson`): one `FileEntry` object per line, each terminated by `\\n`. The schema below describes a single line. A readable list with no matches returns an empty stream. In-place entries take precedence over the manifest. For legacy versions served from two folders, Serve lists the older manifest only if the version folder contains no files. Otherwise even a filtered list returns 409. After extraction, Serve checks the original if missed entries are enabled. If the reader refuses a zip or an archive without a recorded index, Serve can use the manifest alone. Refusal of another indexed format or an open reader unable to list returns 409 even for an unmatched prefix. An unrecovered storage error before streaming returns 500. Discard interrupted lists.",
       responses: {
         200: { description: "NDJSON stream of file entries", content: { "application/x-ndjson": { schema: resolver(fileEntrySchema), examples: fileListExamples } } },
         404: jsonError("Asset not found"),
@@ -70,6 +70,11 @@ export function registerListFilesRoute(app: Hono<AppEnv>) {
     }
 
     for (const layout of layouts.filter((l) => l.archive)) {
+      if (layouts.length > 1 && layout === layouts[0]) {
+        const own = await storage.list(`${layout.root}/files/`, { limit: 1 });
+        if (own.keys.length || own.cursor !== undefined) break;
+        continue;
+      }
       if (inPlace) {
         const original = await listingReader(archiveDeps, inPlace);
         if (original === "unlistable") break;
