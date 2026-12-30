@@ -124,7 +124,7 @@ describe("presigned multipart uploads", () => {
 
     const job = await verificationJobOf(asset.id);
     expect(job.status).toBe("failed");
-    expect(job.error).toContain("SHA-256 mismatch");
+    expect(job.error).toBe("SHA-256 mismatch");
     expect(await runtime.deps.jobs.find(asset.id)).toMatchObject({ type: "archive-extraction", status: "failed" });
   });
 
@@ -158,6 +158,17 @@ describe("the container's report on /api/internal/jobs/:id/status", () => {
     expect(ok.status).toBe(200);
     expect(await ok.json()).toEqual({ ok: true, outcome: "verified" });
     expect(await runtime.deps.metadata.find(asset.id)).toMatchObject({ integrity: "verified" });
+  });
+
+  test("a verification reports a short reason until it succeeds", async () => {
+    const asset = await presignedUpload("data.bin");
+    const job = await verificationJobOf(asset.id);
+    await report(job.id, { status: "failed", error: "read http://store.internal/objects/key" });
+    expect((await verificationJobOf(asset.id)).error).toBe("Integrity verification failed");
+    await report(job.id, { status: "completed", sha256: sha256(uploaded) });
+    const completed = await verificationJobOf(asset.id);
+    expect(completed.status).toBe("completed");
+    expect(completed).not.toHaveProperty("error");
   });
 
   test("a completed report without a hash is refused", async () => {
