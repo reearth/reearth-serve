@@ -87,7 +87,7 @@ asset
     const opts = program.opts<{ endpoint: string; json: boolean }>();
     const params = new URLSearchParams();
     params.set("limit", cmdOpts.limit);
-    if (cmdOpts.cursor) params.set("cursor", cmdOpts.cursor);
+    if (cmdOpts.cursor !== undefined) params.set("cursor", cmdOpts.cursor);
     const data = await apiGet<{ assets: AssetMetadata[]; cursor?: string }>(opts.endpoint, `${PATHS.assets}?${params}`);
     if (opts.json) {
       output(data, true);
@@ -279,7 +279,7 @@ asset
     const opts = program.opts<{ endpoint: string; json: boolean }>();
     const params = new URLSearchParams();
     params.set("limit", cmdOpts.limit);
-    if (cmdOpts.cursor) params.set("cursor", cmdOpts.cursor);
+    if (cmdOpts.cursor !== undefined) params.set("cursor", cmdOpts.cursor);
     const data = await apiGet<{ versions: AssetVersion[]; cursor?: string }>(opts.endpoint, `${PATHS.assetVersions(id)}?${params}`);
     if (opts.json) {
       output(data, true);
@@ -313,7 +313,7 @@ version
     const opts = program.opts<{ endpoint: string; json: boolean }>();
     const params = new URLSearchParams();
     params.set("limit", cmdOpts.limit);
-    if (cmdOpts.cursor) params.set("cursor", cmdOpts.cursor);
+    if (cmdOpts.cursor !== undefined) params.set("cursor", cmdOpts.cursor);
     const data = await apiGet<{ versions: AssetVersion[]; cursor?: string }>(opts.endpoint, `${PATHS.assetVersions(assetId)}?${params}`);
     if (opts.json) {
       output(data, true);
@@ -422,7 +422,7 @@ job
     const opts = program.opts<{ endpoint: string; json: boolean }>();
     const params = new URLSearchParams();
     params.set("limit", cmdOpts.limit);
-    if (cmdOpts.cursor) params.set("cursor", cmdOpts.cursor);
+    if (cmdOpts.cursor !== undefined) params.set("cursor", cmdOpts.cursor);
     const data = await apiGet<{ jobs: Job[]; cursor?: string }>(opts.endpoint, `${PATHS.jobs}?${params}`);
     if (opts.json) {
       output(data, true);

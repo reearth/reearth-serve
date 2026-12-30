@@ -223,9 +223,8 @@ export function registerProjectWebhookRoutes(
     query(webhookDeliveryQuerySchema),
     async (c) => {
       const { id, webhookId } = c.req.valid("param");
-      const { status, limit, cursor } = c.req.valid("query");
       if (!await service(c).find(id, webhookId)) return notFound(c);
-      const page = await service(c).listDeliveries(id, webhookId, { status, cursor, limit: pageSize(limit) });
+      const page = await service(c).listDeliveries(id, webhookId, c.req.valid("query"));
       return c.json({ ...page, deliveries: page.deliveries.map(toDeliveryDto) });
     },
   );
@@ -276,11 +275,6 @@ function manualRefusal(c: Context<AppEnv>, reason: ManualRefusal) {
   if (reason === "disabled") return problem(c, "webhook_disabled", "The webhook is disabled");
   c.header("Retry-After", "60");
   return problem(c, "rate_limited", "Too many test and replay deliveries; try again in a minute");
-}
-
-function pageSize(limit: string | undefined): number {
-  const n = parseInt(limit ?? "", 10);
-  return n >= 1 ? Math.min(n, 100) : 20;
 }
 
 const STATUS: Record<WebhookDelivery["state"], DeliveryStatus> = {

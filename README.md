@@ -256,13 +256,15 @@ Prepare the bucket as follows:
 
 ### Public API (`/api/v1`)
 
+Assets, versions, jobs and webhook deliveries accept `limit` from 1 to 100 (default 20). Use decimal digits without leading zeros. Omit `cursor` on the first request. If the response includes a `cursor`, send it as a URL-encoded query parameter with the same filters. Stop when the response has no cursor. Empty or invalid values return `400 invalid_request`.
+
 A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a larger one answers 413. The limit counts the bytes that arrive, whatever `Content-Length` says. It holds for the internal API and the event exporter too, and not for the two routes that take a file, `POST /api/v1/assets` and `POST /api/v1/assets/:id`. The largest bodies are metadata, of which D1 stores at most 2,000,000 bytes in one value, and the list of 10,000 upload parts, about 700 KB. JSON that escapes or indents its text counts with the escapes and spaces.
 
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/v1/health` | Health check |
 | `POST` | `/api/v1/assets` | Upload a file (streaming) |
-| `GET` | `/api/v1/assets` | List assets (`?limit=&cursor=`) |
+| `GET` | `/api/v1/assets` | List assets (`?limit=20`) |
 | `GET` | `/api/v1/assets/:id` | Get asset metadata (includes `currentVersion`, `versionCount`) |
 | `PATCH` | `/api/v1/assets/:id` | Update asset (`description`, `userMeta`, `activeVersionId`) |
 | `POST` | `/api/v1/assets/:id` | Upload new version to existing asset |
@@ -287,7 +289,7 @@ A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a large
 | `POST` | `/api/v1/assets/:id/hosts/:hostname/verify` | Check a custom domain's TXT record and publish it |
 | `PATCH` | `/api/v1/assets/:id/hosts/:hostname` | Disable/enable a name and toggle previews (`{ disabled?, previews? }`) |
 | `DELETE` | `/api/v1/assets/:id/hosts/:hostname` | Release a name (410 and held for 30 days; a custom domain that was never verified is free at once and answers 404) |
-| `GET` | `/api/v1/jobs` | List jobs (`?limit=&cursor=`) |
+| `GET` | `/api/v1/jobs` | List jobs (`?limit=20`) |
 | `GET` | `/api/v1/jobs/:id` | Get extraction job status |
 | `POST` | `/api/v1/jobs/:id/retry` | Retry a failed job, at most three times an hour together with `/extract`. `409` when it is completed, nothing is left to run or it changed meanwhile, `429` with `Retry-After` past the limit |
 | `GET` | `/api/v1/me` | Get current user info + every workspace the user belongs to |

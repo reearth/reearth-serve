@@ -1,7 +1,7 @@
 import type { Actor, EndpointField, EventFilter, EventType } from "../event/model";
 import { wakeAt, type WebhookDeps } from "./deliver";
 import { SECRET_ROTATION_MS, type WebhookDelivery, type WebhookEndpoint } from "./model";
-import type { DeliveryStatus, EndpointPatch, ListedDelivery, ManualRefusal, ReplaySelection } from "./repository";
+import type { DeliveryQuery, EndpointPatch, ListedDelivery, ManualRefusal, ReplaySelection } from "./repository";
 import { newSigningSecret, type SecretOwner, type SigningSecret } from "./secret";
 import type { LookupError } from "./transport";
 
@@ -73,7 +73,7 @@ export class WebhookService {
     return endpoint && { endpoint, secret };
   }
 
-  listDeliveries(projectId: string, id: string, query: { status?: DeliveryStatus; limit: number; cursor?: string }): Promise<ListedDelivery> {
+  listDeliveries(projectId: string, id: string, query: DeliveryQuery): Promise<ListedDelivery> {
     return this.deps.store.listDeliveries(projectId, id, query);
   }
 

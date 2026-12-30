@@ -157,7 +157,7 @@ export function registerWebhookCommands(program: Command, webhook: Command): voi
     .description("Show the delivery log of a webhook, newest first")
     .argument("<webhook>", "Webhook ID")
     .option("--status <status>", "pending, succeeded or failed")
-    .option("--limit <n>", "Page size, at most 100")
+    .option("--limit <n>", "Page size, at most 100", "20")
     .option("--cursor <cursor>", "Go on from the page before")
     .option(...PROJECT_OPTION)
     .action(async (id: string, { project, ...query }: WithProject & { status?: string; limit?: string; cursor?: string }) => {

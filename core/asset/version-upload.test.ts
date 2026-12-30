@@ -1,3 +1,4 @@
+import { paginationQuerySchema } from "../../shared/openapi";
 import { expectProblem, withDetail } from "../errors.testing";
 // Presigned upload of a new version (ADR-005), through the HTTP routes and
 // the real SQL stores. The store that signs URLs is replaced by one that lets
@@ -218,7 +219,7 @@ describe("a session bound to an asset", () => {
     const listed: number[] = [];
     let cursor: string | undefined;
     do {
-      const page = await deps.versions.findByAssetId(ASSET, { limit: 3, cursor });
+      const page = await deps.versions.findByAssetId(ASSET, paginationQuerySchema.parse({ limit: "3", cursor }));
       listed.push(...page.items.map((v) => v.version));
       cursor = page.cursor;
     } while (cursor);
