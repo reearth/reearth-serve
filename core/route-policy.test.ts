@@ -5,6 +5,9 @@ import { Hono } from "hono";
 import { uniqueSymbol, type HandlerUniqueProperty } from "hono-openapi";
 import { findTargetHandler } from "hono/utils/handler";
 import { SignJWT, type JWTVerifyGetKey } from "jose";
+import * as access from "./auth/access";
+import { MAX_BODY_BYTES } from "./body-limit";
+import { encodeEventCursor } from "./event/cursor";
 import { problemMiddleware } from "./error-bridge";
 import { checkApiErrors, withDetail } from "./errors.testing";
 import { admitOnly, AdmittedAuthorizer } from "./tenancy/admitted";
@@ -21,11 +24,21 @@ import { SIGNING_SECRET } from "../adapters/memory/fixture";
 
 // hono keeps app.use and route handlers in one list; only the use() calls tell them apart.
 const useHandlers = vi.hoisted(() => new WeakSet<object>());
+const terminalHandlers = vi.hoisted(() => new WeakSet<object>());
 vi.mock("hono", async (importOriginal) => {
   const hono = await importOriginal<typeof import("hono")>();
+  const { METHODS } = await import("hono/router");
   class RecordingHono extends hono.Hono {
     constructor(...args: ConstructorParameters<typeof hono.Hono>) {
       super(...args);
+      for (const method of [...METHODS, "on", "all"] as const) {
+        const register = this[method];
+        Object.assign(this, { [method]: (...args: unknown[]) => {
+          const last = args.at(-1);
+          if (typeof last === "function") terminalHandlers.add(last);
+          return Reflect.apply(register, this, args);
+        } });
+      }
       const use = this.use;
       this.use = ((...handlers: unknown[]) => {
         for (const h of handlers) if (typeof h === "function") useHandlers.add(h);
@@ -148,6 +161,16 @@ const policy = readPolicy();
 
 describe("route policy snapshot", () => {
   const registered = registeredRoutes();
+  test("each API operation has one terminal handler for a specific method", () => {
+    const terminals = [];
+    for (const { path, method, handler } of createApp(runtimeDeps()).routes) {
+      if (!path.startsWith("/api/v1/") || !terminalHandlers.has(findTargetHandler(handler))) continue;
+      expect(method, path).not.toBe("ALL");
+      terminals.push(`${method} ${path}`);
+    }
+    expect(terminals.sort()).toEqual(registered.api.filter((key) => key.includes(" /api/v1/")));
+  });
+
   for (const surface of Object.keys(registered) as Surface[]) {
     test(`${surface}: every registered route has a class, and every class a route`, () => {
       const declared = Object.keys(policy[surface] ?? {}).sort();
@@ -254,7 +277,7 @@ async function world(anonymousUploadEnabled = false) {
     return appsFor({ ...deps, tenancy: admitOnly(deps.tenancy, admitted), serviceAuthorizer: new AdmittedAuthorizer(admitted) });
   };
   return {
-    credentials, apps,
+    credentials, apps, deps,
     offList: limited("unrelated"), onList: limited(workspace),
     ids: { workspace, project, archive, file, version, job, host, bucket, credential, uploadSession, webhook, member: "member" },
   };
@@ -592,11 +615,163 @@ test("API errors across every route class", async () => {
   await checkApiErrors(async (path, init) => apps.api.request(BASE_URL + path, init), credentials.owner, ids.project);
 });
 
-type Operation = { parameters?: ({ in: string } | { $ref: string })[]; requestBody?: { content: Record<string, unknown> } };
+type Parameter = { in: string; name: string };
+type Operation = {
+  parameters?: (Parameter | { $ref: string })[];
+  requestBody?: { content: Record<string, unknown> };
+  responses: Record<string, unknown>;
+};
 const doc: {
   paths: Record<string, Record<string, Operation>>;
-  components: { parameters: Record<string, { in: string }> };
+  components: { parameters: Record<string, Parameter> };
 } = JSON.parse(readFileSync(new URL("../docs/openapi.json", import.meta.url), "utf8"));
+
+const operations = Object.entries(doc.paths)
+  .filter(([path]) => path.startsWith("/api/v1/") && path !== "/api/v1/health")
+  .flatMap(([path, methods]) => Object.entries(methods).map(([method, op]) => ({
+    route: method.toUpperCase() + " " + path.replace(/\{(\w+)\}/g, ":$1"), op,
+  })));
+
+function parameters(op: Operation) {
+  return op.parameters?.map((p) => "$ref" in p ? doc.components.parameters[p.$ref.split("/").pop()!] : p) ?? [];
+}
+
+test("every operation that validates query names documents a 400 response", () => {
+  expect(operations.filter(({ op }) => !op.responses[400]).map(({ route }) => route)).toEqual([]);
+});
+
+test("each operation accepts its documented query parameters", async () => {
+  const { apps, credentials, ids } = await world();
+  const examples: Record<string, string> = {
+    projectId: ids.project, workspaceId: ids.workspace, assetId: ids.file, type: "asset.created", order: "desc",
+    limit: "1", after: "2025-01-01T00:00:00Z", before: "2026-01-01T00:00:00Z", status: "failed", prefix: "dir",
+  };
+  for (const { route, op } of operations) {
+    const call = PROBES.api[route].call(ids);
+    for (const { name } of parameters(op).filter((p) => p.in === "query")) {
+      const value = name === "cursor" ? (route.endsWith("/events") ? encodeEventCursor("desc", 0) : btoa("1:id")) : examples[name];
+      expect(value, route + " " + name).toBeDefined();
+      const path = call.path.split("?")[0] + "?" + new URLSearchParams({ [name]: value });
+      const res = await send(apps.api, { ...call, path, headers: credentials.owner });
+      expect(res.status, route + " " + name).toBe(200);
+    }
+  }
+});
+
+test.each(operations)("$route refuses an unknown query name and unsupported write headers", async ({ route }) => {
+  const { apps, credentials, ids } = await world();
+  const call = PROBES.api[route].call(ids);
+  const headers = { ...credentials.owner, ...call.headers };
+  const path = call.path.split("?")[0] + "?projectid=private-value";
+  const res = await send(apps.api, { ...call, path, headers });
+  expectProblem(res, 400, "invalid_request");
+  expect(JSON.parse(res.text).errors).toEqual([{ field: "projectid", code: "unrecognized_keys", detail: "Unknown field." }]);
+  expect(res.text).not.toContain("private-value");
+  if (call.method === "GET") return;
+  for (const field of ["If-Match", "Idempotency-Key"]) {
+    const refused = await send(apps.api, { ...call, headers: { ...headers, [field]: "private-value" } });
+    expectProblem(refused, 400, "invalid_request");
+    expect(JSON.parse(refused.text).errors).toEqual([{ field, code: "not_supported", detail: expect.stringMatching(/not.*support.*not carried out/i) }]);
+    expect(refused.text).not.toContain("private-value");
+  }
+});
+
+test("query errors follow sign-in and the webhook guard but precede event access", async () => {
+  const { apps, credentials, ids } = await world();
+  for (const query of ["limit=1&limit=2", "extra=x"]) {
+    for (const suffix of ["events", `webhooks/${ids.webhook}/deliveries`]) {
+      const request = (project: string, headers: Headers) => send(apps.api, {
+        method: "GET", path: `/api/v1/projects/${project}/${suffix}?${query}`, headers,
+      });
+      expectProblem(await request(ids.project, { Authorization: "invalid" }), 401, "invalid_token");
+      expectProblem(await request(ids.project, { "X-Session-Id": "invalid" }), 401, "invalid_session");
+      const hidden = await request(ids.project, credentials["other tenant"]);
+      expect(hidden).toEqual(await request("absent", credentials["other tenant"]));
+      if (suffix === "events") expectProblem(hidden, 400, "invalid_request");
+      else expectProblem(hidden, 404, "project_not_found");
+    }
+  }
+});
+
+test("the webhook guard preserves denials on the collection and its children", async () => {
+  const { apps, credentials, ids, deps } = await world();
+  const disabled = appsFor({ ...deps, webhooks: null }).api;
+  const headers = credentials.owner;
+  const created = await send(apps.api, { method: "POST", path: "/api/v1/projects", headers, body: { name: "Empty", workspaceId: ids.workspace } });
+  const deleted = JSON.parse(created.text).project.id;
+  expect((await send(apps.api, { method: "DELETE", path: "/api/v1/projects/" + deleted, headers })).status).toBe(204);
+  for (const suffix of ["", `/${ids.webhook}/deliveries`]) {
+    for (const project of [ids.project, deleted, "absent"]) {
+      const path = `/api/v1/projects/${project}/webhooks${suffix}`;
+      const denied = async (app: Hono<never>, headers: Headers, status: number, code: string) => {
+        const call = { method: "GET", path, headers };
+        const plain = await send(app, call);
+        expectProblem(plain, status, code);
+        expect(await send(app, { ...call, path: path + "?extra=x" })).toEqual(plain);
+      };
+      await denied(disabled, headers, 501, "webhooks_unavailable");
+      await denied(apps.api, {}, 401, "authentication_required");
+      await denied(apps.api, credentials["other tenant"], 404, "project_not_found");
+      if (project === ids.project) await denied(apps.api, credentials.viewer, 403, "permission_denied");
+      else await denied(apps.api, headers, 404, "project_not_found");
+    }
+  }
+});
+
+test("the body limit runs before webhook permission checks", async () => {
+  const { apps, credentials, ids } = await world();
+  const headers = credentials.owner;
+  const check = vi.spyOn(access, "authorizeProject");
+  try {
+    const path = `/api/v1/projects/${ids.project}/webhooks?extra=x`;
+    const body = "x".repeat(MAX_BODY_BYTES + 1);
+    expectProblem(await send(apps.api, { method: "POST", path, body }), 401, "authentication_required");
+    expectProblem(await send(apps.api, { method: "POST", path, headers, body }), 413, "body_too_large");
+    expect(check).not.toHaveBeenCalled();
+  } finally {
+    check.mockRestore();
+  }
+});
+
+test.each(operations.filter(({ route }) => route.includes("/webhooks")))(
+  "each webhook request checks permission once for $route", async ({ route, op }) => {
+    const { apps, credentials, ids } = await world();
+    const call = PROBES.api[route].call(ids);
+    const success = Object.keys(op.responses).find((code) => code.startsWith("2"));
+    const check = vi.spyOn(access, "authorizeProject");
+    try {
+      for (const [path, status] of [[call.path + "?extra=x", 400], [call.path, Number(success)]] as const) {
+        check.mockClear();
+        const res = await send(apps.api, { ...call, path, headers: credentials.owner });
+        expect(res.status).toBe(status);
+        expect(check).toHaveBeenCalledExactlyOnceWith(expect.anything(), ids.project, "manage_webhooks");
+      }
+    } finally {
+      check.mockRestore();
+    }
+  },
+);
+
+test("refused writes leave an asset unchanged and create no anonymous session", async () => {
+  const { apps, credentials, ids, deps } = await world(true);
+  const save = vi.spyOn(deps.sessions, "save");
+  const path = "/api/v1/assets/" + ids.file;
+  const read = () => send(apps.api, { method: "GET", path, headers: credentials.owner });
+  const before = await read();
+  expect(before.status).toBe(200);
+  for (const field of ["If-Match", "Idempotency-Key", ""]) {
+    const headers = field ? { [field]: "" } : {};
+    const query = field ? "" : "?x";
+    const res = await send(apps.api, { method: "DELETE", path: path + query, headers: { ...headers, ...credentials.owner } });
+    expectProblem(res, 400, "invalid_request");
+    const upload = await send(apps.api, { method: "POST", path: "/api/v1/assets" + query, body: "a",
+      headers: { ...headers, "X-Filename": "file.txt", "Content-Length": "1" } });
+    expectProblem(upload, 400, "invalid_request");
+    expect(upload.headers["x-session-id"]).toBeUndefined();
+  }
+  expect(await read()).toEqual(before);
+  expect(save).not.toHaveBeenCalled();
+});
 
 const jsonRoutes = Object.entries(doc.paths).flatMap(([path, methods]) =>
   Object.entries(methods).filter(([, op]) => op.requestBody?.content["application/json"])
@@ -713,8 +888,7 @@ describe("REST request validation", () => {
       for (const [method, op] of Object.entries(methods)) {
         const route = method.toUpperCase() + " " + path.replace(/\{(\w+)\}/g, ":$1");
         if (path.includes("{")) expected.push(`${route} param`);
-        const params = op.parameters?.map((p) => "$ref" in p ? doc.components.parameters[p.$ref.split("/").pop()!] : p);
-        if (params?.some((p) => p.in === "query")) expected.push(`${route} query`);
+        if (parameters(op).some((p) => p.in === "query")) expected.push(`${route} query`);
         // Upload completion reads parts by hand after authorizing the session.
         if (op.requestBody?.content["application/json"] && route !== "POST /api/v1/assets/uploads/:id/complete") {
           expected.push(`${route} json`);

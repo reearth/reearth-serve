@@ -11,7 +11,8 @@ import { SIGNED_URLS_PATH, signedUrlCors } from "./asset/handler/signed-urls";
 import { deliverUpstream, fileRoutes } from "./file/handler";
 import { bodyNeedsUser, limitedBody, MAX_BODY_BYTES } from "./body-limit";
 import { jobRoutes, jobInternalRoutes } from "./job/handler";
-import { projectRoutes } from "./project/handler";
+import { refuseUnknown } from "./request";
+import { projectGuards, projectRoutes } from "./project/handler";
 import { registerInternalEventRoutes } from "./event/handler";
 import { actorOf } from "./event/model";
 import { workspaceRoutes } from "./workspace/handler";
@@ -154,6 +155,8 @@ export function createApp(deps: Deps) {
   app.use("/api/v1/projects/*", bodyNeedsUser);
   app.use("/api/v1/workspaces/*", bodyNeedsUser);
   app.use("/api/v1/*", limitedBody);
+  app.route("/api/v1/projects", projectGuards);
+  app.use("/api/v1/*", refuseUnknown);
 
   // Public API (versioned)
   app.route("/api/v1/assets", assetRoutes);
@@ -219,7 +222,7 @@ let cachedSpec: ReturnType<typeof buildSpec> | undefined;
  */
 function openApiSpec(app: Hono<AppEnv>): ReturnType<typeof buildSpec> {
   cachedSpec ??= buildSpec(app)
-    .then(declareTenancyUnavailable)
+    .then(declareMiddlewareErrors)
     .then(declareBodyTooLarge)
     .catch((e: unknown) => {
       cachedSpec = undefined;
@@ -241,13 +244,14 @@ const TENANCY_UNAVAILABLE_RESPONSE = {
 
 type Spec = Awaited<ReturnType<typeof buildSpec>>;
 
-function declareTenancyUnavailable(spec: Spec): Spec {
+function declareMiddlewareErrors(spec: Spec): Spec {
   spec.components ??= {};
   spec.components.responses = { ...spec.components.responses, TenancyUnavailable: TENANCY_UNAVAILABLE_RESPONSE };
   for (const [path, item] of Object.entries(spec.paths ?? {})) {
     if (!bindsCaller(path)) continue;
     for (const op of Object.values(item ?? {})) {
       if (op && typeof op === "object" && "responses" in op && op.responses) {
+        op.responses["400"] ??= { $ref: "#/components/responses/BadRequest" };
         op.responses["503"] ??= { $ref: "#/components/responses/TenancyUnavailable" };
       }
     }
