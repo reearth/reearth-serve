@@ -6,13 +6,14 @@ import {
   type DeliveryError, type DeliveryKind, type DeliveryState, type DisabledReason, type WebhookDelivery, type WebhookEndpoint,
 } from "../../core/webhook/model";
 import type {
-  ClaimedDelivery, DeliveryStatus, EndpointPatch, ListedDelivery, ManualRefusal, NewEndpoint, Outbound,
+  ClaimedDelivery, DeliveryQuery, DeliveryStatus, EndpointPatch, ListedDelivery, ManualRefusal, NewEndpoint, Outbound,
   ReplaySelection, Settlement, WebhookStore,
 } from "../../core/webhook/repository";
 import type { SealedSecret, SecretOwner } from "../../core/webhook/secret";
 import type { EventDraft, EventRecorder } from "./events";
 import { webhookChanged, webhookDisabled, webhookUpdated } from "./event-drafts";
-import { decodeCursor, encodeCursor, queryAll, queryFirst } from "./helpers";
+import { encodeCursor } from "../../core/page";
+import { queryAll, queryFirst } from "./helpers";
 import { toEvent } from "./event-store";
 import { claimStatements, releaseExpiredStatement, stillWanted } from "./webhooks-claim";
 
@@ -102,13 +103,13 @@ export class SqlWebhookStore implements WebhookStore {
   }
 
   async listDeliveries(
-    projectId: string, endpointId: string, query: { status?: DeliveryStatus; limit: number; cursor?: string },
+    projectId: string, endpointId: string, query: DeliveryQuery,
   ): Promise<ListedDelivery> {
     const args: SqlValue[] = [endpointId, projectId, query.limit + 1];
     const where = ["endpoint_id = ?1", "project_id = ?2"];
     if (query.status) where.push(`CASE WHEN ${endedByDisabling()} THEN 'dead' ELSE state END IN (SELECT value FROM json_each(?${args.push(JSON.stringify(STATES[query.status]))}))`);
-    const from = query.cursor === undefined ? null : decodeCursor(query.cursor);
-    if (from) where.push(`(created_at, id) < (?${args.push(from.createdAt)}, ?${args.push(from.id)})`);
+    const from = query.cursor;
+    if (from) where.push(`(created_at, id) < (?${args.push(from.position)}, ?${args.push(from.id)})`);
     const rows = await queryAll(
       this.db,
       `SELECT ${DELIVERY_COLUMNS}, ${endedByDisabling()} AS ended FROM webhook_deliveries WHERE ${where.join(" AND ")} ORDER BY created_at DESC, id DESC LIMIT ?3`,
@@ -119,7 +120,7 @@ export class SqlWebhookStore implements WebhookStore {
       return Number(row.ended) === 1 ? { ...delivery, state: "dead", error: "endpoint_disabled" } : delivery;
     });
     const last = deliveries[deliveries.length - 1];
-    return rows.length > query.limit ? { deliveries, cursor: encodeCursor(last.createdAt, last.id) } : { deliveries };
+    return rows.length > query.limit ? { deliveries, cursor: encodeCursor({ position: last.createdAt, id: last.id }) } : { deliveries };
   }
 
   async createTest(endpoint: SecretOwner, delivery: { eventId: string; eventType: EventType }): Promise<WebhookDelivery | ManualRefusal> {

@@ -8,17 +8,19 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 
 let configDir: string;
 let server: Server;
 let origin: string;
 let requests: string[];
 let reply: { status: number; body: string; files?: string[]; prefix?: string; interrupt?: true | ServerResponse[] };
+let pages: (typeof reply)[] | undefined;
 
 beforeEach(async () => {
   configDir = mkdtempSync(join(tmpdir(), "serve-cli-"));
   requests = [];
+  pages = undefined;
   reply = { status: 404, body: "" };
   server = createServer((req, res) => {
     requests.push(`${req.method} ${req.url}`);
@@ -45,7 +47,12 @@ beforeEach(async () => {
       else reply.interrupt.push(res);
       return;
     }
-    res.writeHead(reply.status).end(reply.body);
+    const response = pages ? pages[requests.length - 1] : reply;
+    if (!response) {
+      res.writeHead(500).end("Unexpected page");
+      return;
+    }
+    res.writeHead(response.status).end(response.body);
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -56,6 +63,17 @@ afterEach(() => {
   server.close();
   rmSync(configDir, { recursive: true, force: true });
 });
+
+function capturePatches() {
+  const bodies: unknown[] = [];
+  server.prependListener("request", (req) => {
+    if (req.method !== "PATCH") return;
+    let text = "";
+    req.setEncoding("utf8").on("data", chunk => { text += chunk; });
+    req.on("end", () => bodies.push(JSON.parse(text)));
+  });
+  return bodies;
+}
 
 /** Run the CLI the way the README documents it. */
 function cli(...args: string[]): Promise<{ code: unknown; stdout: string; stderr: string }> {
@@ -191,6 +209,71 @@ test.each(["upload", "asset upload"])("%s only tries a direct POST for a missing
   reply.body = JSON.stringify({ detail: "Missing route" });
   await failure(...args, "--json");
   expect(requests.filter(r => r.startsWith("POST "))).toEqual([session, direct]);
+});
+
+test.each([
+  ["upload", "--site"], ["upload", "--password"], ["upload", "--site --password"],
+  ["asset create", "--site"], ["asset create", "--password"], ["asset create", "--site --password"],
+])("%s with %s prints only URLs in text and the configured asset in JSON", { timeout: 60_000 }, async (command, flags) => {
+  const bodies = capturePatches();
+  const password = "test-site-only";
+  vi.stubEnv("REEARTH_SERVE_SITE_PASSWORD", password);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const file = join(configDir, "map.zip");
+  writeFileSync(file, "map");
+  const direct = command === "upload";
+  const named = flags === "--site --password";
+  const args = [...command.split(" "), file, ...flags.split(" "), ...(direct ? ["--direct"] : []), ...(named ? ["--name", "map"] : [])];
+  const asset = {
+    id: "a", projectId: "p", filename: "map.zip", contentType: "application/zip", size: 3, createdAt: 1,
+    type: "archive", status: "pending", access: "public", spa: false,
+  };
+  const urls = { url: origin + "/files/a/map.zip", siteUrl: "https://a.example.test/" };
+  const namedSiteUrl = "https://map.example.test/";
+  const patched = {
+    ...asset, status: "ready", access: flags.includes("--password") ? "password" : "public", spa: flags.includes("--site"),
+  };
+  pages = [
+    { status: 200, body: "{}" },
+    ...(direct ? [] : [
+      { status: 201, body: JSON.stringify({ uploadId: "a", url: origin + "/put", headers: {} }) },
+      { status: 200, body: "" },
+    ]),
+    { status: 201, body: JSON.stringify({ asset, ...urls }) },
+    { status: 200, body: JSON.stringify({ asset: patched }) },
+    ...(named ? [{ status: 201, body: JSON.stringify({ siteUrl: namedSiteUrl }) }] : []),
+  ];
+  const json = await cli(...args, "--json");
+  expect(json.code).toBe(0);
+  expect.soft(JSON.parse(json.stdout)).toEqual({ asset: patched, ...urls, ...(named && { namedSiteUrl }) });
+  expect(requests).toContain("PATCH /api/v1/assets/a");
+  expect(requests).toContain(direct ? "POST /api/v1/assets" : "POST /api/v1/assets/uploads/a/complete");
+
+  requests = [];
+  const text = await cli(...args);
+  expect(text.code).toBe(0);
+  const lines = [urls.url, "Site: " + urls.siteUrl, ...(named ? ["Named site: " + namedSiteUrl] : [])];
+  expect(text.stdout).toBe(lines.join("\n") + "\n");
+  const expected = {
+    ...(flags.includes("--site") && { spa: true }),
+    ...(flags.includes("--password") && { access: "password", password }),
+  };
+  expect(bodies).toEqual([expected, expected]);
+});
+
+test("a refused site change stops the upload command before it claims a name", { timeout: 60_000 }, async () => {
+  const file = join(configDir, "map.zip");
+  writeFileSync(file, "map");
+  pages = [
+    { status: 200, body: "{}" },
+    { status: 201, body: JSON.stringify({ asset: { id: "a", projectId: "p" }, url: origin + "/files/a" }) },
+    { status: 403, body: JSON.stringify({ error: "Forbidden" }) },
+  ];
+  const args = ["upload", file, "--direct", "--site", "--name", "map"];
+  expect(await cli(...args)).toEqual({ code: 1, stdout: "", stderr: "Error: 403: Forbidden\n" });
+  expect(requests.at(-1)).toBe("PATCH /api/v1/assets/a");
+  requests = [];
+  expect(await failure(...args, "--json")).toEqual({ ok: false, status: 403, error: "403: Forbidden" });
 });
 
 test("a refused multipart upload reports the part status", { timeout: 60_000 }, async () => {
@@ -599,4 +682,120 @@ test("cp -r checks the path that is left after the prefix", { timeout: 60_000 },
     expect(requests).toEqual(["GET /api/v1/assets/a/files?prefix=tiles%2F"]);
   }
   expect(readdirSync(dest).sort()).toEqual(["...", "a..b"]);
+});
+
+test("list commands send page parameters unchanged and show the server's explanation", { timeout: 60_000 }, async () => {
+  reply = { status: 400, body: JSON.stringify({
+    code: "invalid_request", detail: "Request validation failed.",
+    errors: [{ field: "limit", detail: "Choose a page size." }],
+  }) };
+  const result = await cli("asset", "list", "--limit", "05", "--cursor", "");
+  expect(result.stderr).toContain("limit: Choose a page size.");
+  await cli("asset", "versions", "a", "--cursor", "");
+  await cli("asset", "version", "list", "a", "--cursor", "");
+  await cli("job", "list", "--cursor", "");
+  await cli("webhook", "deliveries", "w", "--project", "p");
+  expect(requests).toEqual([
+    "GET /api/v1/assets?limit=05&cursor=",
+    "GET /api/v1/assets/a/versions?limit=20&cursor=",
+    "GET /api/v1/assets/a/versions?limit=20&cursor=",
+    "GET /api/v1/jobs?limit=20&cursor=",
+    "GET /api/v1/projects/p/webhooks/w/deliveries?limit=20",
+  ]);
+});
+
+test("project list prints all pages together and accepts a single page", { timeout: 60_000 }, async () => {
+  const projects = Array.from({ length: 205 }, (_, i) => ({ id: String(205 - i), name: "P", createdAt: 1 }));
+  const cursor = "+/8=";
+  const first = { status: 200, body: JSON.stringify({ projects: projects.slice(0, 200), cursor }) };
+  const last = { status: 200, body: JSON.stringify({ projects: projects.slice(200) }) };
+  pages = [first, last];
+  const result = await cli("project", "list", "--json");
+  expect(result.code).toBe(0);
+  expect(requests).toEqual(["GET /api/v1/projects", "GET /api/v1/projects?cursor=%2B%2F8%3D"]);
+  expect(JSON.parse(result.stdout)).toEqual({ projects });
+
+  requests = [];
+  expect((await cli("project", "list")).stdout).toBe(projects.map(p => p.id + "  P\n").join(""));
+  requests = [];
+  pages = [last];
+  expect((await cli("project", "list")).stdout).toBe("5  P\n4  P\n3  P\n2  P\n1  P\n");
+  expect(requests).toEqual(["GET /api/v1/projects"]);
+  requests = [];
+  pages = [{ status: 200, body: JSON.stringify({ projects: [] }) }];
+  expect(JSON.parse((await cli("project", "list", "--json")).stdout)).toEqual({ projects: [] });
+});
+
+test("project list reports a later error without printing a partial list", { timeout: 60_000 }, async () => {
+  pages = [
+    { status: 200, body: JSON.stringify({ projects: [{ id: "p", name: "P" }], cursor: "" }) },
+    { status: 503, body: JSON.stringify({ error: "Unavailable" }) },
+  ];
+  expect(await cli("project", "list")).toEqual({ code: 1, stdout: "", stderr: "Error: 503: Unavailable\n" });
+  requests = [];
+  expect(await failure("project", "list", "--json")).toEqual({ ok: false, error: "503: Unavailable", status: 503 });
+});
+
+test("project list stops if a server ignores the cursor and returns the first page again", { timeout: 60_000 }, async () => {
+  const projects = [{ id: "p", name: "P" }];
+  pages = [
+    { status: 200, body: JSON.stringify({ projects, cursor: "next" }) },
+    { status: 200, body: JSON.stringify({ projects }) },
+  ];
+  expect(await cli("project", "list")).toEqual({ code: 1, stdout: "", stderr: expect.stringMatching(/try again/i) });
+  expect(requests).toEqual(["GET /api/v1/projects", "GET /api/v1/projects?cursor=next"]);
+  requests = [];
+  expect(await failure("project", "list", "--json")).toEqual({ ok: false, error: expect.stringMatching(/try again/i) });
+});
+
+test("project list stops at the first empty page in a cursor cycle", { timeout: 60_000 }, async () => {
+  pages = ["a", "b", "a"].map(cursor => ({ status: 200, body: JSON.stringify({ projects: [], cursor }) }));
+  expect(await failure("project", "list", "--json")).toEqual({ ok: false, error: expect.stringMatching(/try again/i) });
+  expect(requests).toHaveLength(1);
+});
+
+test("workspace member list prints every page together and accepts a single page", { timeout: 60_000 }, async () => {
+  writeFileSync(join(configDir, "config.json"), JSON.stringify({ defaultWorkspace: "w" }));
+  const members = Array.from({ length: 205 }, (_, i) => ({ userId: String(i), role: "viewer", createdAt: 1 }));
+  pages = [
+    { status: 200, body: JSON.stringify({ members: members.slice(0, 200), cursor: "+/8=" }) },
+    { status: 200, body: JSON.stringify({ members: members.slice(200) }) },
+  ];
+  const result = await cli("workspace", "member", "list", "--json");
+  expect(result.code).toBe(0);
+  expect(requests).toEqual(["GET /api/v1/workspaces/w/members", "GET /api/v1/workspaces/w/members?cursor=%2B%2F8%3D"]);
+  expect(JSON.parse(result.stdout)).toEqual({ members });
+  requests = [];
+  expect((await cli("workspace", "member", "list")).stdout).toBe(
+    members.map(m => m.userId + "  viewer  (joined 1970-01-01T00:00:00.001Z)\n").join(""));
+  requests = [];
+  pages = [{ status: 200, body: JSON.stringify({ members }) }];
+  expect(JSON.parse((await cli("workspace", "member", "list", "--json")).stdout)).toEqual({ members });
+  expect(requests).toHaveLength(1);
+});
+
+test("workspace member list rejects a nonadjacent repeat even if the role changed", { timeout: 60_000 }, async () => {
+  writeFileSync(join(configDir, "config.json"), JSON.stringify({ defaultWorkspace: "w" }));
+  pages = [
+    { status: 200, body: JSON.stringify({ members: [{ userId: "a", role: "viewer" }, { userId: "b", role: "viewer" }], cursor: "next" }) },
+    { status: 200, body: JSON.stringify({ members: [{ userId: "a", role: "editor" }] }) },
+  ];
+  expect(await cli("workspace", "member", "list")).toEqual({
+    code: 1, stdout: "", stderr: "Error: The server listed a member twice. Try again.\n",
+  });
+});
+
+test("asset update clears selected fields and distinguishes empty values", { timeout: 60_000 }, async () => {
+  const bodies = capturePatches();
+  reply = { status: 200, body: '{"asset":{},"version":{}}' };
+  const update = (...args: string[]) => cli("asset", "update", "a", "--json", ...args);
+  expect((await update("--clear-description", "--user-meta", "null", "--clear-expiry")).code).toBe(0);
+  expect((await update("--description", "", "--user-meta", "{}")).code).toBe(0);
+  expect((await update("--clear-expiry")).code).toBe(0);
+  expect((await cli("asset", "version", "update", "a", "v", "--user-meta", "null", "--json")).code).toBe(0);
+  expect((await update("--description", "keep", "--clear-description")).code).toBe(1);
+  expect(bodies).toEqual([
+    { description: null, userMeta: null, expiresAt: null }, { description: "", userMeta: {} },
+    { expiresAt: null }, { userMeta: null },
+  ]);
 });

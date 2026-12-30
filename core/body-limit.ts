@@ -46,6 +46,7 @@ export const limitedBody: MiddlewareHandler<AppEnv> = async (c, next) => {
     const error = `The request body is larger than ${MAX_BODY_BYTES} bytes`;
     return requestError(c, "body_too_large", error);
   }
+  c.set("bodyBytes", read.byteLength);
   c.req.raw = new Request(c.req.raw, { body: read });
   await next();
 };

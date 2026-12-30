@@ -12,7 +12,7 @@ import { createApp } from "../../core/app";
 import type { Deps } from "../../core/types";
 import type { AssetMetadata, AssetVersion } from "../../core/asset/model";
 import type { SiteHosting } from "../../shared/api";
-import { AssetGone, HoldLost, NotCurrent, ProjectGone, type AccessChange, type AssetProtection, type ListResult, type MetadataStore, type OpenAccess, type ServedAsset, type VersionStore } from "../../core/asset/repository";
+import { AssetGone, HoldLost, NotCurrent, ProjectGone, type AccessChange, type AssetPatch, type AssetProtection, type ListResult, type MetadataStore, type OpenAccess, type ServedAsset, type VersionPatch, type VersionStore } from "../../core/asset/repository";
 import { hashPassword } from "../../core/access/password";
 import type { Session, SessionStore } from "../../core/session/repository";
 import { CERTIFICATE_RELEASED, SITE_HOST_QUOTA, type SiteHost, type SiteHostInsertResult, type SiteHostPatch, type SiteHostStore } from "../../core/site/repository";
@@ -132,13 +132,7 @@ export class MemoryMetadataStore implements MetadataStore {
    */
   async update(
     id: string,
-    patch: {
-      activeVersionId?: string | null;
-      expiresAt?: number;
-      description?: string;
-      userMeta?: Record<string, unknown>;
-      spa?: boolean;
-    },
+    patch: AssetPatch,
     options?: { checkExpiry: true },
   ): Promise<boolean> {
     if (Object.values(patch).every((value) => value === undefined)) return true;
@@ -148,8 +142,8 @@ export class MemoryMetadataStore implements MetadataStore {
     const next = { ...asset };
     if (patch.activeVersionId !== undefined) next.activeVersionId = patch.activeVersionId ?? undefined;
     if (patch.expiresAt !== undefined) next.expiresAt = patch.expiresAt;
-    if (patch.description !== undefined) next.description = patch.description;
-    if (patch.userMeta !== undefined) next.userMeta = patch.userMeta;
+    if (patch.description !== undefined) next.description = patch.description ?? undefined;
+    if (patch.userMeta !== undefined) next.userMeta = patch.userMeta ?? undefined;
     if (patch.spa !== undefined) next.spa = patch.spa;
     this.assets.set(id, next);
     return true;
@@ -206,13 +200,13 @@ export class MemoryVersionStore implements VersionStore {
    */
   async update(
     id: string,
-    patch: Partial<Pick<AssetVersion, "status" | "userMeta" | "hosting">>,
+    patch: VersionPatch & Pick<AssetVersion, "hosting">,
   ): Promise<void> {
     const version = this.versions.get(id);
     if (!version) return;
     const next = { ...version };
     if (patch.status !== undefined) next.status = patch.status;
-    if (patch.userMeta !== undefined) next.userMeta = patch.userMeta;
+    if (patch.userMeta !== undefined) next.userMeta = patch.userMeta ?? undefined;
     if (patch.hosting !== undefined) next.hosting = patch.hosting;
     this.versions.set(id, next);
   }

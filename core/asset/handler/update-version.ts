@@ -14,7 +14,7 @@ export function registerUpdateVersionRoute(app: Hono<AppEnv>) {
     describeRoute({
       tags: ["Versions"],
       summary: "Update version metadata",
-      description: "Update mutable version fields: userMeta.",
+      description: "Send an object to replace userMeta, null to clear it, or omit it to leave it unchanged.",
       responses: {
         200: jsonResponse("Updated version", versionResponseSchema),
         404: jsonError("Not found"),

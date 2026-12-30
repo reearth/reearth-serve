@@ -222,6 +222,7 @@ export type AppEnv = {
   /** Set by the public objects host alone, for a key inside a mounted archive (ADR-019 §6). */
   Bindings: { mountedEntry?: MountedEntry | null };
   Variables: ContextDeps & {
+    bodyBytes?: number;
     /** The types of jobs that this server starts again by itself. */
     restartedTypes: ReadonlySet<JobType>;
     caller: VerifiedCaller | null;

@@ -302,7 +302,11 @@ describe("deliveries", () => {
       expect(listed, status).toEqual(all.filter((r) => r.state === state).map((r) => r.id));
     }
     expect((await call("GET", `${path}?status=dead`)).status).toBe(400);
-    for (const limit of ["-1", "0", "x"]) expect((await call("GET", `${path}?limit=${limit}`)).body.deliveries).toHaveLength(7);
+    for (const limit of ["-1", "0", "x"]) {
+      expect(await call("GET", `${path}?limit=${limit}`)).toMatchObject({
+        status: 400, body: { code: "invalid_request", errors: [{ field: "limit" }] },
+      });
+    }
   });
 });
 

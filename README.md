@@ -40,6 +40,8 @@ npm run cli -- upload ./dist --site --name my-map
 
 `upload <dir>` zips the directory (stored, not deflated) into a temp file and uploads that as `<dirname>.zip`, so the whole path from a build output to a URL is one command. `--site` turns on the SPA fallback, `--name <slug>` claims a named site host, and `--password` prompts for a shared password — all three need a project, so run `project use <id>` first.
 
+By default, `upload` and `asset create` print only the URLs. With `--json`, the result includes the URLs and the asset with any settings applied by `--site` or `--password`.
+
 ### Upload a file (API)
 
 ```bash
@@ -60,6 +62,8 @@ When calling with `Authorization: Bearer <jwt>`, add
 `X-Project-Id: <projectId>` — authenticated uploads must be project-scoped
 and the caller needs `create_asset` on that project (see [Authorization](#authorization)). Anonymous
 (demo-mode) uploads omit both headers and are tracked by `X-Session-Id`.
+
+**Asset and version responses.** Unset fields are left out, including in `currentVersion`. A missing `expiresAt` means the asset never expires. A missing `activeVersionId` means no version is pinned. Values inside `userMeta` stay as sent, including `null`.
 
 **Storage by hash.** `BLOB_STORAGE_ENABLED` decides whether bytes are stored by their hash, and it is off by default. While it is off, every upload is stored under `assets/…`, nothing is deduplicated, and a presigned upload whose hash the store did not confirm records no `sha256` and no `integrity`: a wrong hash on a multipart upload is then not noticed. What is said below about `pending` uploads, `integrity-verification` jobs, the backfill and shared bytes applies only while it is on. Before turning it on, read [Rollout in ADR-017](./docs/adr/017-content-addressed-blobs-and-integrity.md#7-rollout): from then on you can only go back to a release that reads storage by hash.
 
@@ -266,15 +270,23 @@ Prepare the bucket as follows:
 
 ### Public API (`/api/v1`)
 
+Assets, versions, jobs and webhook deliveries accept `limit` from 1 to 100 (default 20). Projects and local workspace members accept 1 to 200 and default to 200. Use decimal digits without leading zeros. Omit `cursor` on the first request. If the response includes a `cursor`, send it as a URL-encoded query parameter with the same filters. Stop when the response has no cursor. Empty or invalid values return `400 invalid_request`.
+
 A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a larger one answers 413. The limit counts the bytes that arrive, whatever `Content-Length` says. It holds for the internal API and the event exporter too, and not for the two routes that take a file, `POST /api/v1/assets` and `POST /api/v1/assets/:id`. The largest bodies are metadata, of which D1 stores at most 2,000,000 bytes in one value, and the list of 10,000 upload parts, about 700 KB. JSON that escapes or indents its text counts with the escapes and spaces.
+
+**Asset and version PATCH.** Omit a field to keep its value. Send `null` to clear an asset's `description` or the `userMeta` of an asset or version. An empty description and `{}` for metadata remain values. The response omits cleared fields on the object you changed. Setting `activeVersionId` to `null` selects the latest version.
+
+Each version, including version 0, keeps its own `userMeta` when you clear the asset's copy, so send `{"userMeta":null}` to `PATCH /api/v1/assets/{id}/versions/{versionId}` to clear that version's copy.
+
+For an asset's `expiresAt`, send `null` for never or a positive whole number of Unix milliseconds. Zero and negative numbers return `400 invalid_request`. A past time makes the file eligible for cleanup. A PATCH cannot extend or remove the deadline of an asset without a project. Extraction progress can still extend that deadline.
 
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/v1/health` | Health check |
 | `POST` | `/api/v1/assets` | Upload a file (streaming) |
-| `GET` | `/api/v1/assets` | List assets (`?limit=&cursor=`) |
+| `GET` | `/api/v1/assets` | List assets (`?limit=20`) |
 | `GET` | `/api/v1/assets/:id` | Get asset metadata (includes `currentVersion`, `versionCount`) |
-| `PATCH` | `/api/v1/assets/:id` | Update asset (`description`, `userMeta`, `activeVersionId`) |
+| `PATCH` | `/api/v1/assets/:id` | Update asset (`description`, `userMeta`, `expiresAt`, `activeVersionId`) |
 | `POST` | `/api/v1/assets/:id` | Upload new version to existing asset |
 | `GET` | `/api/v1/assets/:id/versions` | List versions (newest first, paginated) |
 | `GET` | `/api/v1/assets/:id/versions/:vid` | Get version metadata |
@@ -297,11 +309,11 @@ A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a large
 | `POST` | `/api/v1/assets/:id/hosts/:hostname/verify` | Check a custom domain's TXT record and publish it |
 | `PATCH` | `/api/v1/assets/:id/hosts/:hostname` | Disable/enable a name and toggle previews (`{ disabled?, previews? }`) |
 | `DELETE` | `/api/v1/assets/:id/hosts/:hostname` | Release a name (410 and held for 30 days; a custom domain that was never verified is free at once and answers 404) |
-| `GET` | `/api/v1/jobs` | List jobs (`?limit=&cursor=`) |
+| `GET` | `/api/v1/jobs` | List jobs (`?limit=20`) |
 | `GET` | `/api/v1/jobs/:id` | Get job status and progress |
 | `POST` | `/api/v1/jobs/:id/retry` | Retry a failed job, at most three times an hour together with `/extract`. `409` when it is completed, nothing is left to run or it changed meanwhile, `429` with `Retry-After` past the limit |
 | `GET` | `/api/v1/me` | Get current user info + every workspace the user belongs to |
-| `GET` | `/api/v1/projects` | List projects (`?workspaceId=` filter) |
+| `GET` | `/api/v1/projects` | List projects you created that have no workspace or are in a workspace you still belong to. With `?workspaceId=`, list all projects in that workspace. Service clients must send `workspaceId` or they get an empty list. |
 | `POST` | `/api/v1/projects` | Create project |
 | `GET` | `/api/v1/projects/:id` | Get project, with its `storageUsage` (`null` while nothing has been counted) |
 | `DELETE` | `/api/v1/projects/:id` | Delete project (409 while it still has an asset) |
@@ -316,7 +328,7 @@ A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a large
 | `POST` | `/api/v1/workspaces` | Create workspace |
 | `GET` | `/api/v1/workspaces/:id` | Get workspace, with its `storageUsage` (`null` while nothing has been counted) |
 | `DELETE` | `/api/v1/workspaces/:id` | Delete workspace |
-| `GET` | `/api/v1/workspaces/:id/members` | List workspace members |
+| `GET` | `/api/v1/workspaces/:id/members` | List members by joining time, then user ID. An external directory returns all members without a cursor regardless of `limit`, and an empty page for a valid `cursor` |
 | `POST` | `/api/v1/workspaces/:id/members` | Add member |
 | `PATCH` | `/api/v1/workspaces/:id/members/:userId` | Update member role |
 | `DELETE` | `/api/v1/workspaces/:id/members/:userId` | Remove member |
@@ -340,6 +352,10 @@ An error that Serve answers under `/api/v1` uses `application/problem+json` (RFC
 The OpenAPI document lists stable `code` values in `x-error-codes`. The `title` and `detail` may change.
 Handle an unfamiliar code by its HTTP status. The `errors` array lists at most 20 validation errors in the order reported.
 Each entry has a dot-separated `field` path, a `code`, and a `detail`. A `HEAD` response has no body.
+
+Except for health and documentation, `/api/v1` returns `400 invalid_request` for unknown query parameters (names are case-sensitive) and for `If-Match` or `Idempotency-Key` on writes.
+
+Send JSON with `Content-Type: application/json` or `application/<name>+json`, where `<name>` contains only ASCII letters, digits, dots, hyphens and underscores. Other or missing types on nonempty JSON requests return `415 unsupported_media_type`. PATCH and PUT require a body. A write that takes no body rejects any bytes with `400 invalid_request`.
 
 JSON request bodies under `/api/v1` reject unknown fields, including those inside objects and array items. For example, `{"acess":"restricted"}` returns `400 invalid_request` with `field` set to `acess` and `code` set to `unrecognized_keys`. Each unknown name has its own entry, truncated to 128 characters. Nested fields use paths such as `parts.0.size`. Keys inside `userMeta` are unrestricted. A new member's `userId` can have at most 255 characters.
 
@@ -676,6 +692,7 @@ npm run cli -- asset list
 npm run cli -- asset list --limit 50 --cursor <cursor>
 npm run cli -- asset show <id>
 npm run cli -- asset update <id> --description "My dataset" --user-meta '{"tag":"v1"}'
+npm run cli -- asset update <id> --clear-description --user-meta null --clear-expiry
 npm run cli -- asset update <id> --spa on       # SPA fallback: unknown routes get index.html
 npm run cli -- asset delete <id>
 npm run cli -- asset protect <id> --password    # prompts twice; protects a site
@@ -691,6 +708,7 @@ npm run cli -- asset versions <id>                        # list versions
 npm run cli -- asset version list <id>                    # alias for above
 npm run cli -- asset version show <id> <vid>              # version details
 npm run cli -- asset version update <id> <vid> --user-meta '{"note":"fixed"}'
+npm run cli -- asset version update <id> <vid> --user-meta null
 npm run cli -- asset version delete <id> <vid>            # delete specific version
 npm run cli -- asset set-version <id> --vid <vid>         # set active version
 npm run cli -- asset set-version <id> --latest            # reset to latest
@@ -717,7 +735,7 @@ npm run cli -- job show <id>
 npm run cli -- job retry <id>
 
 # Project management
-npm run cli -- project list
+npm run cli -- project list                      # fetch every page before printing
 npm run cli -- project create <name>             # in the default workspace, when one is set
 npm run cli -- project create <name> --workspace <id>
 npm run cli -- project show <id>                 # with its storage usage
@@ -730,7 +748,7 @@ npm run cli -- workspace create <name>
 npm run cli -- workspace show <id>              # with its storage usage
 npm run cli -- workspace delete <id>
 npm run cli -- workspace use <id>               # set default workspace
-npm run cli -- workspace member list
+npm run cli -- workspace member list            # Fetch all pages
 npm run cli -- workspace member add <userId> --role editor
 npm run cli -- workspace member update <userId> --role admin
 npm run cli -- workspace member remove <userId>

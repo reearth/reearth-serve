@@ -48,33 +48,32 @@ jobRoutes.get("/",
     const jobs = c.get("jobs");
     const user = c.get("user");
     const sessionId = c.get("sessionId");
-    const { limit: limitStr, cursor, workspaceId, projectId } = c.req.valid("query");
-    const limit = Math.min(parseInt(limitStr || "20", 10), 100);
-    const page = ({ items, cursor }: ListResult<Job>) => c.json({ jobs: items.map((job) => toJobResponse(job, c.get("restartedTypes"))), cursor });
+    const { workspaceId, projectId, ...page } = c.req.valid("query");
+    const answer = ({ items, cursor }: ListResult<Job>) => c.json({ jobs: items.map((job) => toJobResponse(job, c.get("restartedTypes"))), cursor });
 
     if (!user) {
       if (!sessionId) return c.json({ jobs: [], cursor: undefined });
-      const result = await jobs.list({ limit, cursor, scope: { kind: "session", sessionId } });
-      return page(result);
+      const result = await jobs.list({ ...page, scope: { kind: "session", sessionId } });
+      return answer(result);
     }
 
     if (projectId) {
       const access = await authorizeProject(accessCtx(c), projectId, "read_job");
       if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found" });
-      const result = await jobs.list({ limit, cursor, scope: { kind: "project", projectId } });
-      return page(result);
+      const result = await jobs.list({ ...page, scope: { kind: "project", projectId } });
+      return answer(result);
     }
 
     if (workspaceId) {
       const access = await authorizeWorkspace(accessCtx(c), workspaceId, "read");
       if (!access.ok) return deniedResponse(c, access, { notFound: "workspace_not_found" });
-      const result = await jobs.list({ limit, cursor, scope: { kind: "workspace", workspaceId } });
-      return page(result);
+      const result = await jobs.list({ ...page, scope: { kind: "workspace", workspaceId } });
+      return answer(result);
     }
 
     const workspaceIds = (await c.get("tenancy").members.listForCaller()).map((m) => m.workspaceId);
-    const result = await jobs.list({ limit, cursor, scope: { kind: "visible", workspaceIds, ownerId: ownerIdOf(user) } });
-    return page(result);
+    const result = await jobs.list({ ...page, scope: { kind: "visible", workspaceIds, ownerId: ownerIdOf(user) } });
+    return answer(result);
   },
 );
 

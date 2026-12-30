@@ -4,7 +4,8 @@ import { createSqliteClient } from "../../adapters/memory/sqlite-node";
 import { LocalTenancy } from "../../adapters/sql/tenancy";
 import { createApp } from "../app";
 import { SimpleAuthorizer } from "../auth/permissions";
-import { withDetail } from "../errors.testing";
+import { admitOnly } from "../tenancy/admitted";
+import { expectProblem, withDetail } from "../errors.testing";
 import type { SqlClient } from "../sql/port";
 import { withServiceClients } from "../tenancy/service-clients";
 import type { Role } from "../../shared/api";
@@ -63,7 +64,7 @@ async function setup(roles: Role[], authorizer = new SimpleAuthorizer()) {
   const add = (user: number, role: Role) => db.execute(
     "INSERT INTO members (workspace_id, user_id, role, created_at, updated_at) VALUES ('w', ?1, ?2, ?3, ?3)", [String(user), role, user],
   );
-  return { db, request, change, stored, find, remove, add, aroundNextWrite };
+  return { db, request, change, stored, find, remove, add, aroundNextWrite, deps };
 }
 
 function concurrentSetup(roles: Role[]) {
@@ -283,4 +284,87 @@ test.each(["POST", "PATCH", "DELETE"])("an admin cannot grant or change an owner
   const res = await change(1, method === "POST" ? 3 : 2, method, "owner");
   expect(res.status).toBe(403);
   expect(await res.json()).toMatchObject({ code: "permission_denied", status: res.status });
+});
+
+type MemberPage = { members: { userId: string }[]; cursor?: string };
+
+test.each([1, 7, 200, undefined])("members with the same joining time appear once at limit %s", async (limit) => {
+  const { db, request } = await setup(twoOwnersAmong205);
+  await db.execute("UPDATE members SET created_at = 1");
+  await db.execute("CREATE INDEX by_time ON members(workspace_id, created_at)");
+  const expected = Array.from({ length: 205 }, (_, i) => String(i + 1)).sort();
+  const params = new URLSearchParams();
+  if (limit) params.set("limit", String(limit));
+  for (let i = 0; i < expected.length; i += limit ?? 200) {
+    const res = await request(1, "GET", MEMBERS + "?" + params);
+    expect(res.status).toBe(200);
+    const { members, cursor } = await res.json() as MemberPage;
+    const ids = expected.slice(i, i + (limit ?? 200));
+    expect(members.map(m => m.userId)).toEqual(ids);
+    if (i + ids.length === expected.length) expect(cursor).toBeUndefined();
+    else {
+      expect(cursor).toBe(btoa("1:" + ids.at(-1)));
+      params.set("cursor", cursor!);
+    }
+  }
+});
+
+test("member cursors preserve empty IDs, whitespace and Unicode in joining order", async () => {
+  const { db, request } = await setup(["owner"]);
+  const rows = [
+    [1, ""], [1, " a "], [1, "0\nx"], [1, "é"], [1, "🌍".repeat(255)], [2, "字".repeat(300)], [3, "1"],
+  ] as const;
+  for (const [joined, id] of rows.slice(0, -1)) {
+    await db.execute("INSERT INTO members (workspace_id, user_id, role, created_at, updated_at) VALUES ('w', ?1, 'viewer', ?2, 0)", [id, joined]);
+  }
+  await db.execute("UPDATE members SET created_at = 3 WHERE user_id = '1'");
+  const params = new URLSearchParams({ limit: "1" });
+  for (const [i, [joined, id]] of rows.entries()) {
+    const res = await request(1, "GET", MEMBERS + "?" + params);
+    expect(res.status).toBe(200);
+    const page = await res.json() as MemberPage;
+    expect(page.members.map(m => m.userId)).toEqual([id]);
+    if (i === rows.length - 1) expect(page.cursor).toBeUndefined();
+    else {
+      expect(page.cursor).toBe(Buffer.from(`${joined}:${id}`).toString("base64"));
+      params.set("cursor", page.cursor!);
+    }
+  }
+});
+
+test("member pages check access again and respect admitted workspaces", async () => {
+  const { request, remove, deps, db } = await setup(["owner", "viewer", "editor"]);
+  await db.execute("INSERT INTO members (workspace_id, user_id, role, created_at, updated_at) VALUES ('other', '2', 'owner', 1, 1)");
+  const first = await request(2, "GET", MEMBERS + "?limit=1");
+  const { cursor } = await first.json() as MemberPage;
+  expect(cursor).toBeTruthy();
+  const next = MEMBERS + "?" + new URLSearchParams({ limit: "1", cursor: cursor! });
+  const headers = { Authorization: "Bearer " + await token("2") };
+  const admitted = (id: string) => createApp({ ...deps, tenancy: admitOnly(deps.tenancy, new Set([id])) });
+  expect(await (await admitted("w").request(next, { headers })).json()).toMatchObject({ members: [{ userId: "2", workspaceId: "w" }] });
+  expect((await admitted("other").request(next, { headers })).status).toBe(404);
+  await remove(2);
+  for (const path of [MEMBERS, next]) {
+    const hidden = await request(2, "GET", path);
+    const absent = await request(2, "GET", path.replace("/w/", "/missing/"));
+    expect([hidden.status, absent.status]).toEqual([404, 404]);
+    expect(await hidden.text()).toBe(await absent.text());
+    await expectProblem(await request(null, "GET", path), 401, "authentication_required");
+  }
+});
+
+test("invalid member page parameters identify the field", async () => {
+  const { request } = await setup(["owner"]);
+  await expectProblem(await request(null, "GET", MEMBERS + "?cursor=!"), 401, "authentication_required");
+  const invalid = {
+    limit: ["", "abc", "0", "-1", "-5", "-100", "-101", "1.9", "1e2", "0x10", "+5", " 5", "05", "5abc", "9".repeat(20), "201"],
+    cursor: ["", "!", btoa("1:\xff"), btoa("1"), btoa("-1:a"), btoa("1.5:a"), btoa("9007199254740992:a")],
+  };
+  for (const [field, values] of Object.entries(invalid)) {
+    for (const value of values) {
+      const path = MEMBERS + "?" + new URLSearchParams({ [field]: value });
+      await expectProblem(await request(1, "GET", path), 400, "invalid_request", field);
+    }
+    await expectProblem(await request(1, "GET", MEMBERS + `?${field}=1&${field}=2`), 400, "invalid_request", field);
+  }
 });

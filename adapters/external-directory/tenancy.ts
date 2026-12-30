@@ -9,7 +9,7 @@ import { DirectoryAuthorizer } from "./authorizer";
 
 const ANONYMOUS_SCOPE: TenantScope = {
   workspaces: { find: async () => null, findMany: async () => [] },
-  members: { find: async () => null, list: async () => [], listForCaller: async () => [] },
+  members: { find: async () => null, list: async () => ({ members: [] }), listForCaller: async () => [] },
   authorizer: { check: async () => false },
   admin: null,
 };

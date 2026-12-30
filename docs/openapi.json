@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Serve API",
-    "description": "Spatial Data Delivery API",
+    "description": "Spatial Data Delivery API. Except for health and documentation, /api/v1 rejects unknown query parameters and rejects If-Match and Idempotency-Key on writes with 400 invalid_request. For lists other than events, pass each returned cursor with the same filters until a response omits it. Follow this rule even for lists that fit on one page today. Rows added or deleted between requests may appear or be missing.",
     "version": "1.0.0"
   },
   "servers": [
@@ -692,7 +692,9 @@
             "type": "number"
           },
           "expiresAt": {
-            "type": "number"
+            "description": "Unix time in milliseconds. Omitted when the asset never expires.",
+            "type": "number",
+            "exclusiveMinimum": 0
           },
           "contentEncoding": {
             "type": "string"
@@ -833,8 +835,7 @@
           "filename",
           "contentType",
           "size",
-          "createdAt",
-          "expiresAt"
+          "createdAt"
         ]
       },
       "AssetUploadResponse": {
@@ -1250,14 +1251,24 @@
         "type": "object",
         "properties": {
           "description": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "userMeta": {
-            "type": "object",
-            "propertyNames": {
-              "type": "string"
-            },
-            "additionalProperties": {}
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "activeVersionId": {
             "type": [
@@ -1266,9 +1277,16 @@
             ]
           },
           "expiresAt": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "access": {
             "$ref": "#/components/schemas/AssetAccess"
@@ -1288,11 +1306,18 @@
         "type": "object",
         "properties": {
           "userMeta": {
-            "type": "object",
-            "propertyNames": {
-              "type": "string"
-            },
-            "additionalProperties": {}
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -1544,6 +1569,9 @@
             "items": {
               "$ref": "#/components/schemas/Project"
             }
+          },
+          "cursor": {
+            "type": "string"
           }
         },
         "required": [
@@ -1623,6 +1651,9 @@
             "items": {
               "$ref": "#/components/schemas/Member"
             }
+          },
+          "cursor": {
+            "type": "string"
           }
         },
         "required": [
@@ -3040,17 +3071,19 @@
         "in": "query",
         "name": "limit",
         "schema": {
-          "type": "string"
+          "type": "string",
+          "pattern": "^[1-9]\\d*$"
         },
-        "description": "Page size. Default 20, maximum 100."
+        "description": "Page size from 1 to 100 in decimal digits without leading zeros. Default 20."
       },
       "Cursor": {
         "in": "query",
         "name": "cursor",
         "schema": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 2048
         },
-        "description": "Opaque cursor from the previous page's `cursor`; omit for the first page."
+        "description": "Omit for the first page. Pass the previous page's cursor unchanged until a page has no cursor."
       },
       "WorkspaceFilter": {
         "in": "query",
@@ -3065,6 +3098,15 @@
         "schema": {
           "type": "string"
         }
+      },
+      "ProjectLimit": {
+        "in": "query",
+        "name": "limit",
+        "schema": {
+          "type": "string",
+          "pattern": "^[1-9]\\d*$"
+        },
+        "description": "Page size from 1 to 200 in decimal digits without leading zeros. Default 200."
       },
       "ProjectIdHeader": {
         "name": "X-Project-Id",
@@ -3135,6 +3177,16 @@
     "responses": {
       "BadRequest": {
         "description": "Bad request",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "UnsupportedMediaType": {
+        "description": "The request body must be JSON (`unsupported_media_type`)",
         "content": {
           "application/problem+json": {
             "schema": {
@@ -3615,6 +3667,9 @@
               }
             }
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "501": {
             "description": "Presigned uploads not available (`presigned_uploads_unavailable`)",
             "content": {
@@ -3641,7 +3696,7 @@
         "description": "Confirm the upload and create the asset, or the version when the session came from `POST /api/v1/assets/{id}/uploads`. For multipart uploads, send parts with ETags in JSON body. Repeat completion to get the same version or the current asset. An asset retry requires both create and read access. Correct the parts and retry after `400 invalid_parts`. An upload whose content is refused (`400` or `422`) cannot be completed any more. Later calls get the same answer while the server has a record of the refusal. Without one, the file is checked again if the upload is still open, and the answer is `404` if it is not. Under a storage quota, an upload in parts then gives its room back as soon as its file is deleted, and an upload of a single file from an hour after its URL expired.",
         "requestBody": {
           "required": false,
-          "description": "Only read when Content-Type is application/json. Required for multipart sessions.",
+          "description": "Required for multipart sessions. Send any parts as JSON.",
           "content": {
             "application/json": {
               "schema": {
@@ -3691,11 +3746,12 @@
                         "contentType": "application/zip",
                         "size": 314572800,
                         "createdAt": 1767225600000,
-                        "expiresAt": 1767312000000,
+                        "access": "public",
+                        "spa": false,
                         "type": "archive",
                         "status": "pending",
                         "archiveFormat": "zip",
-                        "jobId": "e41b9d27c06a4f8d",
+                        "jobId": "8f3a2c1d9b7e4f60",
                         "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
                         "integrity": "verified",
                         "projectId": "p_2b7c9e10"
@@ -3714,9 +3770,8 @@
                         "originalSize": 52428800,
                         "contentEncoding": "gzip",
                         "createdAt": 1767225600000,
-                        "expiresAt": 1767312000000,
-                        "type": "file",
-                        "status": "ready",
+                        "access": "public",
+                        "spa": false,
                         "sha256": "4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce",
                         "integrity": "verified",
                         "projectId": "p_2b7c9e10"
@@ -3768,6 +3823,9 @@
               }
             }
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "422": {
             "description": "The uploaded bytes do not match the declared SHA-256 (`checksum_mismatch`), or there are more of them than the declared size (`declared_size_exceeded`). No asset or version was created",
             "content": {
@@ -3800,6 +3858,9 @@
         "responses": {
           "204": {
             "description": "Upload cancelled"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "404": {
             "$ref": "#/components/responses/UploadSessionNotFound"
@@ -3884,11 +3945,12 @@
                         "contentType": "application/zip",
                         "size": 314572800,
                         "createdAt": 1767225600000,
-                        "expiresAt": 1767312000000,
+                        "access": "public",
+                        "spa": false,
                         "type": "archive",
                         "status": "pending",
                         "archiveFormat": "zip",
-                        "jobId": "e41b9d27c06a4f8d",
+                        "jobId": "8f3a2c1d9b7e4f60",
                         "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
                         "integrity": "verified",
                         "projectId": "p_2b7c9e10"
@@ -3907,9 +3969,8 @@
                         "originalSize": 52428800,
                         "contentEncoding": "gzip",
                         "createdAt": 1767225600000,
-                        "expiresAt": 1767312000000,
-                        "type": "file",
-                        "status": "ready",
+                        "access": "public",
+                        "spa": false,
                         "sha256": "4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce",
                         "integrity": "verified",
                         "projectId": "p_2b7c9e10"
@@ -3976,6 +4037,9 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "404": {
             "$ref": "#/components/responses/ScopeNotAccessible"
           },
@@ -4017,6 +4081,9 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "404": {
             "$ref": "#/components/responses/AssetNotFound"
           },
@@ -4055,6 +4122,9 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -4077,7 +4147,7 @@
           "Versions"
         ],
         "summary": "Update version metadata",
-        "description": "Update mutable version fields: userMeta.",
+        "description": "Send an object to replace userMeta, null to clear it, or omit it to leave it unchanged.",
         "responses": {
           "200": {
             "description": "Updated version",
@@ -4089,11 +4159,17 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -4128,6 +4204,9 @@
         "responses": {
           "204": {
             "description": "Version deleted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
@@ -4175,11 +4254,17 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -4220,6 +4305,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "404": {
             "$ref": "#/components/responses/AssetNotFound"
@@ -4278,6 +4366,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "429": {
             "$ref": "#/components/responses/VerificationLimit"
           },
@@ -4330,6 +4421,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "404": {
             "$ref": "#/components/responses/AssetOrHostNotFound"
@@ -4391,6 +4485,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
           }
@@ -4424,6 +4521,9 @@
         "responses": {
           "204": {
             "description": "Host released"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "404": {
             "$ref": "#/components/responses/AssetOrHostNotFound"
@@ -4536,6 +4636,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "404": {
             "$ref": "#/components/responses/AssetNotFound"
@@ -4651,6 +4754,21 @@
     "/api/v1/assets/{id}/signed-urls": {
       "post": {
         "operationId": "postApiV1AssetsByIdSignedUrls",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSignedUrlRequest"
+              }
+            }
+          }
+        },
         "tags": [
           "Assets"
         ],
@@ -4678,7 +4796,7 @@
             }
           },
           "400": {
-            "description": "Malformed JSON (`invalid_json`), an invalid Content-Type or field including a `versionId` that conflicts with the URL (`invalid_request`), or a password-protected asset (`asset_password_protected`)",
+            "description": "Malformed JSON (`invalid_json`), an invalid field including a `versionId` that conflicts with the URL (`invalid_request`), or a password-protected asset (`asset_password_protected`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4700,6 +4818,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "501": {
             "description": "Delivery tokens are not configured (`delivery_tokens_unavailable`)",
             "content": {
@@ -4712,21 +4833,6 @@
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
-          }
-        },
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/Id"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateSignedUrlRequest"
-              }
-            }
           }
         }
       }
@@ -4749,6 +4855,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "description": "The caller is anonymous, and this server takes no anonymous uploads, so no new thumbnails for the asset either",
@@ -4847,6 +4956,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "description": "The caller is anonymous, and this server takes no anonymous uploads, so no new thumbnails for the version either",
@@ -5027,7 +5139,7 @@
           "Assets"
         ],
         "summary": "Update asset metadata",
-        "description": "Update mutable asset fields: description, userMeta, activeVersionId, expiresAt, the access mode (ADR-013 B7, ADR-014) and the SPA fallback (ADR-013 C1). `{\"access\":\"password\",\"password\":\"…\"}` protects a site (archive) asset in a project with a shared password; `{\"access\":\"restricted\"}` limits any project asset to project members who send their OIDC bearer; `{\"access\":\"public\"}` removes either. Setting or changing the password invalidates every outstanding auth cookie. `{\"spa\":true}` makes an extensionless miss inside the archive serve its root `index.html` with status 200. `expiresAt` is a whole number of Unix milliseconds, and 0 means never. An asset without a project can expire sooner, not later.",
+        "description": "Update mutable asset fields: description, userMeta, activeVersionId, expiresAt, the access mode (ADR-013 B7, ADR-014) and the SPA fallback (ADR-013 C1). `{\"access\":\"password\",\"password\":\"<your-password>\"}` protects a site (archive) asset in a project with a shared password; `{\"access\":\"restricted\"}` limits any project asset to project members who send their OIDC bearer; `{\"access\":\"public\"}` removes either. Setting or changing the password invalidates every outstanding auth cookie. `{\"spa\":true}` makes an extensionless miss inside the archive serve its root `index.html` with status 200. Omit a field to keep it. Send null to clear description, userMeta or expiresAt. An empty string and an empty object remain values. Each version, including version 0, keeps its own `userMeta` when you clear the asset's copy, so send `{\"userMeta\":null}` to `PATCH /api/v1/assets/{id}/versions/{versionId}` to clear that version's copy. `expiresAt` takes a positive whole number of Unix milliseconds or null for never. A PATCH cannot extend or remove the deadline of an asset without a project.",
         "responses": {
           "200": {
             "description": "Updated asset",
@@ -5054,6 +5166,9 @@
           },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "501": {
             "description": "Password protection is not configured (`password_protection_unavailable`)",
@@ -5102,6 +5217,9 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "404": {
             "$ref": "#/components/responses/AssetNotFound"
           },
@@ -5124,6 +5242,9 @@
         "responses": {
           "204": {
             "description": "Asset deleted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "404": {
             "$ref": "#/components/responses/AssetNotFound"
@@ -5298,6 +5419,9 @@
               }
             }
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "501": {
             "description": "Presigned uploads not available (`presigned_uploads_unavailable`); upload the version with `POST /api/v1/assets/{id}`",
             "content": {
@@ -5332,6 +5456,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "404": {
             "$ref": "#/components/responses/ScopeNotAccessible"
@@ -5374,6 +5501,9 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "404": {
             "$ref": "#/components/responses/JobNotFound"
           },
@@ -5405,6 +5535,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "404": {
             "$ref": "#/components/responses/JobNotFound"
@@ -5466,6 +5599,9 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -5492,6 +5628,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5527,6 +5666,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5587,6 +5729,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
           }
@@ -5642,6 +5787,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
           }
@@ -5675,6 +5823,9 @@
         "responses": {
           "204": {
             "description": "Bucket deleted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5727,6 +5878,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5793,6 +5947,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
           }
@@ -5835,6 +5992,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5895,6 +6055,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "501": {
             "description": "The host of the chosen protocol is not configured",
             "content": {
@@ -5937,6 +6100,9 @@
         "responses": {
           "204": {
             "description": "Credential revoked"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6101,6 +6267,9 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -6166,6 +6335,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "501": {
             "$ref": "#/components/responses/WebhooksNotConfigured"
           },
@@ -6208,6 +6380,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6267,6 +6442,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "501": {
             "$ref": "#/components/responses/WebhooksNotConfigured"
           },
@@ -6303,6 +6481,9 @@
         "responses": {
           "204": {
             "description": "Webhook deleted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6348,6 +6529,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6411,6 +6595,9 @@
           },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "429": {
             "$ref": "#/components/responses/WebhookManualLimit"
@@ -6540,6 +6727,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "429": {
             "$ref": "#/components/responses/WebhookManualLimit"
           },
@@ -6577,6 +6767,7 @@
           "Projects"
         ],
         "summary": "List projects",
+        "description": "List projects you created that have no workspace or are in a workspace you still belong to. With workspaceId, list all projects in that workspace. Service clients must send workspaceId or they get an empty list. Newest first, then by descending ID. Unlike assets and jobs, the default and maximum page size is 200.",
         "responses": {
           "200": {
             "description": "Project list",
@@ -6587,6 +6778,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6599,6 +6793,12 @@
           }
         },
         "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectLimit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          },
           {
             "$ref": "#/components/parameters/WorkspaceFilter"
           }
@@ -6636,6 +6836,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
           }
@@ -6670,6 +6873,9 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -6695,6 +6901,9 @@
         "responses": {
           "204": {
             "description": "Project deleted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6753,6 +6962,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
           }
@@ -6787,6 +6999,9 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -6812,6 +7027,9 @@
         "responses": {
           "204": {
             "description": "Workspace deleted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6853,6 +7071,7 @@
           "Workspaces"
         ],
         "summary": "List workspace members",
+        "description": "Local members are ordered by joining time, oldest first, then by ascending user ID. The default and maximum page size is 200. An external directory returns all members at once without a cursor, regardless of limit. A valid cursor then returns an empty page.",
         "responses": {
           "200": {
             "description": "Member list",
@@ -6863,6 +7082,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6877,6 +7099,12 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/Id"
+          },
+          {
+            "$ref": "#/components/parameters/ProjectLimit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
           }
         ]
       },
@@ -6921,6 +7149,9 @@
           },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -6982,6 +7213,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
           }
@@ -7014,6 +7248,9 @@
         "responses": {
           "204": {
             "description": "Member removed"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -7982,6 +8219,7 @@
     "body_incomplete": 400,
     "body_timeout": 408,
     "body_too_large": 413,
+    "unsupported_media_type": 415,
     "server_busy": 503,
     "internal_error": 500,
     "files_not_ready": 409,

@@ -9,7 +9,7 @@
  */
 import type { AssetMetadata, AssetVersion } from "../../core/asset/model";
 import type {
-  AccessChange, AssetProtection, ListOptions, ListResult, ListScope, MetadataStore, OpenAccess, StorageUsage, StorageUsageStore, ServedAsset, VersionStore,
+  AccessChange, AssetPatch, AssetProtection, ListOptions, ListResult, ListScope, MetadataStore, OpenAccess, StorageUsage, StorageUsageStore, ServedAsset, VersionPatch, VersionStore,
 } from "../../core/asset/repository";
 import type { Job, JobType } from "../../core/job/model";
 import type { JobStore } from "../../core/job/repository";
@@ -28,7 +28,8 @@ import { CALLER_HAS_ROLE } from "./members";
 import { storageKey } from "../../core/asset/usecase/shared";
 import { CLEANUP_REQUEUE, EXPIRED } from "./cleanup";
 import { ORIGINAL_GONE, originalUserMetaSteps, VERSION_ROWS } from "./original-versions";
-import { rowToModel, modelToRow, encodeCursor, decodeCursor, queryAll, queryFirst } from "./helpers";
+import { encodeCursor, type Page } from "../../core/page";
+import { rowToModel, modelToRow, queryAll, queryFirst } from "./helpers";
 import { EventRecorder } from "./events";
 import {
   activeVersionChanged, assetAccessChanged, assetDeleted, assetStatusChanged, assetUpdated, versionCreated, versionDeleted,
@@ -55,11 +56,6 @@ const JOB_META_KEYS = [
   "failureClass",
   "lastRun",
 ];
-
-// Cap unbounded list results so a runaway workspace/project doesn't ship the
-// whole table on every request. Real pagination on these endpoints is tracked
-// for a future change; for now we hard-cap to keep the API safe.
-const PROJECT_LIST_LIMIT = 200;
 
 // Workspace ids travel as one JSON parameter so D1's 100-parameter limit never
 // caps how many workspaces a caller may belong to.
@@ -158,20 +154,18 @@ export class SqlProjectStore implements ProjectStore {
     return row ? rowToModel<Project>(row) : null;
   }
 
-  async list(scope: ProjectListScope): Promise<Project[]> {
-    const rows = scope.kind === "workspace"
-      ? await queryAll(
-        this.db,
-        "SELECT * FROM projects WHERE workspace_id = ?1 ORDER BY created_at DESC LIMIT ?2",
-        [scope.workspaceId, PROJECT_LIST_LIMIT],
-      )
-      : await queryAll(
-        this.db,
-        `SELECT * FROM projects WHERE owner_id = ?1
-           AND ((?2 AND workspace_id IS NULL) OR workspace_id IN (SELECT value FROM json_each(?3)))
-           ORDER BY created_at DESC LIMIT ?4`,
-        [scope.ownerId, Number(scope.withoutWorkspace), JSON.stringify(scope.memberOf), PROJECT_LIST_LIMIT],
-      );
+  async list(scope: ProjectListScope, { limit, cursor }: Page): Promise<Project[]> {
+    const { clause, binds } = scope.kind === "workspace"
+      ? { clause: "workspace_id = ?", binds: [scope.workspaceId] }
+      : {
+        clause: "owner_id = ? AND ((? AND workspace_id IS NULL) OR workspace_id IN (SELECT value FROM json_each(?)))",
+        binds: [scope.ownerId, Number(scope.withoutWorkspace), JSON.stringify(scope.memberOf)],
+      };
+    const after = cursor ? " AND (created_at, id) < (?, ?)" : "";
+    const rows = await queryAll(this.db,
+      `SELECT * FROM projects WHERE ${clause}${after} ORDER BY created_at DESC, id DESC LIMIT ?`,
+      [...binds, ...(cursor ? [cursor.position, cursor.id] : []), limit],
+    );
     return rows.map((r) => rowToModel<Project>(r));
   }
 
@@ -257,12 +251,9 @@ export class SqlJobStore implements JobStore {
 
     let cursorClause = "";
     if (options.cursor) {
-      const decoded = decodeCursor(options.cursor);
-      if (decoded) {
-        cursorClause = ` AND (created_at < ?${bindIdx} OR (created_at = ?${bindIdx} AND id < ?${bindIdx + 1}))`;
-        binds.push(decoded.createdAt, decoded.id);
-        bindIdx += 2;
-      }
+      cursorClause = ` AND (created_at < ?${bindIdx} OR (created_at = ?${bindIdx} AND id < ?${bindIdx + 1}))`;
+      binds.push(options.cursor.position, options.cursor.id);
+      bindIdx += 2;
     }
 
     const sql = `SELECT * FROM jobs WHERE ${clause}${cursorClause} ORDER BY created_at DESC, id DESC LIMIT ?${bindIdx}`;
@@ -271,9 +262,8 @@ export class SqlJobStore implements JobStore {
     const rows = await queryAll(this.db, sql, binds);
     const hasMore = rows.length > limit;
     const items = rows.slice(0, limit).map(rowToJob);
-    const cursor = hasMore && items.length > 0
-      ? encodeCursor(items[items.length - 1].createdAt, items[items.length - 1].id)
-      : undefined;
+    const last = items[items.length - 1];
+    const cursor = hasMore && last ? encodeCursor({ position: last.createdAt, id: last.id }) : undefined;
 
     return { items, cursor };
   }
@@ -470,7 +460,7 @@ export class SqlMetadataStore implements MetadataStore {
 
   async update(
     id: string,
-    patch: { activeVersionId?: string | null; expiresAt?: number; description?: string; userMeta?: Record<string, unknown>; spa?: boolean },
+    patch: AssetPatch,
     options?: { checkExpiry: true },
   ): Promise<boolean> {
     const sets: string[] = [];
@@ -585,12 +575,9 @@ export class SqlMetadataStore implements MetadataStore {
 
     let cursorClause = "";
     if (options.cursor) {
-      const decoded = decodeCursor(options.cursor);
-      if (decoded) {
-        cursorClause = ` AND (created_at < ?${bindIdx} OR (created_at = ?${bindIdx} AND id < ?${bindIdx + 1}))`;
-        binds.push(decoded.createdAt, decoded.id);
-        bindIdx += 2;
-      }
+      cursorClause = ` AND (created_at < ?${bindIdx} OR (created_at = ?${bindIdx} AND id < ?${bindIdx + 1}))`;
+      binds.push(options.cursor.position, options.cursor.id);
+      bindIdx += 2;
     }
 
     const sql = `SELECT * FROM assets WHERE ${clause}${cursorClause} ORDER BY created_at DESC, id DESC LIMIT ?${bindIdx}`;
@@ -599,9 +586,8 @@ export class SqlMetadataStore implements MetadataStore {
     const rows = await queryAll(this.db, sql, binds);
     const hasMore = rows.length > limit;
     const items = rows.slice(0, limit).map((r) => parseAssetRow(r));
-    const cursor = hasMore && items.length > 0
-      ? encodeCursor(items[items.length - 1].createdAt, items[items.length - 1].id)
-      : undefined;
+    const last = items[items.length - 1];
+    const cursor = hasMore && last ? encodeCursor({ position: last.createdAt, id: last.id }) : undefined;
 
     return { items, cursor };
   }
@@ -769,7 +755,7 @@ export class SqlVersionStore implements VersionStore {
     return parseVersionRow(row);
   }
 
-  async findByAssetId(assetId: string, options?: { limit?: number; cursor?: string }): Promise<ListResult<AssetVersion>> {
+  async findByAssetId(assetId: string, options?: Page): Promise<ListResult<AssetVersion>> {
     const limit = options?.limit ?? 20;
     const binds: SqlValue[] = [assetId];
     let bindIdx = 2;
@@ -778,12 +764,9 @@ export class SqlVersionStore implements VersionStore {
     // The cursor's number is the version's, the order of the list. Uploads
     // finish in any order, so `created_at` can disagree with it.
     if (options?.cursor) {
-      const decoded = decodeCursor(options.cursor);
-      if (decoded) {
-        cursorCondition = ` AND version < ?${bindIdx}`;
-        binds.push(decoded.createdAt);
-        bindIdx += 1;
-      }
+      cursorCondition = ` AND version < ?${bindIdx}`;
+      binds.push(options.cursor.position);
+      bindIdx += 1;
     }
 
     const sql = `SELECT * FROM ${VERSION_ROWS} WHERE asset_id = ?1${cursorCondition} ORDER BY version DESC LIMIT ?${bindIdx}`;
@@ -792,9 +775,8 @@ export class SqlVersionStore implements VersionStore {
     const rows = await queryAll(this.db, sql, binds);
     const hasMore = rows.length > limit;
     const items = rows.slice(0, limit).map((r) => parseVersionRow(r));
-    const cursor = hasMore && items.length > 0
-      ? encodeCursor(items[items.length - 1].version, items[items.length - 1].id)
-      : undefined;
+    const last = items[items.length - 1];
+    const cursor = hasMore && last ? encodeCursor({ position: last.version, id: last.id }) : undefined;
 
     return { items, cursor };
   }
@@ -844,7 +826,7 @@ export class SqlVersionStore implements VersionStore {
     return parseVersionRow(row);
   }
 
-  async update(id: string, patch: Partial<Pick<AssetVersion, 'status' | 'userMeta'>>): Promise<void> {
+  async update(id: string, patch: VersionPatch): Promise<void> {
     const sets: string[] = [];
     const binds: SqlValue[] = [];
     let idx = 1;

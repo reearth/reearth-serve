@@ -85,10 +85,17 @@ test("a creator sees only projects, assets and jobs in admitted workspaces", asy
   }
   const headers = { Authorization: `Bearer ${await tokenOf({ sub: "owner" })}` };
   const get = (path: string) => call("GET", `/api/v1/${path}`, undefined, headers);
+  await deps.projects.save({ id: "p4", name: "Newest", ownerId: "owner", workspaceId: "ws1", createdAt: 1, updatedAt: 1 });
   for (const limited of [false, true]) {
     if (limited) deps.tenancy = admitOnly(deps.tenancy, new Set(["ws1"]));
     expect((await get("projects/p3")).status).toBe(limited ? 404 : 200);
-    for (const [path, prefix] of [["projects", ""], ["assets", "asset-"], ["jobs", "job-"]]) {
+    expect(idsOf((await get("projects")).body.projects)).toEqual(limited ? ["p4", "p1"] : ["p4", "p3", "p2", "p1"]);
+    const first = (await get("projects?limit=1")).body;
+    expect(idsOf(first.projects)).toEqual(["p4"]);
+    const next = (await get("projects?cursor=" + encodeURIComponent(first.cursor))).body;
+    expect(idsOf(next.projects)).toEqual(limited ? ["p1"] : ["p3", "p2", "p1"]);
+    expect(next).not.toHaveProperty("cursor");
+    for (const [path, prefix] of [["assets", "asset-"], ["jobs", "job-"]]) {
       const { body } = await get(path);
       expect(idsOf(body[path]).sort()).toEqual((limited ? ["p1"] : ["p1", "p2", "p3"]).map((id) => prefix + id));
     }
@@ -128,14 +135,18 @@ describe.each(MODE_NAMES)("a program with the %s setting", (mode) => {
       expect((await call("GET", `/api/v1/assets/asset-${id}`)).status, id).toBe(404);
       expect((await call("GET", `/files/asset-${id}/a.txt`)).status, id).toBe(404);
     }
-    expect((await call("GET", "/api/v1/projects")).body.projects).toEqual([]);
+    for (const query of ["", "?cursor=" + btoa("1:p")]) {
+      expect(await call("GET", "/api/v1/projects" + query)).toEqual({ status: 200, body: { projects: [] } });
+    }
     expect((await call("GET", "/api/v1/assets?workspaceId=ws2")).status).toBe(404);
   });
 
   test("workspaces and their members are neither shown nor changed", async () => {
     const { call, asked } = await start(mode, "editor");
     expect((await call("GET", "/api/v1/workspaces/ws1")).status).toBe(404);
-    expect((await call("GET", "/api/v1/workspaces/ws1/members")).status).toBe(404);
+    for (const query of ["", "?cursor=" + btoa("1:a"), "?cursor=!"]) {
+      expect((await call("GET", "/api/v1/workspaces/ws1/members" + query)).status).toBe(404);
+    }
     expect(asked).toEqual([]);
     const refused = { status: 405, body: withDetail("A service client cannot manage workspaces or members") };
     expect(await call("POST", "/api/v1/workspaces", { name: "W" })).toEqual(refused);

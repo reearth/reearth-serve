@@ -299,7 +299,7 @@ export const assetMetadataSchema = component("Asset", z.object({
   contentType: z.string(),
   size: z.number(),
   createdAt: z.number(),
-  expiresAt: z.number(),
+  expiresAt: z.number().positive().optional().describe("Unix time in milliseconds. Omitted when the asset never expires."),
   contentEncoding: z.string().optional(),
   originalSize: z.number().optional(),
   type: assetTypeSchema.optional(),
@@ -600,11 +600,14 @@ export const updateJobStatusBodySchema = z.object({
 export const PASSWORD_MIN_LENGTH = 8;
 export const PASSWORD_MAX_LENGTH = 128;
 
+const expiryMessage = "Use a positive whole number of Unix milliseconds, or null for never.";
+const userMetaPatch = z.record(z.string(), z.unknown()).nullable().optional();
+
 export const updateAssetBodySchema = component("UpdateAssetRequest", z.strictObject({
-  description: z.string().optional(),
-  userMeta: z.record(z.string(), z.unknown()).optional(),
+  description: z.string().nullable().optional(),
+  userMeta: userMetaPatch,
   activeVersionId: z.string().nullable().optional(),
-  expiresAt: z.number().int().optional(),
+  expiresAt: z.number().int(expiryMessage).positive(expiryMessage).nullable().optional(),
   /**
    * Set the access mode (ADR-013 B7, ADR-014 §1). `password` requires
    * `password`; `public` and `restricted` forbid it, so neither can be typed
@@ -629,7 +632,7 @@ export const updateAssetBodySchema = component("UpdateAssetRequest", z.strictObj
 // --- Version update ---
 
 export const updateVersionBodySchema = component("UpdateVersionRequest", z.strictObject({
-  userMeta: z.record(z.string(), z.unknown()).optional(),
+  userMeta: userMetaPatch,
 }));
 
 // --- Set active version ---
@@ -693,7 +696,8 @@ export const ERROR_CODES = {
   storage_quota_exceeded: 413, authorization_unavailable: 503,
   invalid_parts: 400, checksum_mismatch: 422, upload_under_verification: 409, verification_stopped: 409, blob_unavailable: 409,
   route_not_found: 404, method_not_allowed: 405, invalid_json: 400, invalid_request: 400,
-  body_incomplete: 400, body_timeout: 408, body_too_large: 413, server_busy: 503, internal_error: 500,
+  body_incomplete: 400, body_timeout: 408, body_too_large: 413, unsupported_media_type: 415,
+  server_busy: 503, internal_error: 500,
   files_not_ready: 409, files_not_readable: 409,
 } as const satisfies Record<string, number>;
 

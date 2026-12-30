@@ -189,7 +189,8 @@ whatever ID its URL holds. A version ID pins the token, and a body
 The route answers the first failing check, in this order:
 
 1. No codec is `501`.
-2. A body that fails validation is `400`. `expiresIn` must be an integer.
+2. A nonempty body with a missing or unsupported media type returns `415`.
+   Invalid JSON or a body that fails validation returns `400`. `expiresIn` must be an integer.
 3. A caller without `read_asset` on the asset is `404` through
    `deniedResponse`, the same answer as a missing ID.
 4. A `password` asset is `400`.

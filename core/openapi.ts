@@ -6,7 +6,7 @@ import { ERROR_CODES, problemSchema, contentEncodingHeaderSchema, openApiCompone
 import { compatBucketParamSchema } from "../shared/compat";
 import { webhookParamSchema } from "../shared/webhooks";
 import {
-  idParamSchema, scopedListQuerySchema, siteHostParamSchema, versionParamSchema,
+  idParamSchema, projectListQuerySchema, scopedListQuerySchema, siteHostParamSchema, versionParamSchema,
   workspaceMemberParamSchema,
 } from "../shared/openapi";
 
@@ -128,6 +128,7 @@ export const uploadCapacityDescription =
  */
 const sharedErrorResponses = {
   BadRequest: "Bad request",
+  UnsupportedMediaType: "The request body must be JSON (`unsupported_media_type`)",
   Unauthorized: "Authentication required",
   UploadUnauthorized: "Anonymous upload disabled, or invalid token / session ID",
   Forbidden: "Forbidden",
@@ -159,7 +160,9 @@ const OPENAPI_DOCUMENTATION: GenerateSpecOptions["documentation"] = {
   info: {
     title: "Serve API",
     version: "1.0.0",
-    description: "Spatial Data Delivery API",
+    description: "Spatial Data Delivery API. Except for health and documentation, /api/v1 rejects unknown query parameters and rejects If-Match and Idempotency-Key on writes with 400 invalid_request. " +
+      "For lists other than events, pass each returned cursor with the same filters until a response omits it. " +
+      "Follow this rule even for lists that fit on one page today. Rows added or deleted between requests may appear or be missing.",
   },
   servers: [{ url: "/" }],
   tags: [
@@ -269,6 +272,7 @@ async function sharedParameters(): Promise<Record<string, Parameter>> {
     ...await parametersFrom("query", scopedListQuerySchema, {
       limit: "Limit", cursor: "Cursor", workspaceId: "WorkspaceFilter", projectId: "ProjectFilter",
     }),
+    ...await parametersFrom("query", projectListQuerySchema, { limit: "ProjectLimit" }),
     // Named `…Header` so they don't collide with the `ContentEncoding` /
     // `XSkipExtraction` schemas: oapi-codegen emits a Go type for each.
     ProjectIdHeader: projectIdHeaderParam,

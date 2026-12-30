@@ -8,7 +8,7 @@ import { mintPrefix, mintResponse, planMint } from "../../access/mint";
 import { toUnixSeconds } from "../../access/token";
 import { createSignedUrlBodySchema, signedUrlSchema } from "../../../shared/api";
 import { idParamSchema } from "../../../shared/openapi";
-import { jsonError, jsonResponse } from "../../openapi";
+import { jsonError, jsonResponse, schemaRef } from "../../openapi";
 import { signedUrlExamples } from "../../openapi-examples";
 
 /** Where `createApp` mounts the route's CORS, ahead of auth. */
@@ -38,25 +38,13 @@ function tokensOff(c: Context<AppEnv>): Response {
   return problem(c, "delivery_tokens_unavailable", "Delivery tokens are not configured");
 }
 
-/** Hono's json validator's own test, so the two agree on what counts as JSON. */
-const JSON_CONTENT_TYPE = /^application\/([a-z-.]+\+)?json(;\s*[a-zA-Z0-9-]+=([^;]+))*$/;
-
-/**
- * The json validator treats a body of any other type as `{}`, which here would
- * mint a whole-asset, unpinned token the caller never asked for. An empty body
- * still means the defaults.
- */
-const refuseNonJsonBody: MiddlewareHandler<AppEnv> = async (c, next) => {
-  const type = c.req.header("Content-Type");
-  if ((!type || !JSON_CONTENT_TYPE.test(type)) && (await c.req.text()) !== "") {
-    return invalidField(c, "Content-Type", "The body must be JSON (Content-Type: application/json)", "invalid_format");
-  }
-  await next();
-};
-
 export function registerSignedUrlsRoute(app: Hono<AppEnv>) {
   app.post("/:id/signed-urls",
+    async (c, next) => (c.get("deliveryTokens") ? next() : tokensOff(c)),
+    param(idParamSchema),
+    jsonBody(createSignedUrlBodySchema, { optional: true }),
     describeRoute({
+      requestBody: { required: false, content: { "application/json": { schema: schemaRef(createSignedUrlBodySchema) } } },
       tags: ["Assets"],
       summary: "Mint a delivery token",
       description: [
@@ -69,15 +57,11 @@ export function registerSignedUrlsRoute(app: Hono<AppEnv>) {
       ].join("\n"),
       responses: {
         200: jsonResponse("The token and a URL template for it", signedUrlSchema, signedUrlExamples),
-        400: jsonError("Malformed JSON (`invalid_json`), an invalid Content-Type or field including a `versionId` that conflicts with the URL (`invalid_request`), or a password-protected asset (`asset_password_protected`)"),
+        400: jsonError("Malformed JSON (`invalid_json`), an invalid field including a `versionId` that conflicts with the URL (`invalid_request`), or a password-protected asset (`asset_password_protected`)"),
         404: jsonError("Asset not found (`asset_not_found`) or the requested `versionId` does not belong to this asset (`version_not_found`)"),
         501: jsonError("Delivery tokens are not configured (`delivery_tokens_unavailable`)"),
       },
     }),
-    async (c, next) => (c.get("deliveryTokens") ? next() : tokensOff(c)),
-    param(idParamSchema),
-    refuseNonJsonBody,
-    jsonBody(createSignedUrlBodySchema),
     async (c) => {
       const tokens = c.get("deliveryTokens");
       if (!tokens) return tokensOff(c);

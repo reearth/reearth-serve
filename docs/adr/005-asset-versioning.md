@@ -178,7 +178,9 @@ PATCH /api/v1/assets/:id
 }
 ```
 
-Updates mutable asset fields. Supported fields include `description`, `userMeta`, `activeVersionId`, `expiresAt`, and `access`. Returns the updated asset. Every field is checked before the first write, so an invalid one leaves the asset as it was. `expiresAt` is a whole number of Unix milliseconds from -(2^53 - 1) to 2^53 - 1, and 0 means never. Anything else answers `400`. A project's asset can get any expiry. An asset without a project can only expire sooner than it already does: a later time, or 0, answers `400`.
+In a PATCH request, `expiresAt` accepts a positive whole number of Unix milliseconds up to 2^53 - 1 or `null` for never. Zero and negative numbers return `400 invalid_request`. A past time makes the asset eligible for cleanup. A project asset can have any valid expiry. A deadline on an asset without a project can only stay the same or move earlier. Serve checks the deadline again at the write.
+
+Omit a field to leave it unchanged. Send `null` to clear `description` or `userMeta`, or to unpin `activeVersionId` and use the latest version. An empty description and an empty metadata object remain values. The response omits cleared fields. Every field is checked before the first write.
 
 When a request changes `access` and other fields, Serve writes the access mode first, in a separate write. If the second write fails, the request returns an error and the new access mode stays in effect.
 
@@ -192,7 +194,7 @@ When a request changes `access` and other fields, Serve writes the access mode f
 | `DELETE` | `/api/v1/assets/:id/versions/:versionId` | Delete a specific version |
 | `PUT` | `/api/v1/assets/:id/active-version` | Set the active version (`{ "versionId": "..." }`, or `{ "versionId": null }` for latest) |
 
-Updating version user_meta:
+Send an object to replace a version’s `userMeta`, `null` to clear it, or omit the field to leave it unchanged. This also applies to version 0. The `asset.updated` and `asset.version.updated` events list the names of fields that changed. Repeating the same clear emits no second event.
 
 ```
 PATCH /api/v1/assets/:id/versions/:versionId
@@ -201,19 +203,28 @@ PATCH /api/v1/assets/:id/versions/:versionId
 
 #### Asset Metadata Response
 
-The asset metadata response is extended:
+Asset and version responses omit unset fields, including in `currentVersion`. They preserve empty strings, counts of zero, `false` and all values inside `userMeta`, including `null`.
+
+A missing `expiresAt` means the asset never expires. Zero and negative stored values mean never. A positive expiry stays in the response even after that time has passed.
+
+This asset has a pinned version and no expiry.
 
 ```json
 {
   "id": "asset-abc",
+  "filename": "data.geojson",
+  "contentType": "application/geo+json",
+  "size": 42300,
+  "access": "public",
+  "spa": false,
   "createdAt": 1710000000000,
-  "expiresAt": 0,
   "projectId": "proj-1",
   "activeVersionId": "ver-xyz",
   "description": "PLATEAU 2026 building dataset",
   "userMeta": { "department": "urban-planning" },
   "currentVersion": {
     "id": "ver-xyz",
+    "assetId": "asset-abc",
     "version": 3,
     "filename": "data.geojson",
     "contentType": "application/geo+json",
@@ -227,7 +238,7 @@ The asset metadata response is extended:
 }
 ```
 
-`activeVersionId` is `null` while no version is pinned. `currentVersion` is the resolved version (active if set, otherwise latest). `versionCount` is the number of versions, with version 0 once the asset has one.
+The response omits `activeVersionId` while no version is pinned. Send `{ "versionId": null }` to the active version endpoint to clear a pin. `currentVersion` is the resolved version (active if set, otherwise latest). `versionCount` is the number of versions, with version 0 once the asset has one.
 
 ### Asset Deletion
 
@@ -428,6 +439,9 @@ Deferred. The current design uses a single `activeVersionId` which covers the pr
 <cli> asset update asset-1 \
   --description "PLATEAU 2026 building dataset" \
   --user-meta '{"department":"urban-planning"}'
+
+# Clear the description, metadata and expiry of a project asset
+<cli> asset update asset-1 --clear-description --user-meta null --clear-expiry
 ```
 
 #### Version Management
@@ -451,6 +465,7 @@ Deferred. The current design uses a single `activeVersionId` which covers the pr
 # Update version user_meta
 <cli> asset version update asset-1 ver-xyz \
   --user-meta '{"note":"fixed projection"}'
+<cli> asset version update asset-1 ver-xyz --user-meta null
 ```
 
 ## Consequences

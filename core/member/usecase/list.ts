@@ -1,9 +1,7 @@
-import type { Member } from "../../../shared/api";
+import { encodeCursor, type Page } from "../../page";
 import type { MemberStore } from "../repository";
 
-export async function listMembers(
-  members: MemberStore,
-  workspaceId: string,
-): Promise<Member[]> {
-  return members.list(workspaceId);
+export async function listMembers(store: MemberStore, workspaceId: string, page: Page) {
+  const { members, cursor } = await store.list(workspaceId, page);
+  return cursor ? { members, cursor: encodeCursor(cursor) } : { members };
 }
