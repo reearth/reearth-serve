@@ -6,6 +6,7 @@ import type { Project } from "../../project/model";
 import { blobScope } from "../../blob/model";
 import type { BlobContext } from "../../blob/usecase";
 import { CONTENT_SHA256_HEADER, parseSha256Header } from "../integrity";
+import { decodeFilenameHeader } from "../../../shared/filename-header";
 import { isSafeFilename } from "../../../shared/api";
 
 /**
@@ -96,15 +97,18 @@ export function uploadScope(
 export function parseDirectUploadHeaders(c: Context<AppEnv>):
   | { filename: string; size: number; sha256: string | undefined; body: ReadableStream<Uint8Array> }
   | Response {
-  const filename = c.req.header("X-Filename");
+  const encodedFilename = c.req.header("X-Filename");
   const sha256 = parseSha256Header(c.req.header(CONTENT_SHA256_HEADER));
   const rawBody = c.req.raw.body;
   // A client sending no body at all may omit Content-Length; with a declared
   // hash that is the same request as `Content-Length: 0`.
   const contentLength = c.req.header("Content-Length") ?? (sha256 && sha256 !== "invalid" && !rawBody ? "0" : undefined);
-  if (!filename) return invalidField(c, "X-Filename", "X-Filename is required", "invalid_type");
+  if (!encodedFilename) return invalidField(c, "X-Filename", "X-Filename is required", "invalid_type");
   if (!contentLength) return invalidField(c, "Content-Length", "Content-Length is required", "invalid_type");
-  if (!isSafeFilename(filename)) return invalidField(c, "X-Filename", "Invalid X-Filename", "invalid_format");
+  const filename = decodeFilenameHeader(encodedFilename);
+  if (filename === null || !isSafeFilename(filename)) {
+    return invalidField(c, "X-Filename", "Invalid X-Filename", "invalid_format");
+  }
 
   const size = parseInt(contentLength, 10);
   if (isNaN(size) || size < 0 || (size === 0 && !sha256)) {

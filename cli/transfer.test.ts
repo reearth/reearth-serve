@@ -102,6 +102,15 @@ describe("preparePayload", () => {
 });
 
 describe("direct uploads", () => {
+  test("encodes the filename once for direct uploads and versions", async () => {
+    const requests = fakeServer(() => ({ status: 201, json: assetResult }));
+    const p = preparePayload(" 東京 100% %2F.txt ", "text/plain", new Uint8Array([1]));
+    await uploadDirect("http://srv", p, deps());
+    await uploadVersionDirect("http://srv", "a1", p, 60_000, deps());
+    const header = "%20%E6%9D%B1%E4%BA%AC%20100%25%20%252F.txt%20";
+    expect(requests.map(r => r.headers["X-Filename"])).toEqual([header, header]);
+  });
+
   test("a small file is sent once, with its hash and its encoding", async () => {
     const requests = fakeServer(() => ({ status: 201, json: assetResult }));
     const p = preparePayload("data.json", "application/json", new TextEncoder().encode("{}".repeat(1000)));
@@ -317,10 +326,10 @@ describe("upload sessions", () => {
       if (req.url === "http://store/put") return { status: 200 };
       return { status: 201, json: assetResult };
     });
-    const p = preparePayload("data.json", "application/json", new TextEncoder().encode("{}".repeat(1000)));
+    const p = preparePayload("東京 100% %20.json", "application/json", new TextEncoder().encode("{}".repeat(1000)));
     await uploadViaSession("http://srv", session(p), deps());
     const init = JSON.parse(new TextDecoder().decode(requests[0].body));
-    expect(init).toMatchObject({ sha256: p.sha256, contentEncoding: "gzip", size: 2000 });
+    expect(init).toMatchObject({ filename: "東京 100% %20.json", sha256: p.sha256, contentEncoding: "gzip", size: 2000 });
     expect(requests[1].headers["x-amz-checksum-sha256"]).toBe("b64");
     expect(requests[1].body).toEqual(p.data);
   });
@@ -501,7 +510,7 @@ describe("upload sessions", () => {
 
 describe("versions through a session", () => {
   const upload = () => {
-    const { data, ...p } = preparePayload("v.zip", "application/zip", new Uint8Array(5000), true);
+    const { data, ...p } = preparePayload("東京 %20.zip", "application/zip", new Uint8Array(5000), true);
     return { ...p, source: bufferSource(data) };
   };
   const created = { status: 201, json: { version: { id: "u1", version: 2 }, url: "u" } };
@@ -515,7 +524,7 @@ describe("versions through a session", () => {
     const u = upload();
     expect((await uploadVersionViaSession("http://srv", "a1", u, 0, deps()))?.version.id).toBe("u1");
     expect(requests.map((r) => new URL(r.url).pathname)).toEqual(["/api/v1/assets/a1/uploads", "/put", "/api/v1/assets/uploads/u1/complete"]);
-    expect(JSON.parse(new TextDecoder().decode(requests[0].body))).toMatchObject({ sha256: u.sha256, size: 5000, skipExtraction: true });
+    expect(JSON.parse(new TextDecoder().decode(requests[0].body))).toMatchObject({ filename: "東京 %20.zip", sha256: u.sha256, size: 5000, skipExtraction: true });
   });
 
   test("waits for the first upload to be verified before it sends any bytes", async () => {

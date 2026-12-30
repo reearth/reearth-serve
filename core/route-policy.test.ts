@@ -376,12 +376,12 @@ const PROBES: Record<Surface, Record<string, Probe>> = {
     "DELETE /api/v1/workspaces/:id/members/:userId": req("DELETE", (i) => `/api/v1/workspaces/${i.workspace}/members/${i.member}`),
     "GET /files/:id": get((i) => `/files/${i.file}`),
     "GET /files/:id/": get((i) => `/files/${i.file}/`),
-    "GET /files/:id/:path{.+}": get((i) => `/files/${i.file}/data.txt`),
+    "GET /files/:id/:path{[\\s\\S]+}": get((i) => `/files/${i.file}/data.txt`),
   },
   site: {
     "GET /files/:id": { ...get((i) => `/files/${i.file}`), owner: noCredential },
     "GET /files/:id/": { ...get((i) => `/files/${i.file}/`), owner: noCredential },
-    "GET /files/:id/:path{.+}": { ...get((i) => `/files/${i.file}/data.txt`), owner: noCredential },
+    "GET /files/:id/:path{[\\s\\S]+}": { ...get((i) => `/files/${i.file}/data.txt`), owner: noCredential },
   },
   gcs: Object.fromEntries(Object.entries({
     "ALL /*": (i: Ids) => ({ method: "PATCH", path: `/storage/v1/b/${i.bucket}` }),

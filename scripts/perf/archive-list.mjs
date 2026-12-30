@@ -22,7 +22,7 @@ const zips = positionals.map((path) => ({ name: basename(path), bytes: readFileS
 async function upload({ name, bytes }) {
   const res = await fetch(`${endpoint}/api/v1/assets`, {
     method: "POST",
-    headers: { "Content-Type": "application/zip", "Content-Length": String(bytes.byteLength), "X-Filename": name },
+    headers: { "Content-Type": "application/zip", "Content-Length": String(bytes.byteLength), "X-Filename": encodeURIComponent(name) },
     body: bytes,
   });
   if (res.status !== 201) throw new Error(`upload ${name}: ${res.status} ${await res.text()}`);

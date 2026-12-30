@@ -1,6 +1,6 @@
 import { jobSchema, type JobResponse } from "../../shared/api";
-import type { Job } from "./model";
-import { MAX_RESTARTS, MAX_RETRIES } from "./retry-budget";
+import type { Job, JobType } from "./model";
+import { MAX_RESTARTS, MAX_RETRIES, willRetry } from "./retry-budget";
 
 const limits = [`Max retries (${MAX_RETRIES}) exceeded`, `Stopped after ${MAX_RESTARTS} restarts`];
 
@@ -60,12 +60,14 @@ function reason({ status, type, error: storedError }: Job): string | undefined {
     ? "SHA-256 mismatch" : "Integrity verification failed";
 }
 
-export function toJobResponse(job: Job): JobResponse {
+/** `restarted`: the types of jobs that this server starts again by itself. */
+export function toJobResponse(job: Job, restarted: ReadonlySet<JobType>): JobResponse {
   const ended = job.status === "failed" || job.status === "completed";
   const run = job.lastRun;
   const fields = {
     ...job,
     failureClass: job.status === "failed" ? job.failureClass : undefined,
+    willRetry: job.status === "failed" ? willRetry(job, restarted) : undefined,
     error: reason(job),
     completedAt: ended ? job.completedAt : undefined,
     lastRun: run && {
