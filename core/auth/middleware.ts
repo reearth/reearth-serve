@@ -1,3 +1,4 @@
+import { requestError } from "../errors";
 import { createMiddleware } from "hono/factory";
 import { jwtVerify, type JWTPayload, type JWTVerifyGetKey, type JSONWebKeySet } from "jose";
 import type { AppEnv } from "../types";
@@ -102,12 +103,12 @@ export function authMiddleware(config: AuthConfig) {
 
     const match = authHeader.match(/^Bearer\s+(.+)$/i);
     if (!match) {
-      return c.json({ error: "Invalid Authorization header format. Expected: Bearer <token>" }, 401);
+      return requestError(c, "invalid_token", "Invalid Authorization header format. Expected: Bearer <token>");
     }
 
     const result = await verify(match[1], { ...config, issuer });
     if (!result.ok) {
-      return c.json({ error: result.reason === "no_subject" ? "Token has no subject" : "Invalid or expired token" }, 401);
+      return requestError(c, "invalid_token", result.reason === "no_subject" ? "Token has no subject" : "Invalid or expired token");
     }
     c.set("caller", result.caller);
     return next();
@@ -117,6 +118,7 @@ export function authMiddleware(config: AuthConfig) {
 if (import.meta.vitest) {
   const { test, expect, describe, beforeAll, beforeEach, vi } = import.meta.vitest;
   const { Hono } = await import("hono");
+  const { withDetail } = await import("../errors.testing");
   const { generateKeyPair, SignJWT, exportJWK, createLocalJWKSet } = await import("jose");
   const { resetJWKSCache } = await import("./jwks");
 
@@ -316,6 +318,13 @@ if (import.meta.vitest) {
     const noSub = await new SignJWT({})
       .setProtectedHeader({ alg: "RS256", kid: "test-key" })
       .setIssuer(TEST_ISSUER).setExpirationTime("1h").sign(privateKey);
+    for (const authorization of [`Bearer ${noSub}`, "Bearer nope", "Basic abc"]) {
+      const res = await app.request("/api/v1/me", { headers: { Authorization: authorization } });
+      expect(res.status).toBe(401);
+      const body = await res.json();
+      expect(body).toEqual(withDetail(expect.any(String), res.status));
+      expect(body).toHaveProperty("code", "invalid_token");
+    }
     const bodyOf = async (authorization: string) =>
       (await app.request("/test", { headers: { Authorization: authorization } })).json();
     expect(await bodyOf(`Bearer ${noSub}`)).toEqual({ error: "Token has no subject" });

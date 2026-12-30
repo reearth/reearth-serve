@@ -61,6 +61,19 @@ test.each(["0", "-1", "1.5", "2x", "1e2", "9007199254740992"])("concurrency %s i
   }
 });
 
+test.each(["ls", "ls -l", "sync"])("an empty list prints No files for %s", async command => {
+  const args = command === "sync" ? ["sync", ASSET, "."] : [...command.split(" "), ASSET];
+  expect(await run(await serve([], {}), args)).toEqual(["No files"]);
+});
+
+test("long ls aligns sizes across 200,000 entries", { timeout: 60_000 }, async () => {
+  const entries = Array.from({ length: 200_000 }, (_, i) => ({ path: String(i), size: i, contentType: "text/plain" }));
+  const logs = await run(await serve(entries, {}), ["ls", "-l", ASSET]);
+  expect(logs).toHaveLength(entries.length + 1);
+  expect(logs[0].indexOf("text/plain")).toBe(logs.at(-2)!.indexOf("text/plain"));
+  expect(logs.at(-1)).toContain("200000 file(s)");
+});
+
 test("copy and sync accept one download at a time", async () => {
   const endpoint = await serve([{ path: "one", size: 1, contentType: "text/plain" }], { one: "1" });
   for (const args of [["cp", "-r"], ["sync"]]) {

@@ -24,14 +24,12 @@ export function registerListVersionsRoute(app: Hono<AppEnv>) {
       const metadata = c.get("metadata");
       const versions = c.get("versions");
       const { id } = c.req.valid("param");
-      const { limit: limitStr, cursor } = c.req.valid("query");
+      const page = c.req.valid("query");
 
       const access = await authorizeAsset(accessCtx(c), await getAssetMetadata(metadata, id), "read_asset");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
-      const asset = access.value;
+      if (!access.ok) return deniedResponse(c, access, { notFound: "asset_not_found" });
 
-      const limit = parseInt(limitStr || "20", 10);
-      const result = await listVersions(versions, id, { limit: Math.min(limit, 100), cursor });
+      const result = await listVersions(versions, id, page);
       return c.json({ versions: result.items.map(toVersionResponse), cursor: result.cursor });
     },
   );

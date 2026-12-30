@@ -4,7 +4,7 @@ import { BearerCredential } from "../core/auth/types";
 import type { SqlClient } from "../core/sql/port";
 import { accessToken, bearer, keyFor, onApi } from "./memory/gcs-fixture";
 import { s3Fixture } from "./memory/s3-fixture";
-import { MemoryProjectStore } from "./memory/site-fixture";
+import { siteFixture, MemoryProjectStore } from "./memory/site-fixture";
 import { MemoryKeyValue } from "./memory/memory-kv";
 import { buildTenancy, parseTenancyConfig, serviceAuthorizer } from "./tenancy";
 
@@ -48,7 +48,7 @@ test.each([
   const ctx = { ...scope, user, projects: new MemoryProjectStore(), sessionId: null };
   for (const id of ids) {
     expect((await scope.workspaces.find(id))?.id).toBe(visible.includes(id) ? id : undefined);
-    expect(await scope.members.list(id)).toHaveLength(visible.includes(id) ? 1 : 0);
+    expect((await scope.members.list(id, { limit: 200 })).members).toHaveLength(visible.includes(id) ? 1 : 0);
     const decision = await authorizeWorkspace(ctx, id, "read");
     expect(decision.ok).toBe(visible.includes(id));
   }
@@ -68,4 +68,23 @@ test("GCS and S3 keys stop working when their workspace leaves the list", async 
   }
   const fresh = bearer(await accessToken(f, key));
   expect((await onApi(f, "/storage/v1/b/media/o", { headers: fresh })).status).toBe(403);
+});
+
+test("a directory returns its complete member snapshot once", async () => {
+  const members = Array.from({ length: 205 }, (_, i) => ({ user_id: String(i), role: "reader" }));
+  vi.stubGlobal("fetch", async (url: string) => {
+    if (url.endsWith("/users/me")) return Response.json({ id: "0" });
+    if (url.includes("/workspaces?")) return Response.json([{ id: "w", name: "W", alias: "w", members }]);
+    return Response.json({ allowed: true });
+  });
+  const tenancy = buildTenancy(parseTenancyConfig(directory), { kv: new MemoryKeyValue(), sql: {} as SqlClient });
+  const { app, auth } = await siteFixture({ deps: { tenancy } });
+  const path = "/api/v1/workspaces/w/members?limit=1";
+  const get = (suffix: string) => app.request(path + suffix, { headers: auth });
+  const res = await get("");
+  expect(res.status).toBe(200);
+  const first = await res.json() as { members: { userId: string }[] };
+  expect(first.members.map(m => m.userId)).toEqual(members.map(m => m.user_id));
+  expect(first).not.toHaveProperty("cursor");
+  expect(await (await get("&cursor=" + btoa("1:a"))).json()).toEqual({ members: [] });
 });

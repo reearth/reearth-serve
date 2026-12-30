@@ -1,3 +1,4 @@
+import { problem } from "../../errors";
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { param, jsonBody } from "../../request";
@@ -28,29 +29,29 @@ export function registerAddMemberRoute(app: Hono<AppEnv>) {
     param(idParamSchema),
     jsonBody(addMemberBodySchema),
     async (c) => {
-      const admin = requireTenancyAdmin(c);
+      const admin = requireTenancyAdmin(c, "GET, HEAD");
       if (admin instanceof Response) return admin;
 
       const user = c.get("user");
       if (!user) {
-        return c.json({ error: "Authentication required" }, 401);
+        return problem(c, "authentication_required", "Authentication required");
       }
 
       const members = admin.members;
       const { id: workspaceId } = c.req.valid("param");
 
       const access = await authorizeWorkspace(accessCtx(c), workspaceId, "manage_members");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Workspace not found", forbiddenAs: 403 });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "workspace_not_found", forbiddenAs: 403 });
       const self = access.value;
 
       const body = c.req.valid("json");
       if (!canManageRole(self.role, body.role)) {
-        return c.json({ error: "Forbidden" }, 403);
+        return problem(c, "permission_denied", "Forbidden");
       }
 
       const member = await addMember(members, self, body.userId, body.role);
-      if (member === "already_exists") return c.json({ error: "Member already exists" }, 409);
-      if (member === "changed") return c.json({ error: "The membership changed meanwhile. Try again." }, 409);
+      if (member === "already_exists") return problem(c, "member_exists", "Member already exists");
+      if (member === "changed") return problem(c, "concurrent_change", "The membership changed meanwhile. Try again.");
       return c.json({ member }, 201);
     },
   );

@@ -133,7 +133,9 @@ describe("a request that cannot work says so, and is not counted", () => {
     for (let i = 0; i < 2; i++) {
       const res = await post(`${id}/thumbnails`);
       expect(res.status).toBe(status);
-      expect((await res.json() as { detail: string }).detail).toMatch(/thumbnail/i);
+      expect(await res.json()).toMatchObject({
+        status, code: status === 422 ? "thumbnail_unsupported" : "thumbnails_unavailable", detail: expect.stringMatching(/thumbnail/i),
+      });
     }
     expect(await queued(queue)).toEqual([]);
   });
@@ -149,7 +151,9 @@ describe("a request that cannot work says so, and is not counted", () => {
 
   test("no queue: 501", async () => {
     const { id, post } = await setup(INLINE_ONLY, png(5, 5), {}, { thumbnailQueue: null });
-    expect((await post(`${id}/thumbnails`)).status).toBe(501);
+    const res = await post(`${id}/thumbnails`);
+    expect(res.status).toBe(501);
+    expect(await res.json()).toMatchObject({ status: 501, code: "thumbnails_unavailable" });
   });
 
   test("a source that cannot be read is an error, and the next request works", async () => {
@@ -162,7 +166,11 @@ describe("a request that cannot work says so, and is not counted", () => {
   test("a source that is gone: 409", async () => {
     const { id, post, deps } = await setup();
     await deps.storage.delete(`assets/${id}/a.png`);
-    for (let i = 0; i < 2; i++) expect((await post(`${id}/thumbnails`)).status).toBe(409);
+    for (let i = 0; i < 2; i++) {
+      const res = await post(`${id}/thumbnails`);
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ status: 409, code: "source_missing" });
+    }
   });
 });
 
@@ -192,6 +200,7 @@ describe("limits", () => {
 
     vi.setSystemTime(NOW + VERSION_COOLDOWN_MS - 1);
     const late = await post(`${id}/thumbnails`);
+    expect(await late.json()).toMatchObject({ status: 429, code: "rate_limited" });
     expect([late.status, late.headers.get("Retry-After")]).toEqual([429, "1"]);
     vi.setSystemTime(NOW + VERSION_COOLDOWN_MS);
     expect((await post(`${id}/thumbnails`)).status).toBe(202);
@@ -235,7 +244,11 @@ describe("limits", () => {
     const { id, post } = await setup(INLINE_ONLY, png(5, 5), {}, {
       thumbnailQueue: { send: async () => { if (down) throw new Error("queue down"); } },
     });
-    for (let i = 0; i < OWNER_HOURLY_CAP + 1; i++) expect((await post(`${id}/thumbnails`)).status).toBe(503);
+    for (let i = 0; i < OWNER_HOURLY_CAP + 1; i++) {
+      const res = await post(`${id}/thumbnails`);
+      expect(res.status).toBe(503);
+      expect(await res.json()).toMatchObject({ status: 503, code: "thumbnail_queue_unavailable" });
+    }
     down = false;
     vi.setSystemTime(NOW + VERSION_COOLDOWN_MS - 1);
     expect((await post(`${id}/thumbnails`)).status).toBe(202);
@@ -272,12 +285,13 @@ test("a caller cannot write the marker", async () => {
   const { id, app, session } = await setup();
   const forged = { generatedAt: 1, sizes: ["lg"] };
   const { version } = (await upload(app, `/api/v1/assets/${id}`, session, png(5, 5), { headers: { "X-Thumbnails": JSON.stringify(forged) } })).body;
-  const patch = (path: string) => app.request(`/api/v1/assets/${path}`, {
-    method: "PATCH", headers: { "X-Session-Id": session, "Content-Type": "application/json" },
-    body: JSON.stringify({ thumbnails: forged, meta: { thumbnails: forged }, userMeta: { thumbnails: forged } }),
+  const patch = (path: string, body: object) => app.request(`/api/v1/assets/${path}`, {
+    method: "PATCH", headers: { "X-Session-Id": session, "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
   for (const [path, key] of [[id, "asset"], [`${id}/versions/${version.id}`, "version"]]) {
-    const res = await patch(path);
+    expect((await patch(path, { thumbnails: forged })).status).toBe(400);
+    expect((await patch(path, { meta: { thumbnails: forged } })).status).toBe(400);
+    const res = await patch(path, { userMeta: { thumbnails: forged } });
     expect(res.status).toBe(200);
     const row = (await res.json() as Record<string, Record<string, unknown>>)[key];
     expect(row.thumbnails).toBeUndefined();

@@ -14,6 +14,7 @@ A session exists to own what an anonymous caller uploads. It is now created by `
 - An ID the server never issued is still not adopted. An upload that sends one gets a new ID.
 - Uploading a new version, extracting and completing a direct upload act on something a session already owns, so they never start one.
 - A client can no longer get an ID from a read. It takes the ID from its first upload. Several first uploads at once each start a session, as before.
+- Response bodies about assets and versions leave the ID out. It is a credential, so a client reads it from the header of the answer that started the session.
 - `GET /api/v1/health` runs before sign-in and sessions. It uses no store and ignores credentials.
 
 ## Amendment 2026-12-25: An email is carried with its verification
@@ -138,7 +139,7 @@ Demo-mode users (not logged in) receive a temporary session ID so they can track
 **Flow:**
 1. If `X-Session-Id` header is present → validate against KV
 2. If absent or unknown → no session. An accepted anonymous upload then generates a session ID, stores it in KV, and returns it in the `X-Session-Id` response header (see the amendment of 2026-12-25)
-3. Record `sessionId` in asset metadata
+3. Record `sessionId` in the stored asset. Response bodies about assets and versions leave it out
 4. Authenticated users (`user != null`) skip session creation — `sessionId = null`
 
 **KV key pattern:**
@@ -218,7 +219,7 @@ Member {
 }
 ```
 
-A workspace is stored together with its creator as `owner`, both or neither. The last owner cannot be removed or demoted. Adding, removing and changing a member check the roles in the statement that writes. The caller must still have the role that the request was allowed with. For a removal or a role change, the member must still have the role that was read. When an owner is removed or loses the role, another owner must remain. When nothing was written, the answer describes the memberships at that moment: 409 to try again when they changed in between, 404 when the member is gone, 400 for the last owner, and 409 for a person who is a member already.
+A workspace is stored together with its creator as `owner`, both or neither. The last owner cannot be removed or demoted. Adding, removing and changing a member check the roles in the statement that writes. The caller must still have the role that the request was allowed with. For a removal or a role change, the member must still have the role that was read. When an owner is removed or loses the role, another owner must remain. When nothing was written, the answer describes the memberships at that moment: 409 to try again when they changed in between, 404 when the member is gone, 409 (`last_owner`) for the last owner, and 409 for a person who is a member already.
 
 ### Role Model & Permission Table
 

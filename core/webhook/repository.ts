@@ -1,3 +1,4 @@
+import type { Page } from "../page";
 import type { Actor, EndpointField, EventFilter, EventRecord, EventType } from "../event/model";
 import type { DeliveryError, DeliveryKind, WebhookDelivery, WebhookEndpoint } from "./model";
 import type { SealedSecret, SecretOwner } from "./secret";
@@ -52,16 +53,16 @@ export type Settlement =
     gone: boolean;
   };
 
+export type DeliveryQuery = Page & { status?: DeliveryStatus };
 export type DeliveryStatus = "pending" | "succeeded" | "failed";
 
-export type ManualRefusal = "disabled" | "rate_limited";
+export type ManualRefusal = "disabled" | "rate_limited" | "not_found";
 export type ReplaySelection = { eventIds: string[] } | { failedSince: number };
 
 export type ListedDelivery = { deliveries: WebhookDelivery[]; cursor?: string };
 
 export interface WebhookStore {
-  /** False when the project is gone or already has `ENDPOINTS_PER_PROJECT`. */
-  create(endpoint: NewEndpoint, actor: Actor): Promise<boolean>;
+  create(endpoint: NewEndpoint, actor: Actor): Promise<"created" | "too_many" | "project_gone">;
   list(projectId: string): Promise<WebhookEndpoint[]>;
   find(projectId: string, id: string): Promise<WebhookEndpoint | null>;
   /** `fields` are the names that change. Nothing already owed is sent once it is disabled, also after it is enabled again; `endOwedToDisabled` ends the rows. */
@@ -71,7 +72,7 @@ export interface WebhookStore {
   /** Nothing is sent from then on; `deleteOrphans` deletes its deliveries. False when there was nothing to delete. */
   delete(projectId: string, id: string, actor: Actor): Promise<boolean>;
 
-  listDeliveries(projectId: string, endpointId: string, query: { status?: DeliveryStatus; limit: number; cursor?: string }): Promise<ListedDelivery>;
+  listDeliveries(projectId: string, endpointId: string, query: DeliveryQuery): Promise<ListedDelivery>;
   createTest(endpoint: SecretOwner, delivery: { eventId: string; eventType: EventType }): Promise<WebhookDelivery | ManualRefusal>;
   /** All of the selected events, or none. Event IDs of another project are left out. */
   replay(endpoint: SecretOwner, selection: ReplaySelection): Promise<WebhookDelivery[] | ManualRefusal>;

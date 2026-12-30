@@ -7,13 +7,15 @@
  * promise anything. `updateAsset` keeps its shape and this runs beside it.
  */
 
+import type { Refusal } from "../../errors";
 import type { AssetMetadata } from "../model";
 import type { MetadataStore, OpenAccess } from "../repository";
 import { hashPassword } from "../../access/password";
 
-export type SetAccessResult =
-  | { ok: true }
-  | { ok: false; status: 400 | 409 | 503; error: string };
+export type SetAccessResult = { ok: true } | Refusal;
+
+type AccessChanged = { ok: false; code: "access_changed" };
+type AccessOptions = { signingSecret: string | undefined; iterations?: number };
 
 export type SetAccessInput =
   | { access: "public" }
@@ -41,14 +43,20 @@ export type SetAccessInput =
  *   outstanding cookies stop working, and comparing the new password against
  *   the old hash to decide would be both slower and a worse default.
  */
+export function setAssetAccess(
+  metadata: MetadataStore, asset: AssetMetadata, input: SetAccessInput, opts: AccessOptions & { from: OpenAccess },
+): Promise<SetAccessResult | AccessChanged>;
+export function setAssetAccess(
+  metadata: MetadataStore, asset: AssetMetadata, input: SetAccessInput, opts: AccessOptions & { from?: never },
+): Promise<SetAccessResult>;
 export async function setAssetAccess(
   metadata: MetadataStore,
   asset: AssetMetadata,
   input: SetAccessInput,
-  opts: { signingSecret: string | undefined; iterations?: number; from?: OpenAccess },
-): Promise<SetAccessResult> {
+  opts: AccessOptions & { from?: OpenAccess },
+): Promise<SetAccessResult | AccessChanged> {
   if (!asset.projectId) {
-    return { ok: false, status: 400, error: "protection requires a project asset" };
+    return { ok: false, code: "asset_without_project", detail: "protection requires a project asset" };
   }
 
   // Unprotecting is always allowed: a row that somehow became protected must
@@ -59,18 +67,15 @@ export async function setAssetAccess(
       return { ok: true };
     }
     if (await metadata.setAccessIfStill(asset.id, opts.from, input.access)) return { ok: true };
-    return { ok: false, status: 409, error: "the access mode changed while this change was decided" };
+    return { ok: false, code: "access_changed" };
   }
 
   if (asset.type !== "archive") {
-    return { ok: false, status: 400, error: "protection is available for site (archive) assets only" };
+    return { ok: false, code: "asset_not_archive", detail: "protection is available for site (archive) assets only" };
   }
 
   if (!opts.signingSecret) {
-    return { ok: false, status: 503, error: "SIGNING_SECRET not configured" };
-  }
-  if (!input.password) {
-    return { ok: false, status: 400, error: "access \"password\" requires a password" };
+    return { ok: false, code: "password_protection_unavailable", detail: "Password protection is not configured" };
   }
 
   const { hash, salt } = await hashPassword(input.password, { iterations: opts.iterations });

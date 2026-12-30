@@ -10,6 +10,7 @@ const SECRETS = [
 const PLAIN = `
   ACCEPT_MORE_ARCHIVE_FORMATS ACCOUNTS_URL ADMITTED_WORKSPACES ANONYMOUS_UPLOAD_ENABLED ANONYMOUS_UPLOAD_IN_PRODUCTION ASSET_TTL_SECONDS
   AUTHORIZATION_SLOW_LOG_MS AWS_CONTAINER_CREDENTIALS_RELATIVE_URI AWS_REGION BASE_URL BLOB_STORAGE_ENABLED CERBOS_ENDPOINT
+  CLEANUP_SCHEDULED
   CLOUD_RUN_EXTRACTOR_JOB CLOUD_RUN_THUMBNAIL_JOB COMPAT_ARCHIVE_NOTICE COMPAT_GCS_HOST COMPAT_OBJECTS_HOST COMPAT_S3_HOST
   COMPAT_S3_REGION COMPAT_SIGNED_PATH_PREFIX CONTAINER_CALLBACK_URL CONTAINER_EXTRACTOR_CPUS CONTAINER_EXTRACTOR_IMAGE
   CONTAINER_EXTRACTOR_MEMORY_MB CONTAINER_LAUNCHER CONTAINER_MAX_RUNNING CONTAINER_NETWORK CONTAINER_THUMBNAIL_CPUS
@@ -47,4 +48,10 @@ test("every setting that the search finds is known as a secret or as one that ma
 test.each(["aws", "gcp"])("the %s module refuses every secret as a plain setting", (cloud) => {
   const refused = readFileSync(`deploy/terraform/${cloud}/variables.tf`, "utf8").matchAll(/setintersection\(keys\(var\.settings\), \[([^\]]*)\]/g);
   expect([...refused].flatMap(([, names]) => [...names.matchAll(/"([^"]+)"/g)].map(([, name]) => name)).sort()).toEqual(SECRETS);
+});
+
+test.each([
+  "wrangler.toml", "deploy/docker/compose.yaml", "deploy/terraform/aws/server.tf", "deploy/terraform/gcp/server.tf",
+])("%s sets CLEANUP_SCHEDULED, because a cron comes with it", (path) => {
+  expect(readFileSync(path, "utf8")).toMatch(/^ *CLEANUP_SCHEDULED *[:=] "true"$/m);
 });

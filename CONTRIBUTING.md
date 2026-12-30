@@ -191,6 +191,7 @@ CI runs on push/PR to `main`:
 - TypeScript type check + unit tests
 - Production build
 - Go lint + tests for containers
+- SQL and blob tests against a libSQL server in Docker (`npm run test:libsql`)
 - Migration checks (`npm run db:check`)
 
 To compare the API locally, install oasdiff 1.46.0 and run both checks from the repository root after `npm run openapi:update`.
@@ -252,6 +253,7 @@ Set via `npx wrangler secret put <NAME>`:
 | `OIDC_AUDIENCE` | No | JWT audience claim for token validation |
 | `SERVICE_CLIENTS` | No | Programs that may sign in with a client-credentials token of the OIDC provider, as JSON; see [Programs](./README.md#programs). A listed program needs `OIDC_ISSUER_URL` and `OIDC_AUDIENCE`. Not a secret. An invalid value stops Node at startup; on Workers every `/api/` and `/files` request answers `500`. |
 | `CERBOS_ENDPOINT` | No | Cerbos PDP endpoint URL (http or https) for authorization; starting policies in `docs/examples/cerbos/`. An outage answers 503 with `Retry-After: 5`. An invalid value stops Node at startup; on Workers every `/api/` and `/files` request answers `500`. |
+| `CLEANUP_SCHEDULED` | No | `"true"` where a cron trigger runs the cleanup, so that failed jobs answer `willRetry: true` while Serve will start them again. Unset, any other value, or an `INTERNAL_API_SECRET` under 32 characters ⇒ `false`. A var, set in `wrangler.toml` next to its cron. `npm run dev` runs no cron: if your `.dev.vars` has the R2 keys and such a secret, add `CLEANUP_SCHEDULED="false"` |
 | `SIGNING_SECRET` | No‡ | HMAC key for the viewer-authentication cookie of password-protected sites (ADR-013 B7), not used for delivery tokens (ADR-014 §4). Also signs GCS access tokens (ADR-019). At least 32 random characters: a shorter one is not used, which is logged. A secret (`wrangler secret put SIGNING_SECRET`), not a var |
 | `DELIVERY_TOKEN_KEYS` | No | Delivery token key ring, `{"active":"<kid>","keys":{"<kid>":"<base64 secret>"}}`, at most two keys of 32 bytes or more. Generate a secret with `openssl rand -base64 32`. An invalid value stops Node at startup; on Workers every `/api/` and `/files` request answers `500`. |
 | `CREDENTIALED_ORIGINS` | No | Comma-separated exact origins, besides Serve's own, whose pages may read a protected file with the visitor's cookie. An entry with a path, a wildcard or `null` fails at start |
@@ -262,7 +264,7 @@ Set via `npx wrangler secret put <NAME>`:
 | `CF_ZONE_ID` | No† | The zone the custom hostnames are registered on (ADR-013 B5) |
 | `SITE_FALLBACK_ORIGIN` | No | What a customer CNAMEs their domain at — Cloudflare for SaaS's fallback origin. Unset ⇒ the host of `BASE_URL` |
 | `SITE_DNS_RESOLVER_URL` | No | DNS-over-HTTPS endpoint used for the custom-domain TXT check. Default `https://cloudflare-dns.com/dns-query` |
-| `COMPAT_GCS_HOST` | No | Host the GCS-compatible API answers on (ADR-019), e.g. `storage.example.com`. A bare `host[:port]`; a scheme or path refuses to start, as does the host of `SITE_HOST_SUFFIX` or a parent of it. Key files name it as their token endpoint. Unset ⇒ the API is off and issuing a compat credential answers 503 |
+| `COMPAT_GCS_HOST` | No | Host the GCS-compatible API answers on (ADR-019), e.g. `storage.example.com`. A bare `host[:port]`; a scheme or path refuses to start, as does the host of `SITE_HOST_SUFFIX` or a parent of it. Key files name it as their token endpoint. Unset ⇒ the API is off and issuing a GCS credential answers 501 |
 | `COMPAT_SIGNED_PATH_PREFIX` | No | Path an application puts in front of a V4 signed URL's path after signing. A signed request is checked against its path as received, then with the prefix removed (ADR-019 §4). Must start with `/` |
 | `COMPAT_OBJECTS_HOST` | No | Read-only public objects host (ADR-019 §6), e.g. `objects.example.com` with `{bucket}.objects.example.com`. A bare `host[:port]`. Needs a wildcard certificate for the virtual-host form. May not equal, sit under or sit over the `BASE_URL` host, `COMPAT_GCS_HOST` or the `SITE_HOST_SUFFIX` base |
 | `EXTERNAL_DIRECTORY_URL` | No | Optional adapter setting. Takes workspaces, members and decisions from an external directory; see [`adapters/external-directory/README.md`](./adapters/external-directory/README.md). Excludes `CERBOS_ENDPOINT` and needs `OIDC_ISSUER_URL` and `OIDC_AUDIENCE`. An invalid or blank value stops Node at startup; on Workers every `/api/` and `/files` request answers `500`. |
@@ -273,7 +275,7 @@ Set via `npx wrangler secret put <NAME>`:
 \* Required for presigned URL uploads and archive extraction containers.
 
 ‡ Required only to protect a site. Unset, an asset cannot be given a password
-(`503` on the PATCH) and one that already has one answers `503` instead of
+(`501` on the PATCH) and one that already has one answers `503` instead of
 serving its bytes — fail closed, the same rule `INTERNAL_API_SECRET` follows.
 
 † Both or neither. With both, a verified custom domain is registered on the

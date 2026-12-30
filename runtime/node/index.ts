@@ -14,7 +14,6 @@ import { BlockList, isIP } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { serve, type Http2Bindings, type HttpBindings, type ServerType } from "@hono/node-server";
 import { createApp } from "../../core/app";
-import { generalProblem } from "../../core/error-bridge";
 import { problemResponse } from "../../core/errors";
 import { ERROR_CODES } from "../../shared/api";
 import { takesFile } from "../../core/body-limit";
@@ -225,7 +224,7 @@ function answersOf(handler: ReturnType<typeof createNodeHandler>, runtime?: Node
     if (overHttp2) request.headers.set("Host", incoming.authority);
     const api = () => runtime && nodeSurface(request, new URL(request.url), runtime) === "api";
     if (refused && isListed(incoming.socket.remoteAddress, refused)) {
-      return api() ? generalProblem(403, "Forbidden") : json({ error: "Forbidden" }, 403);
+      return api() ? problemResponse("address_blocked", "Forbidden") : json({ error: "Forbidden" }, 403);
     }
     const response = await handler(request, bindings as HttpBindings).catch((e: unknown) => {
       console.error("Request failed:", e);

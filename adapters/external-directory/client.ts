@@ -3,12 +3,15 @@ import type { BearerCredential } from "../../core/auth/types";
 import type { ProjectAction, WorkspaceAction } from "../../core/auth/permissions";
 import { TenancyUnavailableError, UnknownAccountError } from "../../core/tenancy/port";
 import { waiting } from "../../core/request-log/times";
+import { MAX_ID_LENGTH } from "../../shared/api";
 import { DIRECTORY_SERVICE } from "./roles";
 
 export const DIRECTORY_TIMEOUT_MS = 3000;
 export const RESOURCE_ID_FIELD = "resource_id";
 
-const meWire = z.object({ id: z.string().min(1) });
+const MAX_LOGGED_ISSUES = 20;
+
+const meWire = z.object({ id: z.string().min(1).max(MAX_ID_LENGTH) });
 
 const aliasWire = z.string().min(1).brand<"WorkspaceAlias">();
 
@@ -20,12 +23,12 @@ function unique(keys: (string | undefined)[]): boolean {
 }
 
 const workspaceWire = z.object({
-  id: z.string().min(1),
+  id: z.string().min(1).max(MAX_ID_LENGTH),
   name: z.string(),
   alias: aliasWire,
   created_at: z.iso.datetime({ offset: true }).nullish(),
   deleted_at: z.iso.datetime({ offset: true }).nullish(),
-  members: z.array(z.object({ user_id: z.string().optional(), role: z.string() }))
+  members: z.array(z.object({ user_id: z.string().max(MAX_ID_LENGTH).optional(), role: z.string() }))
     .refine((members) => unique(members.map((m) => m.user_id))),
 });
 
@@ -133,8 +136,10 @@ function parseWithoutEcho<T>(text: string, schema: z.ZodType<T>, route: string):
   }
   const parsed = schema.safeParse(json);
   if (!parsed.success) {
-    const paths = parsed.error.issues.map((issue) => issue.path.join(".") || "(root)").join(", ");
-    throw new TenancyUnavailableError(`The external directory answered ${route} with an unexpected shape at ${paths}`);
+    const { issues } = parsed.error;
+    const paths = issues.slice(0, MAX_LOGGED_ISSUES).map(({ path, code }) => `${path.join(".") || "(root)"} (${code})`);
+    if (issues.length > paths.length) paths.push(`${issues.length - paths.length} more`);
+    throw new TenancyUnavailableError(`The external directory answered ${route} with an unexpected shape at ${paths.join(", ")}`);
   }
   return parsed.data;
 }
@@ -199,6 +204,26 @@ if (import.meta.vitest) {
     test("an empty user id makes the directory unavailable", async () => {
       const { client } = clientAnswering(async () => Response.json({ id: "" }));
       await expect(client.me(credential)).rejects.toBeInstanceOf(TenancyUnavailableError);
+    });
+
+    test.each([
+      ["user", "id"], ["workspace", "1.id"], ["member", "1.members.0.user_id"],
+    ])("a directory %s ID can have 255 Unicode characters", async (kind, path) => {
+      function read(id: string) {
+        const second = { ...workspace, id: "ws2", alias: "team2" };
+        const answer = kind === "user" ? { id } : [workspace, kind === "workspace" ? { ...second, id }
+          : { ...second, members: [{ user_id: id, role: "viewer" }] }];
+        const { client } = clientAnswering(async () => Response.json(answer));
+        return kind === "user" ? client.me(credential) : client.workspacesOf(credential, "u1");
+      }
+      for (const char of ["x", "🌍"]) {
+        await read(char.repeat(255));
+        const id = char.repeat(256);
+        const error = await read(id).catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(TenancyUnavailableError);
+        expect(error).toHaveProperty("message", expect.stringContaining(`${path} (too_big)`));
+        expect(inspect(error)).not.toContain(id);
+      }
     });
 
     test("workspacesOf reads the caller's workspaces unpaged and keeps user members only", async () => {

@@ -1,3 +1,4 @@
+import { notFoundResponse, problem } from "../../errors";
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { param } from "../../request";
@@ -16,7 +17,7 @@ export function registerCancelUploadSessionRoute(app: Hono<AppEnv>) {
       responses: {
         204: { description: "Upload cancelled" },
         404: jsonError("Upload session not found, or the caller may not complete it"),
-        503: jsonError("The object store did not confirm that it ended the upload. Cancel it again later; otherwise it ends by itself after its URLs expire"),
+        503: jsonError("The object store did not confirm that it ended the upload (`upload_cancel_unconfirmed`). Cancel it again later or let it expire. Authorization may also be unavailable (`authorization_unavailable`)"),
       },
     }),
     param(idParamSchema),
@@ -24,11 +25,11 @@ export function registerCancelUploadSessionRoute(app: Hono<AppEnv>) {
       const sessions = c.get("uploadSessions");
       const session = await sessions.find(c.req.valid("param").id);
       const access = session && await (isVersionUploadSession(session) ? authorizeVersionUpload(c, session) : authorizeAssetUpload(c, session));
-      if (!access) return c.json({ error: "Upload session not found" }, 404);
+      if (!access) return notFoundResponse(c, "upload_not_found");
       const ended = await endUpload({
         sessions, blobRefs: c.get("blobRefs"), storage: c.get("storage"), presignedUrls: c.get("presignedUrls"),
       }, openUpload(session));
-      return ended ? c.body(null, 204) : c.json({ error: "The object store did not confirm that it ended the upload. Try again later." }, 503);
+      return ended ? c.body(null, 204) : problem(c, "upload_cancel_unconfirmed", "The object store did not confirm that it ended the upload. Try again later.");
     },
   );
 }

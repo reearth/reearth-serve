@@ -48,7 +48,7 @@ describe("starting a failed job again", () => {
     vi.setSystemTime(Date.now() + 10 * 60 * 1000);
     const refused = await post(path);
     expect([refused.status, refused.headers.get("Retry-After")]).toEqual([429, String(50 * 60)]);
-    expect(await refused.json()).toEqual(withDetail("The job was started again too often; wait for Retry-After"));
+    expect(await refused.json()).toEqual(withDetail("The job was started again too often; wait for Retry-After", 429, "rate_limited"));
     expect(starts).toBe(3);
     expect((await runtime.deps.jobs.find("a1"))?.status).toBe("failed");
 
@@ -56,6 +56,24 @@ describe("starting a failed job again", () => {
     vi.setSystemTime(Date.now() + 50 * 60 * 1000);
     expect((await post(path)).ok).toBe(true);
     expect(starts).toBe(5);
+  });
+
+  test("a completed job cannot restart", async () => {
+    await runtime.deps.jobs.save({ ...(await runtime.deps.jobs.find("a1"))!, status: "completed" });
+    const res = await post("/jobs/a1/retry");
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual(withDetail("Job already completed", 409, "job_completed"));
+  });
+
+  test.each([
+    ["archive-extraction", "Nothing left to extract"],
+    ["integrity-verification", "Nothing left to verify"],
+    ["integrity-backfill", "Nothing left to verify"],
+  ] as const)("a %s job without its asset has nothing to run", async (type, detail) => {
+    await runtime.deps.jobs.save({ ...(await runtime.deps.jobs.find("a1"))!, type, assetId: "gone" });
+    const res = await post("/jobs/a1/retry");
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual(withDetail(detail, 409, "nothing_to_run"));
   });
 
   test("counts both routes together", async () => {
@@ -76,9 +94,18 @@ describe("starting a failed job again", () => {
     Object.assign(runtime.deps, { verificationQueue: queue, backfillQueue: queue });
     const asset = (await runtime.deps.metadata.find("a1"))!;
     await runtime.deps.metadata.save({ ...asset, integrity: type === "integrity-verification" ? "pending" : undefined }, 0);
-    await runtime.deps.jobs.save({ id: "check", assetId: "a1", sessionId: SESSION, type, status: "failed", createdAt: 1, updatedAt: 1 });
+    await runtime.deps.jobs.save({ id: "check", assetId: "a1", sessionId: SESSION, type, error: "read failure", completedAt: 2, status: "failed", createdAt: 1, updatedAt: 1 });
     const answers: number[] = [];
-    for (let i = 0; i < 4; i++) answers.push((await post("/jobs/check/retry")).status);
+    for (let i = 0; i < 4; i++) {
+      const res = await post("/jobs/check/retry");
+      answers.push(res.status);
+      if (res.ok) {
+        expect(await res.json()).toEqual({ job: {
+          id: "check", assetId: "a1", type, status: "pending",
+          createdAt: 1, updatedAt: Date.now(), retryCount: 0, restarts: 0,
+        } });
+      }
+    }
     expect([answers, starts]).toEqual([[200, 200, 200, 429], 3]);
   });
 
@@ -95,7 +122,11 @@ describe("starting a failed job again", () => {
   test.each(PATHS)("POST %s does not count when the job changed meanwhile", async (path) => {
     const { jobs, writes } = runtime.deps;
     const lost = [vi.spyOn(jobs, "replace").mockResolvedValue(false), vi.spyOn(writes, "saveJob").mockResolvedValue(false)];
-    for (let i = 0; i < 4; i++) expect((await post(path)).status).toBe(409);
+    for (let i = 0; i < 4; i++) {
+      const res = await post(path);
+      expect(res.status).toBe(409);
+      if (path === "/jobs/a1/retry") expect(await res.json()).toEqual(withDetail("The job changed meanwhile", 409, "concurrent_change"));
+    }
     for (const spy of lost) spy.mockRestore();
     expect((await post(path)).ok).toBe(true);
   });
@@ -115,7 +146,11 @@ test("first extractions asked for at once start one job, and all get that job", 
   const answers = await Promise.all(Array.from({ length: 5 }, () => post("/assets/a3/extract")));
   expect(answers.map((res) => res.status).sort()).toEqual([200, 200, 200, 200, 201]);
   const { createdAt } = (await runtime.deps.jobs.find("a3"))!;
-  for (const res of answers) expect(await res.json()).toMatchObject({ job: { id: "a3", status: "pending", createdAt } });
+  for (const res of answers) {
+    const body = await res.json();
+    expect(body).toMatchObject({ job: { id: "a3", status: "pending", createdAt } });
+    expect(body).not.toHaveProperty("job.failureClass");
+  }
   expect(starts).toBe(1);
   expect((await runtime.deps.metadata.find("a3"))?.jobId).toBe("a3");
 });

@@ -160,14 +160,14 @@ describe.runIf(accountsUp && serveUp && PHASE === "fresh")("Serve with EXTERNAL_
 
   test("manage_hosts: a writer passes authorization and meets the site hosts switch, a reader gets 404", async () => {
     const { id } = await upload("will", teamProject);
-    expect(await claimHost("will", id)).toMatchObject({ status: 503, body: withDetail("site hosts are not enabled on this server") });
+    expect(await claimHost("will", id)).toMatchObject({ status: 501, body: withDetail("site hosts are not enabled on this server") });
     expect((await claimHost("rita", id)).status).toBe(404);
   });
 
   test.runIf(ACCOUNTS_LOG)("a warm manage_hosts request costs one membership read and one check", async () => {
     const { id } = await upload("will", teamProject);
     const before = (await accountsRequestLines()).length;
-    expect((await claimHost("will", id)).status).toBe(503);
+    expect((await claimHost("will", id)).status).toBe(501);
     const lines = (await accountsRequestLines()).slice(before);
     expect(lines.sort()).toEqual(["GET /api/workspaces", "POST /api/permissions/check"]);
   });

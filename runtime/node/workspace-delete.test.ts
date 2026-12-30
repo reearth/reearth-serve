@@ -45,9 +45,9 @@ async function setup() {
   const addMember = async (userId: string) => {
     expect((await call("POST", `/workspaces/${WORKSPACE}/members`, { userId, role: "editor" })).status).toBe(201);
   };
-  const projects = () => deps.projects.list({ kind: "workspace", workspaceId: WORKSPACE });
+  const projects = () => deps.projects.list({ kind: "workspace", workspaceId: WORKSPACE }, { limit: 1 });
   const stored = async (id = WORKSPACE) => ({
-    workspace: await scope.workspaces.find(id), members: await members.list(id), usage: await usage.get(workspaceUsageScope(id)),
+    workspace: await scope.workspaces.find(id), members: (await members.list(id, { limit: 200 })).members, usage: await usage.get(workspaceUsageScope(id)),
   });
   /** Runs `step` right before the write of the next deletion. */
   const beforeNextWrite = (step: () => Promise<unknown>) => {
@@ -69,7 +69,7 @@ test("a workspace with a project is not deleted and keeps its members", async ()
   const before = await f.stored();
   const refused = await f.deleteWorkspace();
   expect(refused.status).toBe(409);
-  expect(await refused.json()).toEqual(withDetail("Workspace still has projects"));
+  expect(await refused.json()).toEqual(withDetail("Workspace still has projects", 409, "workspace_not_empty"));
   expect(await f.stored()).toEqual(before);
 });
 
@@ -106,7 +106,7 @@ test.each<[string, (f: World) => Promise<unknown>]>([
     });
     const res = await f.deleteWorkspace();
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual(withDetail("The membership changed meanwhile. Try again."));
+    expect(await res.json()).toEqual(withDetail("The membership changed meanwhile. Try again.", 409, "concurrent_change"));
     expect(await f.stored()).toEqual(left);
     expect((await f.deleteWorkspace("u2")).status).toBe(withProject ? 409 : 204);
   }
@@ -146,7 +146,7 @@ test("a project created while its workspace is being deleted keeps the workspace
   f.beforeNextWrite(async () => expect((await f.createProject(WORKSPACE)).status).toBe(201));
   const res = await f.deleteWorkspace();
   expect(res.status).toBe(409);
-  expect(await res.json()).toEqual(withDetail("Workspace still has projects"));
+  expect(await res.json()).toEqual(withDetail("Workspace still has projects", 409, "workspace_not_empty"));
   expect(await f.stored()).toEqual(before);
 });
 
@@ -169,7 +169,7 @@ test("a project without a workspace, or in a workspace an external directory own
   const f = await setup();
   expect((await f.createProject()).status).toBe(201);
   await f.workspaces.delete(WORKSPACE, OWNER);
-  const members: MemberStore = { find: async () => OWNER, list: async () => [OWNER], listForCaller: async () => [OWNER] };
+  const members: MemberStore = { find: async () => OWNER, list: async () => ({ members: [OWNER] }), listForCaller: async () => [OWNER] };
   const external: Deps = {
     ...f.deps,
     tenancy: {

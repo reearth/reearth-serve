@@ -242,6 +242,7 @@ settings that every Node server has. These matter when you host Serve yourself:
 | `CONTAINER_THUMBNAIL_MEMORY_MB` | `4096` with Docker | Most memory of a thumbnail job, half of it for pixels in `/tmp`. With less, the largest images get no thumbnails |
 | `THUMBNAIL_MAX_MEGAPIXELS` | `16` | Images up to this size get thumbnails inside the server, 24 at most. Larger ones, GIFs and WebP other than plain lossy go to a job, or get none without a launcher. `0` sends all of them |
 | `EXTRACTION_STUCK_THRESHOLD_SECONDS` | `1800` with a launcher | How long a job may be silent before it starts again |
+| `CLEANUP_SCHEDULED` | unset | `true` when something calls the cron regularly. Without it, `willRetry` is `false` for every failed job. The Compose file and the cloud modules set it |
 | `TRUSTED_PROXY_HOPS` | `0` | How many proxies append to `X-Forwarded-For`. Serve counts from the end, so a client cannot forge its address. Behind Cloudflare use `1`, plus one for each further proxy that appends |
 | `TRUST_PROXY` | `false` | `true` only when the proxy replaces `X-Forwarded-For`, which Cloudflare does not. Not together with `TRUSTED_PROXY_HOPS`. `CF-Connecting-IP` is always ignored |
 | `STOP_TIMEOUT_SECONDS` | `9` | How long requests may go on after SIGTERM. Keep it below what the platform waits. The AWS module sets 55 |

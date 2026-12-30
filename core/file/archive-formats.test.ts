@@ -2,7 +2,12 @@
  * Archives other than zip, read from their original: with each setting on and
  * off, through the real routes, on the fixtures the extractor indexed.
  */
-import { readFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { serve } from "@hono/node-server";
 import { crc32, gzipSync } from "node:zlib";
 import { describe, expect, test, vi } from "vitest";
 import { ASSET_ID, protect, VERSION_ID } from "../../adapters/memory/fixture";
@@ -15,6 +20,7 @@ import type { ArchiveFormat, ContainerMeta } from "../asset/model";
 import type { AtomicWrites } from "../asset/repository";
 import type { Job } from "../job/model";
 import type { JobStore } from "../job/repository";
+import { expectProblem } from "../errors.testing";
 import { parseRedirects } from "../site/rules";
 
 const DATA = new URL("../../scripts/fixtures/tar/data/", import.meta.url);
@@ -98,8 +104,9 @@ async function arrive({ name, format, container }: Fixture, { settings = ARRIVAL
   });
   const get = (path: string, headers?: Record<string, string>) =>
     f.app.request(`/files/${ASSET_ID}/${path.split("/").map(encodeURIComponent).join("/")}`, { headers });
+  const requestList = () => f.app.request(`/api/v1/assets/${ASSET_ID}/files`, { headers: f.auth });
   const list = async () => {
-    const res = await f.app.request(`/api/v1/assets/${ASSET_ID}/files`, { headers: f.auth });
+    const res = await requestList();
     expect(res.status).toBe(200);
     return (await res.text()).split("\n").filter(Boolean).map((line) => JSON.parse(line) as { path: string; size: number; hash: string });
   };
@@ -109,7 +116,7 @@ async function arrive({ name, format, container }: Fixture, { settings = ARRIVAL
     body: JSON.stringify(body),
   });
   const row = () => f.versions.versions.get(VERSION_ID)!;
-  return { ...f, jobs, put, get, list, report, row, archiveKeys: [originalKey, INDEX, PACK] };
+  return { ...f, jobs, put, get, list, requestList, report, row, archiveKeys: [originalKey, INDEX, PACK] };
 }
 
 const listed = (name: string) => golden(name).map((e) => ({ path: e.path, size: e.size, hash: `crc32:${e.crc32}` }));
@@ -125,6 +132,41 @@ async function expectEveryEntry(f: Awaited<ReturnType<typeof arrive>>, name: str
 }
 
 describe("before extraction", () => {
+  test.each(["asset", "version"])("a failed %s waits for its queued extraction retry", async kind => {
+    const f = await arrive(TAR, { settings: NO_ARCHIVE_SETTINGS, status: "failed" });
+    const asset = f.metadata.assets.get(ASSET_ID)!;
+    if (kind === "asset") f.versions.versions.delete(VERSION_ID);
+    const row = kind === "asset" ? asset : f.row();
+    const id = kind === "asset" ? ASSET_ID : "job1";
+    Object.assign(row, { archiveFormat: "tar", jobId: id, status: "failed", fileCount: undefined, createdAt: Date.UTC(2026, 11, 1) });
+    Object.assign(f.jobs.job, { id, versionId: kind === "asset" ? undefined : VERSION_ID, projectId: asset.projectId, status: "failed" });
+    await expectProblem(await f.requestList(), 409, "files_not_readable");
+    const retry = await f.app.request(`/api/v1/jobs/${id}/retry`, { method: "POST", headers: f.auth });
+    expect(retry.status).toBe(200);
+    expect(f.jobs.job.status).toBe("pending");
+    expect(row.status).toBe("failed");
+    await expectProblem(await f.requestList(), 409, "files_not_ready");
+    f.jobs.job.status = "running";
+    await expectProblem(await f.requestList(), 409, "files_not_ready");
+    const find = vi.spyOn(f.jobs, "find");
+    row.status = "extracting";
+    await expectProblem(await f.requestList(), 409, "files_not_ready");
+    row.status = "failed";
+    await f.put(kind === "asset" ? `assets/${ASSET_ID}/_archive/_manifest.jsonl` : `${ROOT}/_archive/_manifest.jsonl`, new Uint8Array());
+    expect(await f.list()).toEqual([]);
+    expect(find).not.toHaveBeenCalled();
+  });
+
+  test("a failed legacy extraction with files waits while a retry is open", async () => {
+    const f = await arrive(TAR, { settings: NO_ARCHIVE_SETTINGS, status: "failed" });
+    Object.assign(f.row(), { createdAt: Date.UTC(2026, 10, 7), jobId: f.jobs.job.id });
+    await f.put(`${ROOT}/files/retried.txt`, new Uint8Array(1));
+    await f.put(`assets/${ASSET_ID}/_archive/_manifest.jsonl`, new Uint8Array());
+    await expectProblem(await f.requestList(), 409, "files_not_ready");
+    f.jobs.job.status = "failed";
+    await expectProblem(await f.requestList(), 409, "files_not_readable");
+  });
+
   test("a file served while its archive is still being extracted is not kept for good", async () => {
     const f = await arrive(TAR, { settings: NO_ARCHIVE_SETTINGS, withIndex: false });
     f.versions.versions.set(VERSION_ID, { ...f.row(), status: "extracting", createdAt: Date.UTC(2026, 11, 1) });
@@ -154,7 +196,7 @@ describe("before extraction", () => {
   test("an archive that only its pack can answer for waits for the pack", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const f = await arrive(PACKED_TAR, { withIndex: false });
-    expect(await f.list()).toEqual([]);
+    await expectProblem(await f.requestList(), 409, "files_not_ready");
     expect((await f.get("before.txt")).status).toBe(404);
     warn.mockRestore();
   });
@@ -173,7 +215,7 @@ describe("before extraction", () => {
   test.each(ALL)("$name waits for its extraction while the setting is off, index or not", async (fixture) => {
     const f = await arrive(fixture, { settings: { ...MISSED, moreFormats: true } });
     const get = vi.spyOn(f.storage, "get");
-    expect(await f.list()).toEqual([]);
+    await expectProblem(await f.requestList(), 409, "files_not_ready");
     expect((await f.get(golden(fixture.name)[0].path)).status).toBe(404);
     expect(get.mock.calls.filter(([key]) => f.archiveKeys.includes(key))).toEqual([]);
   });
@@ -207,6 +249,65 @@ describe("after extraction", () => {
     await f.put(`${ROOT}/_archive/_manifest.jsonl`, new TextEncoder().encode(`${JSON.stringify({ path: FIRST, size: 9, contentType: "text/plain", hash: "md5:00" })}\n`));
     return f;
   }
+
+  test("a finished tar lists the original when its manifest is absent", async () => {
+    const f = await arrive(TAR, { settings: MISSED, status: "ready" });
+    expect(await f.list()).toEqual(listed(TAR.name).map(e => expect.objectContaining(e)));
+  });
+
+  test.each(["pending", "ready"] as const)("a %s repacked tar needs its recorded index for a complete list", async status => {
+    const f = await arrive(PACKED_TAR, { settings: { ...MISSED, allOnArrival: true }, status });
+    await f.put(`${ROOT}/_archive/_manifest.jsonl`, new Uint8Array());
+    await f.storage.delete(INDEX);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await expectProblem(await f.requestList(), 409, status === "pending" ? "files_not_ready" : "files_not_readable");
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/list-files: .*ambiguous/));
+      f.row().container = undefined;
+      expect(await f.list()).toEqual([]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test.each(["sync", "GET"])("sync --delete keeps missed files after %s reads a damaged page", { timeout: 60000 }, async first => {
+    const f = await arrive(PACKED_TAR, { settings: MISSED, status: "ready" });
+    const index = Buffer.from(bytesOf("sparse.tar.index"));
+    index[index.indexOf("before.txt")] ^= 1;
+    await f.put(INDEX, index);
+    await f.put(`${ROOT}/_archive/_manifest.jsonl`, new TextEncoder().encode('{"path":"after.txt","size":1,"contentType":"text/plain"}\n'));
+    await f.put(`${ROOT}/files/after.txt`, new Uint8Array(1));
+    const dir = mkdtempSync(join(tmpdir(), "serve-list-"));
+    const paths = golden(PACKED_TAR.name).map(e => e.path);
+    for (const path of paths) writeFileSync(join(dir, path), path);
+    const server = serve({ port: 0, hostname: "127.0.0.1",
+      fetch: req => f.app.request(new URL(req.url).pathname, { headers: f.auth }),
+    });
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    try {
+      await once(server, "listening");
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Expected a TCP listener");
+      const args = ["--import", "tsx", "cli/index.ts", "--endpoint", `http://127.0.0.1:${address.port}`, "--json", "file", "sync", ASSET_ID, dir, "--delete"];
+      const sync = async () => {
+        const result = await new Promise<{ code: unknown; stdout: string }>(done =>
+          execFile(process.execPath, args, (err, stdout) => done({ code: err?.code ?? 0, stdout })));
+        expect(result.code).toBe(1);
+        for (const path of paths) expect(readFileSync(join(dir, path), "utf8")).toBe(path);
+        return JSON.parse(result.stdout);
+      };
+      if (first === "GET") expect((await f.get("before.txt")).status).toBe(404);
+      else expect((await sync()).error).toContain("File list interrupted");
+      await f.put(INDEX, bytesOf("sparse.tar.index"));
+      expect(await sync()).toMatchObject({ status: 409, code: "files_not_readable" });
+      now.mockReturnValue(Date.now() + 61_000);
+      expect((await f.list()).map(e => e.path)).toEqual(paths);
+    } finally {
+      now.mockRestore();
+      server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   test("a missed entry of a tar.gz is read from the original only while its own setting is on", async () => {
     const on = await extractedFirstOnly(MISSED);
@@ -364,6 +465,32 @@ describe("the extractor's report", () => {
     await f.put(original, site("newer"));
     f.versions.versions.set(VERSION_ID, { ...f.row(), size: site("newer").byteLength });
     expect((await f.get("old")).headers.get("Location")).toBe(`/files/${ASSET_ID}/newer`);
+  });
+
+  test.each([false, true])("a replaceable tar rechecks a list but reads a warm entry once (index %s)", async withIndex => {
+    const f = await arrive(TAR, { withIndex });
+    const key = `assets/${ASSET_ID}/${TAR.name}`;
+    await f.put(key, bytesOf(TAR.name));
+    f.versions.versions.delete(VERSION_ID);
+    Object.assign(f.metadata.assets.get(ASSET_ID)!, {
+      filename: TAR.name, size: bytesOf(TAR.name).length, archiveFormat: "tar", status: "extracting",
+      createdAt: Date.now(), storeEtag: (await f.storage.head(key))!.etag, container: withIndex ? TAR.container : undefined,
+    });
+    const path = golden(TAR.name)[0].path;
+    expect((await f.get(path)).status).toBe(200);
+    const head = vi.spyOn(f.storage, "head");
+    const get = vi.spyOn(f.storage, "get");
+    expect((await f.get(path)).status).toBe(200);
+    expect(head).not.toHaveBeenCalled();
+    expect(get).toHaveBeenCalledTimes(1);
+    await f.list();
+    expect(head).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledTimes(1);
+    const replacement = new Uint8Array(bytesOf(TAR.name).length);
+    replacement.set(tarOf("new.txt", "changed"));
+    await f.put(key, replacement);
+    expect((await f.list()).map(e => e.path)).toEqual(["new.txt"]);
+    expect(await (await f.get("new.txt")).text()).toBe("changed");
   });
 
   test("reads the site rules once for requests that come together", async () => {

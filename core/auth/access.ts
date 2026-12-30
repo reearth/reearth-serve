@@ -1,3 +1,4 @@
+import { notFoundResponse, problem, type NotFoundCode } from "../errors";
 import type { Context } from "hono";
 import type { AppEnv } from "../types";
 import type { AuthUser, ServicePrincipal, ServiceRole } from "./types";
@@ -153,12 +154,12 @@ async function authorizeOwned<T extends { sessionId?: string; projectId?: string
 export function deniedResponse(
   c: Context<AppEnv>,
   denial: Denial,
-  opts: { notFound: string; forbiddenAs?: 403 | 404 },
+  opts: { notFound: NotFoundCode; forbiddenAs?: 403 | 404 },
 ): Response {
   if (denial.reason === "forbidden" && opts.forbiddenAs === 403) {
-    return c.json({ error: "Forbidden" }, 403);
+    return problem(c, "permission_denied", "Forbidden");
   }
-  return c.json({ error: opts.notFound }, 404);
+  return notFoundResponse(c, opts.notFound);
 }
 
 if (import.meta.vitest) {
@@ -174,7 +175,7 @@ if (import.meta.vitest) {
       find: vi.fn(async (id: string) => [wsProject, ownerless].find((p) => p.id === id) ?? null),
     };
     const members: MemberStore = {
-      list: vi.fn(async () => []), listForCaller: vi.fn(async () => []),
+      list: vi.fn(async () => ({ members: [] })), listForCaller: vi.fn(async () => []),
       find: vi.fn(async (workspaceId: string, userId: string) =>
         opts.role && workspaceId === "ws1" && userId === opts.user
           ? { workspaceId, userId, role: opts.role, createdAt: 0, updatedAt: 0 }
@@ -411,22 +412,23 @@ if (import.meta.vitest) {
   });
 
   describe("deniedResponse", () => {
+    const missing = { status: 404, body: { status: 404, title: "Not Found", code: "asset_not_found", detail: "Asset not found" } };
     async function respond(denial: Denial, forbiddenAs?: 403 | 404) {
       const { Hono } = await import("hono");
-      const app = new Hono<AppEnv>().get("/", (c) => deniedResponse(c, denial, { notFound: "Thing not found", forbiddenAs }));
+      const app = new Hono<AppEnv>().get("/", (c) => deniedResponse(c, denial, { notFound: "asset_not_found", forbiddenAs }));
       const res = await app.request("/");
       return { status: res.status, body: await res.json() };
     }
 
     test("not_found is 404 with the route's message, whatever forbiddenAs says", async () => {
-      expect(await respond({ ok: false, reason: "not_found" })).toEqual({ status: 404, body: { error: "Thing not found" } });
-      expect(await respond({ ok: false, reason: "not_found" }, 403)).toEqual({ status: 404, body: { error: "Thing not found" } });
+      expect(await respond({ ok: false, reason: "not_found" })).toEqual(missing);
+      expect(await respond({ ok: false, reason: "not_found" }, 403)).toEqual(missing);
     });
 
     test("forbidden is 404 by default and 403 when the route asks for it", async () => {
-      expect(await respond({ ok: false, reason: "forbidden" })).toEqual({ status: 404, body: { error: "Thing not found" } });
-      expect(await respond({ ok: false, reason: "forbidden" }, 404)).toEqual({ status: 404, body: { error: "Thing not found" } });
-      expect(await respond({ ok: false, reason: "forbidden" }, 403)).toEqual({ status: 403, body: { error: "Forbidden" } });
+      expect(await respond({ ok: false, reason: "forbidden" })).toEqual(missing);
+      expect(await respond({ ok: false, reason: "forbidden" }, 404)).toEqual(missing);
+      expect(await respond({ ok: false, reason: "forbidden" }, 403)).toEqual({ status: 403, body: { status: 403, title: "Forbidden", code: "permission_denied", detail: "Forbidden" } });
     });
   });
 }

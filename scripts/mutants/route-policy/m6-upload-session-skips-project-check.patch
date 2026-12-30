@@ -2,10 +2,10 @@ An upload session opens for a project the caller is not a member of.
 kills: core/route-policy.test.ts POST /api/v1/assets/uploads -- other tenant reached POST /api/v1/assets/uploads:
 
 diff --git a/core/asset/handler/create-upload-session.ts b/core/asset/handler/create-upload-session.ts
-index 9be055ed..cc3f2ea2 100644
+index 43d5bc75..9e1efd8b 100644
 --- a/core/asset/handler/create-upload-session.ts
 +++ b/core/asset/handler/create-upload-session.ts
-@@ -64,7 +64,8 @@ export function registerCreateUploadSessionRoute(app: Hono<AppEnv>) {
+@@ -77,7 +77,8 @@ export function registerCreateUploadSessionRoute(app: Hono<AppEnv>) {
        const sessions = c.get("uploadSessions");
        const ttlSeconds = c.get("ttlSeconds");
  
@@ -13,5 +13,5 @@ index 9be055ed..cc3f2ea2 100644
 +      const header = c.req.header("X-Project-Id");
 +      const projectResult = { ok: true, project: header ? { id: header } : null } as Awaited<ReturnType<typeof resolveUploadProject>>;
        if (!projectResult.ok) {
-         return c.json({ error: projectResult.error }, projectResult.status);
+         return problem(c, projectResult.code, projectResult.detail);
        }

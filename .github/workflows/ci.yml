@@ -160,6 +160,28 @@ jobs:
       # The e2e tests of presigned uploads, which every other job skips.
       - run: npm run test:e2e:s3
 
+  libsql:
+    name: libSQL adapter
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Keep this job secretless: it runs PR-controlled code.
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@v2.22.3
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run test:libsql
+
   e2e-accounts:
     name: E2E / accounts policy contract
     runs-on: ubuntu-latest
@@ -356,7 +378,7 @@ jobs:
   # above so the ruleset can require "CI" instead of tracking job names.
   ci:
     name: CI
-    needs: [check, build, e2e-node, e2e-workers, e2e-directory, s3-storage, e2e-accounts, container-archive-extractor, container-thumbnail, migrations]
+    needs: [check, build, e2e-node, e2e-workers, e2e-directory, s3-storage, libsql, e2e-accounts, container-archive-extractor, container-thumbnail, migrations]
     # Runs when a job above failed too: GitHub counts a skipped check as passed.
     # After a cancel it reports "cancelled", which does not pass. With always()
     # it would still run, and the newer run would wait for it.

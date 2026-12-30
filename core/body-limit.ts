@@ -1,6 +1,6 @@
 import type { Context, MiddlewareHandler } from "hono";
 import { readCapped } from "./compat/gcs/multipart";
-import { isApiRequest, problem } from "./errors";
+import { requestError } from "./errors";
 import type { AppEnv } from "./types";
 
 /**
@@ -40,18 +40,19 @@ export const limitedBody: MiddlewareHandler<AppEnv> = async (c, next) => {
     read = await readBody(c.req.raw, MAX_BODY_BYTES);
   } catch {
     const error = "The request body ended early";
-    return isApiRequest(c.req.raw) ? problem(c, "body_incomplete", error) : c.json({ error }, 400);
+    return requestError(c, "body_incomplete", error);
   }
   if (!read) {
     const error = `The request body is larger than ${MAX_BODY_BYTES} bytes`;
-    return isApiRequest(c.req.raw) ? problem(c, "body_too_large", error) : c.json({ error }, 413);
+    return requestError(c, "body_too_large", error);
   }
+  c.set("bodyBytes", read.byteLength);
   c.req.raw = new Request(c.req.raw, { body: read });
   await next();
 };
 
 /** For routes that all need a user: nobody else's body is read. */
 export const bodyNeedsUser: MiddlewareHandler<AppEnv> = async (c, next) => {
-  if (bodyOf(c) && !c.get("user")) return c.json({ error: "Authentication required" }, 401);
+  if (bodyOf(c) && !c.get("user")) return requestError(c, "authentication_required", "Authentication required");
   await next();
 };

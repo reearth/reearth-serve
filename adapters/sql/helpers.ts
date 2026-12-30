@@ -78,26 +78,6 @@ export function toBytes(value: unknown): Uint8Array<ArrayBuffer> {
   return value instanceof Uint8Array ? new Uint8Array(value) : Uint8Array.from(value as number[]);
 }
 
-/** Encode a keyset cursor from created_at + id */
-export function encodeCursor(createdAt: number, id: string): string {
-  return btoa(`${createdAt}:${id}`);
-}
-
-/** Decode a keyset cursor to { createdAt, id } */
-export function decodeCursor(cursor: string): { createdAt: number; id: string } | null {
-  try {
-    const decoded = atob(cursor);
-    const colonIdx = decoded.indexOf(":");
-    if (colonIdx === -1) return null;
-    const createdAt = parseInt(decoded.slice(0, colonIdx), 10);
-    const id = decoded.slice(colonIdx + 1);
-    if (Number.isNaN(createdAt)) return null;
-    return { createdAt, id };
-  } catch {
-    return null;
-  }
-}
-
 // --- Tests ---
 
 if (import.meta.vitest) {
@@ -160,17 +140,5 @@ if (import.meta.vitest) {
     const model = { id: "a1" };
     const row = modelToRow(model, ["contentEncoding"]);
     expect(row.meta).toBeNull();
-  });
-
-  test("encodeCursor / decodeCursor roundtrip", () => {
-    const cursor = encodeCursor(1710000000000, "abc123");
-    const decoded = decodeCursor(cursor);
-    expect(decoded).toEqual({ createdAt: 1710000000000, id: "abc123" });
-  });
-
-  test("decodeCursor returns null for invalid input", () => {
-    expect(decodeCursor("invalid-base64!!!")).toBeNull();
-    expect(decodeCursor(btoa("no-colon"))).toBeNull();
-    expect(decodeCursor(btoa("notanumber:id"))).toBeNull();
   });
 }

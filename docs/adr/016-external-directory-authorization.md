@@ -72,6 +72,8 @@ Any new action goes in through one procedure, the policy action change.
 
 `Tenancy.enter(caller)` in `core/tenancy/port.ts` turns a verified caller into a directory user and binds stores and an authorizer to that caller. `tenancyMiddleware` runs after the auth middleware and before the session middleware, which amends ADR-002's middleware order. It calls `enter(caller)` on `/api/v1/*`. On `/api/internal/*`, `/files`, health and the OpenAPI routes it sets `enter(null)`, so a token there costs no directory call. `LocalTenancy` returns the shared SQL stores with `id = sub`, so existing rows need no migration. `DirectoryTenancy` closes its stores over the caller's credential, so the token reaches exactly one adapter. The session middleware decides that a request is authenticated from the verified caller, so a route that skips tenancy never mints an anonymous session for a token holder.
 
+On routes that bind a caller, Serve rejects unknown query parameters and unsupported write headers (`If-Match` and `Idempotency-Key`) after the session and body size checks and before resource access, except that webhook routes check project access first.
+
 A public file read makes no directory call, and neither does a read that a delivery token authorizes (the delivery token section of [ADR-014](014-asset-access-control.md)). Only a restricted file read that carries an OIDC bearer binds tenancy, through `enterCaller(c, caller)`, which `core/tenancy/middleware.ts` exports and `tenancyMiddleware` itself uses.
 
 ### 2. One decision path
@@ -118,8 +120,8 @@ The adapter lives only in `adapters/external-directory/`, and `adapters/tenancy.
 
 ### 8. Failure is closed
 
-- A directory 401 becomes `UnknownAccountError`, which answers `401` with the problem detail `No directory user is linked to this identity`.
-- A directory timeout (3 s), any status other than `200` or `401`, a redirect or a parse failure, including a malformed field such as `created_at`, becomes `TenancyUnavailableError`. A Cerbos timeout or non-2xx does too. A refused Cerbos connection, a timeout while the response body is read and a malformed decision body also answer 503, and a `CERBOS_ENDPOINT` that is not an http or https URL is a config error. `app.onError` answers `503` with the problem detail `Authorization service unavailable` and `Retry-After: 5`.
+- A directory 401 becomes `UnknownAccountError`, which answers `401` with code `unknown_account` and the problem detail `No directory user is linked to this identity`.
+- A directory timeout (3 s), any status other than `200` or `401`, a redirect or a parse failure, including a malformed field such as `created_at`, becomes `TenancyUnavailableError`. A Cerbos timeout or non-2xx does too. A refused Cerbos connection, a timeout while the response body is read and a malformed decision body also answer 503, and a `CERBOS_ENDPOINT` that is not an http or https URL is a config error. `app.onError` answers `503` with code `authorization_unavailable` and the problem detail `Authorization service unavailable` and `Retry-After: 5`.
 - `DirectoryAuthorizer` denies without a call when `principal.id` differs from the session's directory user id.
 - `EXTERNAL_DIRECTORY_URL` must be an http or https origin, with no userinfo, no path other than `/`, no query and no fragment. It must use https unless its host is `localhost`, `127.0.0.1` or `[::1]`. Serve refuses redirects and reads a body only from a `200` answer.
 - A config error names the setting. Node exits non-zero at startup. On Workers, `buildDeps` reads config on every invocation, and the `fetch` handler in `runtime/cloudflare/index.ts` catches its error. The log names the setting. The REST API answers `500` with code `internal_error` and detail `Server misconfigured`. Other `/api/` and `/files` requests answer `500 {"error":"Server misconfigured"}`. A queue batch or cron tick logs the same error and throws, so queue messages retry. Every ADR that adds a setting reports its config errors this way.
@@ -259,7 +261,7 @@ To measure on Workers, an operator:
 
 1. sets `AUTHORIZATION_SLOW_LOG_MS` to `0` on a deployment that uses an external directory and has normal traffic;
 2. collects the `authorization_decision` lines from Workers Logs for a day, and takes the median and the 95th percentile of `ms` for `outcome` `allowed`;
-3. sets it to a limit above that 95th percentile, so that only slow decisions stay in the log.
+3. takes the setting out, or sets it to a limit above that 95th percentile, so that only slow decisions stay in the log.
 
 A Worker's clock moves only when it waits for I/O. `ms` there is the time spent waiting for the directory.
 

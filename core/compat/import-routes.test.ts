@@ -44,9 +44,9 @@ describe("a bucket's upstream", () => {
     const { call, compat } = await admin();
     await call("POST", "", { name: "media" });
     const [theirs, none] = [await call("PATCH", "/media", { upstream: "theirs" }), await call("PATCH", "/media", { upstream: "none" })];
-    expect(theirs.status).toBe(400);
+    expect(theirs).toMatchObject({ status: 400, body: { code: "unknown_upstream" } });
     expect(theirs).toEqual(none);
-    expect(await call("POST", "", { name: "second", upstream: "theirs" })).toEqual(await call("POST", "", { name: "second", upstream: "none" }));
+    for (const upstream of ["theirs", "none"]) expect(await call("POST", "", { name: "second", upstream })).toEqual(theirs);
     expect(compat.buckets.size).toBe(1);
     expect(JSON.stringify(await call("GET", ""))).not.toMatch(/upstream-secret|store\.example/);
   });
@@ -71,10 +71,21 @@ describe("queuing imports", () => {
     expect(await call("POST", "/media/imports", { keys: ["a"] })).toMatchObject({ status: 202, body: { counts: { queued: 2, failed: 0 } } });
   });
 
+  test("names the keys field when an object key is invalid", async () => {
+    const { call } = await admin();
+    await call("POST", "", { name: "media", upstream: "mine" });
+    const detail = "Invalid object key";
+    expect(await call("POST", "/media/imports", { keys: ["a", "a\nb"] })).toMatchObject({
+      status: 400, body: { code: "invalid_request", detail, errors: [{ field: "keys", code: "invalid_value", detail }] },
+    });
+  });
+
   test("refuses what it cannot queue", async () => {
     const { call, compat } = await admin();
     await call("POST", "", { name: "media" });
-    expect((await call("POST", "/media/imports", { keys: ["a"] })).status).toBe(409);
+    expect(await call("POST", "/media/imports", { keys: ["a"] })).toMatchObject({
+      status: 409, body: { code: "bucket_without_upstream" },
+    });
     await call("PATCH", "/media", { upstream: "mine" });
     for (const keys of [[], [""], ["a\nb"], Array.from({ length: 1001 }, (_, i) => `k${i}`), "a"]) {
       expect((await call("POST", "/media/imports", { keys })).status).toBe(400);

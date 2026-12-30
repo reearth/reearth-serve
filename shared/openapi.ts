@@ -1,8 +1,9 @@
+import { pageQuery } from "../core/page";
 import { z } from "zod";
 import {
   assetMetadataSchema, assetUploadResultSchema, assetVersionSchema, jobSchema,
   projectSchema, storageUsageSchema, workspaceSchema, memberSchema, roleSchema,
-  errorResponseSchema, problemSchema, fileEntrySchema,
+  problemSchema, fileEntrySchema,
   presignedUploadResultSchema, multipartUploadResultSchema,
   createUploadSessionBodySchema, completeUploadBodySchema,
   createProjectBodySchema, createWorkspaceBodySchema,
@@ -30,14 +31,20 @@ export const jobListResponseSchema = component("JobListResponse", z.object({
 export const projectResponseSchema = component("ProjectResponse", z.object({ project: projectSchema }));
 const storageUsageField = { storageUsage: storageUsageSchema.nullable().describe("Null while nothing has been counted.") };
 export const projectDetailResponseSchema = component("ProjectDetailResponse", z.object({ project: projectSchema.extend(storageUsageField) }));
-export const projectListResponseSchema = component("ProjectListResponse", z.object({ projects: z.array(projectSchema) }));
+export const projectListResponseSchema = component("ProjectListResponse", z.object({
+  projects: z.array(projectSchema),
+  cursor: z.string().optional(),
+}));
 
 export const workspaceResponseSchema = component("WorkspaceResponse", z.object({ workspace: workspaceSchema }));
 
 export const workspaceDetailResponseSchema = component("WorkspaceDetailResponse", z.object({ workspace: workspaceSchema.extend(storageUsageField) }));
 
 export const memberResponseSchema = component("MemberResponse", z.object({ member: memberSchema }));
-export const memberListResponseSchema = component("MemberListResponse", z.object({ members: z.array(memberSchema) }));
+export const memberListResponseSchema = component("MemberListResponse", z.object({
+  members: z.array(memberSchema),
+  cursor: z.string().optional(),
+}));
 
 export const meResponseSchema = component("MeResponse", z.object({
   user: z.object({ sub: z.string(), email: z.string().optional(), name: z.string().optional() }),
@@ -108,17 +115,14 @@ export const siteHostParamSchema = z.object({ id: z.string(), hostname: z.string
 
 // --- Query schemas ---
 
-export const paginationQuerySchema = z.object({
-  limit: z.string().optional().describe("Page size. Default 20, maximum 100."),
-  cursor: z.string().optional().describe("Opaque cursor from the previous page's `cursor`; omit for the first page."),
-});
-
+export const paginationQuerySchema = pageQuery({ default: 20, max: 100 });
 export const scopedListQuerySchema = paginationQuerySchema.extend({
   workspaceId: z.string().optional(),
   projectId: z.string().optional(),
 });
 
-export const projectListQuerySchema = z.object({
+export const memberListQuerySchema = pageQuery({ default: 200, max: 200 });
+export const projectListQuerySchema = memberListQuerySchema.extend({
   workspaceId: z.string().optional(),
 });
 
@@ -139,6 +143,5 @@ export {
   setActiveVersionBodySchema,
   claimSiteHostBodySchema,
   updateSiteHostBodySchema,
-  errorResponseSchema,
   fileEntrySchema,
 };

@@ -1,5 +1,6 @@
 import type { Ask, Reply, Server } from "./server";
 import type { RequestType } from "./budgets";
+import { filenameHeader } from "../../../shared/filename-header";
 import { PAGE_ENTRIES } from "../../../core/archive/index-format";
 import { MIB, type World } from "./world";
 import { sha256 } from "./server";
@@ -109,7 +110,7 @@ export function casesOf(server: Server, w: World): Case[] {
   ];
 
   const project = { ...w.alice, "X-Project-Id": w.files };
-  const send = (name: string, body: Uint8Array, headers: Record<string, string>): Ask => ({ method: "POST", path: "/api/v1/assets", headers: { "X-Filename": name, "Content-Type": "application/octet-stream", ...headers }, body });
+  const send = (name: string, body: Uint8Array, headers: Record<string, string>): Ask => ({ method: "POST", path: "/api/v1/assets", headers: { ...filenameHeader(name), "Content-Type": "application/octet-stream", ...headers }, body });
   let salt = 0;
   let doomed = "";
   const fresh = (n: number) => {
