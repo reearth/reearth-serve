@@ -6,6 +6,7 @@ import { gzipSync } from "node:zlib";
 import { beforeEach, describe, expect, test } from "vitest";
 import { createApp } from "../../core/app";
 import { createSqliteClient, DOMAIN_MIGRATIONS, NODE_MIGRATIONS } from "../../adapters/memory/sqlite-node";
+import { zipOf } from "../../adapters/memory/mount-fixture";
 import type { MemoryFileStorage } from "../../adapters/memory/storage";
 import type { SqlClient } from "../../core/sql/port";
 import { buildNodeRuntime, type NodeRuntime } from "./deps";
@@ -155,7 +156,7 @@ describe.each(["asset", "version"] as const)("X-Original-Size and Content-Encodi
     return result[kind];
   }
 
-  test.each(["123abc", "-1", "1.5", "1e3", "9007199254740992", "9223372036854775808"])(
+  test.each(["123abc", "-1", "+5", "1.5", "1e3", "9007199254740992", "9223372036854775808"])(
     "refuses X-Original-Size %s before reading the file", async (size) => {
       const { res, touched } = await send({ "Content-Encoding": "gzip", "X-Original-Size": size });
       expect(touched).toEqual(NOTHING);
@@ -188,11 +189,41 @@ describe.each(["asset", "version"] as const)("X-Original-Size and Content-Encodi
   });
 
   test.each([
-    ["gzip", "gzip"], ["GZIP", "gzip"], ["identity", "identity"], ["Identity", "identity"], ["", undefined], [undefined, undefined],
+    ["gzip", "gzip"], ["GZIP", "gzip"], ["identity", undefined], ["Identity", undefined], ["", undefined], [undefined, undefined],
   ])("accepts Content-Encoding %j", async (header, contentEncoding) => {
     const stored = await accepted(
       header === undefined ? {} : { "Content-Encoding": header }, contentEncoding === "gzip" ? gzip : bytes(plain));
     expect(stored.contentEncoding).toBe(contentEncoding);
+  });
+
+  const READABLE = { list: [200, "b.txt", "data/a.json"], entry: [200, "body of data/a.json"] };
+
+  /** Uploads a zip in the caller's session, then lists it and opens one entry. */
+  async function openedZip(headers: Record<string, string>) {
+    const zip = zipOf("data/a.json", "b.txt");
+    const { res } = await send(
+      { "Content-Type": "application/zip", "X-Filename": "a.zip", "X-Session-Id": sessionId, ...headers }, zip as Uint8Array<ArrayBuffer>);
+    expect(res.status).toBe(201);
+    const { asset, version } = await res.json() as { asset?: { id: string }; version?: object };
+    const id = asset?.id ?? path.split("/").at(-1);
+    const list = await get(`/api/v1/assets/${id}/files`);
+    const entry = await get(`/files/${id}/data/a.json`);
+    const paths = (await list.text()).split('"').filter((_, i, parts) => parts[i - 2] === "path");
+    return { fields: Object.keys(version ?? asset!).sort(), list: [list.status, ...paths], entry: [entry.status, await entry.text()] };
+  }
+
+  test.each(["identity", "Identity"])("a zip sent with Content-Encoding %s reads like one sent without it", async (encoding) => {
+    const without = await openedZip({});
+    expect(without).toMatchObject(READABLE);
+    expect(await openedZip({ "Content-Encoding": encoding, "X-Original-Size": "500" })).toEqual(without);
+  });
+
+  test("a zip sent with identity stays readable for a later upload of the same bytes without it", async () => {
+    const declared = { "X-Content-SHA256": sha256(zipOf("data/a.json", "b.txt")) };
+    const first = await openedZip({ ...declared, "Content-Encoding": "identity" });
+    const second = await openedZip(declared);
+    expect((await storage().list("blobs/")).keys).toHaveLength(1);
+    expect([first, second]).toMatchObject([READABLE, READABLE]);
   });
 
   test("checks that a body labelled GZIP is gzip data", async () => {
