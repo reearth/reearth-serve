@@ -616,6 +616,7 @@ export async function fixture(overrides?: Partial<Deps>) {
     auth: {},
     containers: unused("containers"),
     extractionStuckThresholdMs: 1000,
+    cleanupScheduled: false,
     limits: { subrequestBudget: 700 },
     backfillSettings: { enabled: false, batchSize: 0 },
     originalVersions: { mode: "off", store: unused("originalVersions") },
