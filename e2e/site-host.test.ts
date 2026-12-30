@@ -284,6 +284,27 @@ describe.skipIf(!SUFFIX)("site hosts", () => {
     expect((await get(`${name}${suffix}`, "/site.zip")).status).toBe(200);
   });
 
+  test("100 released names stop new claims until the project reclaims one", async () => {
+    const token = await signToken();
+    const projectId = await createProjectForAuth(token, "site-name-limit");
+    const { name, assetId } = await claimedSite(token, projectId, "limit");
+    const url = `${BASE}/api/v1/assets/${assetId}/hosts`;
+    const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+    const add = (hostname: string) => fetch(url, { method: "POST", headers, body: JSON.stringify({ hostname }) });
+    for (let i = 0; i < 100; i++) {
+      const label = i ? `${name}-${i}` : name;
+      if (i) expect((await add(label)).status).toBe(201);
+      expect((await fetch(`${url}/${label}`, { method: "DELETE", headers })).status).toBe(204);
+    }
+    const list = await fetch(`${BASE}/api/v1/projects/${projectId}/hosts?released=true`, { headers });
+    expect((await list.json() as { hosts: unknown[] }).hosts).toHaveLength(100);
+    const denied = await add(`${name}-new`);
+    expect(denied.status).toBe(409);
+    expect(await denied.json()).toMatchObject({ code: "limit_reached", detail: expect.stringContaining("100") });
+    expect((await add(name)).status).toBe(201);
+    expect((await add(`${name}-new`)).status).toBe(201);
+  });
+
   // Publish state (ADR-013 B3): the name is held either way, so the only thing
   // that changes is what the host answers.
   test("disabling a name answers 503 and enabling brings the site back", async () => {

@@ -6,7 +6,7 @@
  * splits. Nothing here is Cloudflare-specific — the dialect is SQLite and the
  * transport is D1 or `node:sqlite` depending on who constructs it.
  */
-import { CERTIFICATE_RELEASED, claimTime, SITE_HOST_QUOTA, type SiteHost, type SiteHostClaim, type SiteHostInsertResult, type SiteHostPatch, type SiteHostStore } from "../../core/site/repository";
+import { CERTIFICATE_RELEASED, claimTime, RELEASED_SUBDOMAIN_QUOTA, SITE_HOST_QUOTA, type SiteHost, type SiteHostClaim, type SiteHostInsertResult, type SiteHostPatch, type SiteHostStore } from "../../core/site/repository";
 import type { SqlClient, SqlValue } from "../../core/sql/port";
 import type { Row } from "../../core/sql/port";
 import { queryAll, queryFirst } from "./helpers";
@@ -16,6 +16,9 @@ import { ACTIVE_SITE_HOST, siteHostChanged, siteHostClaimed, siteHostPreviewsCha
 export const SITE_HOST_COLUMNS =
   "hostname, asset_id, project_id, kind, verified_at, disabled_at, previews, released_at, " +
   "created_at, created_by, verification_token, certificate_status, previews_original";
+
+const HOST_COUNTS = `COUNT(*) FILTER (WHERE released_at IS NULL) AS active,
+  COUNT(*) FILTER (WHERE kind = 'subdomain' AND released_at IS NOT NULL) AS released`;
 
 export class SqlSiteHostStore implements SiteHostStore {
   constructor(private db: SqlClient, private events = EventRecorder.off(db)) {}
@@ -43,8 +46,20 @@ export class SqlSiteHostStore implements SiteHostStore {
     return rows.map(parseSiteHost);
   }
 
+  async listReleasedByProject(projectId: string, customReleasedAfter: number): Promise<SiteHost[]> {
+    const rows = await queryAll(this.db,
+      `SELECT ${SITE_HOST_COLUMNS} FROM site_hosts
+         WHERE project_id = ?1 AND released_at IS NOT NULL
+           AND (kind = 'subdomain' OR (kind = 'custom' AND verified_at IS NOT NULL AND released_at > ?2))
+         ORDER BY released_at DESC, hostname`,
+      [projectId, customReleasedAfter]);
+    return rows.map(parseSiteHost);
+  }
+
   async insert(host: SiteHost, seen: SiteHost | null = null): Promise<SiteHostInsertResult> {
-    const capacity = `(SELECT COUNT(*) FROM site_hosts WHERE project_id = ?2 AND released_at IS NULL) < ${SITE_HOST_QUOTA}`;
+    const capacity = host.kind === "subdomain"
+      ? `q.active < ${SITE_HOST_QUOTA} AND (q.released < ${RELEASED_SUBDOMAIN_QUOTA} OR h.kind = 'subdomain')`
+      : `q.active < ${SITE_HOST_QUOTA}`;
     const available = seen
       ? `(h.hostname IS NULL OR (h.asset_id IS ?4 AND h.project_id = ?5 AND h.created_at = ?6
                                  AND h.verified_at IS ?7 AND h.released_at IS ?8 AND h.kind = ?9
@@ -53,6 +68,7 @@ export class SqlSiteHostStore implements SiteHostStore {
       : "h.hostname IS NULL";
     const source = {
       from: `FROM assets a LEFT JOIN site_hosts h ON h.hostname = ?3
+             CROSS JOIN (SELECT ${HOST_COUNTS} FROM site_hosts WHERE project_id = ?2) q
              WHERE a.id = ?1 AND ${capacity} AND ${available}`,
       args: [host.assetId, host.projectId, host.hostname,
         ...(seen ? [seen.assetId, seen.projectId, seen.createdAt, seen.verifiedAt, seen.releasedAt, seen.kind, host.kind] : [])],
@@ -78,13 +94,16 @@ export class SqlSiteHostStore implements SiteHostStore {
       },
       {
         sql: `SELECT EXISTS (SELECT 1 FROM site_hosts h WHERE h.hostname = ?3 AND NOT ${available}) AS held,
-                     EXISTS (SELECT 1 FROM assets WHERE id = ?1) AS present`,
+                     EXISTS (SELECT 1 FROM assets WHERE id = ?1) AS present, ${HOST_COUNTS}
+              FROM site_hosts WHERE project_id = ?2`,
         args: source.args,
       },
     ]);
     if (write.rowsAffected) return "claimed";
     if (state.rows[0].held) return "name_taken";
-    return state.rows[0].present ? "limit_reached" : "asset_not_found";
+    if (!state.rows[0].present) return "asset_not_found";
+    if (Number(state.rows[0].active) >= SITE_HOST_QUOTA) return "limit_reached";
+    return { released: Number(state.rows[0].released) };
   }
 
   async update(claim: SiteHostClaim, patch: SiteHostPatch): Promise<boolean> {
@@ -148,13 +167,9 @@ export class SqlSiteHostStore implements SiteHostStore {
     return result.rowsAffected > 0;
   }
 
-  async countActiveByProject(projectId: string): Promise<number> {
-    const row = await queryFirst(
-      this.db,
-      "SELECT COUNT(*) AS cnt FROM site_hosts WHERE project_id = ?1 AND released_at IS NULL",
-      [projectId],
-    );
-    return (row?.cnt as number) ?? 0;
+  async countByProject(projectId: string) {
+    const row = await queryFirst(this.db, `SELECT ${HOST_COUNTS} FROM site_hosts WHERE project_id = ?1`, [projectId]);
+    return { active: Number(row!.active), released: Number(row!.released) };
   }
 
   async purgeCustomDomainsBefore(before: number, limit: number): Promise<string[]> {

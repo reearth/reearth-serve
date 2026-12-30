@@ -364,6 +364,19 @@ an hour and must not hold names. Each project can hold 20 active names, includin
 names. Serve checks the limit before a DNS lookup and again in the statement
 that stores the claim.
 
+**Released names.** Claiming a new subdomain requires fewer than 100
+released subdomains and fewer than 20 active hosts. Custom domains count
+only toward the active limit. Serve counts both groups in one query and
+checks both limits again in the write. A project can always release names
+and delete assets.
+
+A project can hold at most **119 subdomains**. With 99 released and 19
+active, the last new claim brings the active count to 20. Reclaiming a
+subdomain lowers the released count by one and raises the active count
+by one. Releasing it does the reverse. Neither changes the total. At 119
+an operator must free at least one released subdomain before the project
+can bring both counts below their limits.
+
 **Several names per asset** are allowed (a short one and a formal one); one
 asset per name is enforced by the primary key. Names point at assets, never
 at versions: a name is the moving target, and B4 is how a fixed version is
@@ -464,8 +477,7 @@ states: they are capability URLs and stay reachable while the asset exists.
   the same statement. If a different claim holds the name at that point,
   Serve returns 409 `name_taken`. Otherwise a missing asset returns
   404 `asset_not_found`. Either refusal leaves the current row unchanged.
-- Releasing frees a slot against the per-project quota immediately, even
-  though the row is still held.
+- Releasing frees an active slot immediately.
 
 ### B4. Preview hosts: `v{n}--name` and `latest--name` (implemented)
 
@@ -695,7 +707,8 @@ GET    /api/v1/assets/:id/hosts                      list hosts for the asset
 POST   /api/v1/assets/:id/hosts   {hostname, kind}   claim (subdomain) / register (custom)
 PATCH  /api/v1/assets/:id/hosts/:hostname            {disabled, previews}
 DELETE /api/v1/assets/:id/hosts/:hostname            release
-GET    /api/v1/projects/:id/hosts                    list across the project
+GET    /api/v1/projects/:id/hosts                    active hosts by default
+GET    /api/v1/projects/:id/hosts?released=true      released hosts still held
 ```
 
 For both kinds of host, a claim returns `400` for `name_invalid` or
@@ -703,9 +716,18 @@ For both kinds of host, a claim returns `400` for `name_invalid` or
 limit checks, a subdomain held by another project gives `name_taken` with
 `name is taken`, even after release.
 Only a verified custom domain on cooldown gives `name_released` on a claim,
-with the end date. The active limit of 20 gives `limit_reached`.
+with the end date. Both limits give `limit_reached`. The released-name
+error includes the current count and how to reduce it.
 
-**CLI.** `asset host add|remove <id> <name>`, `asset host list <id>`, `asset host
+The project list requires project read access. Omitting `released` or
+sending `false` lists active hosts. With `true`, the list shows released
+subdomains and verified custom domains still within 30 days of release,
+newest release first. Other values return `400`.
+
+**CLI.** `project hosts <id> --released` shows released names and release
+times. Add `--json` for the API response.
+
+`asset host add|remove <id> <name>`, `asset host list <id>`, `asset host
 disable|enable <id> <name>` or `<id> --all`, `asset host update <id> <name>
 --previews on|off`; `upload --site --name <slug>` claims in one step and
 prints the site URL. Errors are specific: `name is reserved`, `name is

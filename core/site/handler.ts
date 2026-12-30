@@ -20,7 +20,7 @@ import { notFoundResponse, problem, type Refusal } from "../errors";
 import type { Hono } from "hono";
 import { jsonError } from "../openapi";
 import { describeRoute, resolver } from "hono-openapi";
-import { param, jsonBody } from "../request";
+import { param, jsonBody, query } from "../request";
 import type { Context } from "hono";
 import type { AppEnv, Deps } from "../types";
 import { accessCtx, authorizeAsset, authorizeProject, deniedResponse } from "../auth/access";
@@ -34,7 +34,7 @@ import {
 import { customHostInstructions, type CustomHostInstructions } from "./custom";
 import type { SiteHost as SiteHostDto } from "../../shared/api";
 import {
-  claimSiteHostBodySchema, idParamSchema,
+  claimSiteHostBodySchema, idParamSchema, projectHostsQuerySchema,
   siteHostListResponseSchema, siteHostParamSchema, siteHostResponseSchema,
   siteHostVerificationFailedSchema, updateSiteHostBodySchema,
 } from "../../shared/openapi";
@@ -137,7 +137,10 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
         "the CNAME target, and the host does not resolve until `POST …/verify` passes. " +
         "A domain that another project claimed but did not verify can be claimed once this " +
         "project's TXT record is published. Until then the 409 names that record. " +
-        "Project archive assets only; editor or above; 20 active names per project.",
+        "Project archive assets only; editor or above; 20 active names per project. " +
+        "A new subdomain requires fewer than 100 released subdomains and fewer than 20 active hosts. " +
+        "Reclaiming moves a released subdomain to active. Releasing it does the reverse. " +
+        "At 119 subdomains in total, an operator must free at least one before the project can claim a new name.",
       responses: {
         201: { description: "Host claimed", content: { "application/json": { schema: resolver(siteHostResponseSchema) } } },
         400: jsonError("Invalid or reserved name, or the asset is not an archive in a project"),
@@ -317,13 +320,17 @@ export function registerProjectHostRoutes(app: Hono<AppEnv>) {
     describeRoute({
       tags: ["Projects"],
       summary: "List site hosts of a project",
+      description: "By default, lists active hosts. Set released=true for held subdomains and verified custom " +
+        "domains released in the last 30 days, newest release first.",
       responses: {
         200: { description: "Hosts in the project", content: { "application/json": { schema: resolver(siteHostListResponseSchema) } } },
+        400: jsonError("Invalid released filter"),
         401: jsonError("Authentication required"),
         404: jsonError("Project not found"),
       },
     }),
     param(idParamSchema),
+    query(projectHostsQuerySchema),
     async (c) => {
       const user = c.get("user");
       if (!user) return problem(c, "authentication_required", "Authentication required");
@@ -334,7 +341,7 @@ export function registerProjectHostRoutes(app: Hono<AppEnv>) {
       if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found" });
       const project = access.value;
 
-      const hosts = await listProjectSiteHosts(siteHostDeps(c), project.id);
+      const hosts = await listProjectSiteHosts(siteHostDeps(c), project.id, c.req.valid("query").released === "true");
       return c.json({ hosts: hosts.map((h) => toSiteHostDto(h, c.get("baseUrl"))) });
     },
   );

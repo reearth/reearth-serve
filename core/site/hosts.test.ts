@@ -247,7 +247,10 @@ describe("POST /assets/:id/hosts", () => {
     const add = (hostname: string) => claimSiteHost({ hosts, suffix: SUFFIX }, { asset, hostname, userId: USER });
     for (let i = 1; i < SITE_HOST_QUOTA; i++) await add(`site-${i}`);
     const results = await Promise.all([add("harbor"), add("inlet")]);
-    expect(results.map((r) => r.ok || r.code)).toEqual([true, "limit_reached"]);
+    expect(results).toMatchObject([
+      { ok: true },
+      { ok: false, code: "limit_reached", detail: "project has reached its limit of 20 site names" },
+    ]);
     expect(hosts.hosts.size).toBe(20);
   });
 
@@ -290,6 +293,28 @@ describe("GET /assets/:id/hosts and GET /projects/:id/hosts", () => {
     expect(res.status).toBe(200);
     expect((await res.json() as { hosts: SiteHost[] }).hosts.map((h) => h.hostname))
       .toEqual([`flood-map${SUFFIX}`]);
+  });
+
+  test("the released filter keeps project read access and leaves the default list unchanged", async () => {
+    const { app, auth, members } = await siteFixture();
+    await claim(app, auth, { hostname: "harbor" });
+    await claim(app, auth, { hostname: "inlet" });
+    await app.request(`/api/v1/assets/${ASSET_ID}/hosts/harbor`, { method: "DELETE", headers: auth });
+    for (const member of members.members.values()) await members.save({ ...member, role: "viewer" });
+    const path = `/api/v1/projects/${PROJECT_ID}/hosts`;
+    const get = (query = "") => app.request(path + query, { headers: auth });
+    const active = await (await get()).json();
+    expect(active).toMatchObject({ hosts: [{ hostname: `inlet${SUFFIX}` }] });
+    expect(await (await get("?released=false")).json()).toEqual(active);
+    expect(await (await get("?released=true")).json()).toMatchObject({
+      hosts: [{ hostname: `harbor${SUFFIX}`, assetId: null, releasedAt: expect.any(Number) }],
+    });
+    for (const value of ["", "1", "TRUE", "yes", "true&released=false"]) {
+      expect((await get("?released=" + value)).status).toBe(400);
+    }
+    expect((await app.request(path + "?released=true")).status).toBe(401);
+    const stranger = { Authorization: `Bearer ${await token("intruder")}` };
+    expect((await app.request(path + "?released=true", { headers: stranger })).status).toBe(404);
   });
 
   test("a non-member sees no project and no names", async () => {

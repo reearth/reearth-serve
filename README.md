@@ -320,7 +320,7 @@ For an asset's `expiresAt`, send `null` for never or a positive whole number of 
 | `POST` | `/api/v1/projects` | Create project |
 | `GET` | `/api/v1/projects/:id` | Get project, with its `storageUsage` (`null` while nothing has been counted) |
 | `DELETE` | `/api/v1/projects/:id` | Delete project (409 while it still has an asset) |
-| `GET` | `/api/v1/projects/:id/hosts` | List every site host in the project |
+| `GET` | `/api/v1/projects/:id/hosts` | List active hosts. Use `?released=true` for released names the project still holds, newest first |
 | `GET` | `/api/v1/projects/:id/compat/buckets` | List the project's storage compatibility buckets (ADR-019) |
 | `POST` | `/api/v1/projects/:id/compat/buckets` | Create a bucket (`{ name, mount?, defaultObjectAccess? }`); names are unique across the server, and `storage`, `upload`, `download` and `batch` are refused (400) because the GCS API's paths start with them. `defaultObjectAccess` is `restricted` unless set to `public` |
 | `PATCH` | `/api/v1/projects/:id/compat/buckets/:bucket` | Change `defaultObjectAccess` for objects created after the change; existing objects keep their access. Admin or above |
@@ -549,6 +549,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H 'content-type: application/jso
 ```bash
 reearth-serve asset host add <assetId> kawasaki-flood-map   # → https://kawasaki-flood-map.sites.example.net/
 reearth-serve asset host list <assetId>                     # hostname, state, URL
+reearth-serve project hosts <projectId> --released           # hostname, state, release time
 reearth-serve asset host disable <assetId> kawasaki-flood-map   # or --all for every name
 reearth-serve asset host enable <assetId> --all
 reearth-serve asset host update <assetId> kawasaki-flood-map --previews on
@@ -557,6 +558,16 @@ reearth-serve asset host remove <assetId> kawasaki-flood-map
 ```
 
 New names are 3–50 characters of `[a-z0-9-]` with no leading or trailing hyphen and no `--` anywhere (`--` is reserved for preview hosts, and 50 characters leave room for their prefix), are not made up of 16 or more hexadecimal digits, and are not on the reserved list (`v<n>`, and words such as `www`, `api`, `admin` and `latest`, which are also blocked as hyphen-delimited parts, so `api-v2` is out). An existing name of more than 50 characters or of 17 or more hexadecimal digits keeps working, but once it is released nobody can claim it again; `asset host disable` takes its site down and keeps the name. Claiming requires **editor or above** on the asset's **project**: demo-mode assets cannot hold a name, and only archives can, since a single file has no site. A project can have 20 active names, including disabled names.
+
+A new subdomain requires **fewer than 100 released subdomains and fewer than 20 active hosts**.
+Reclaiming a subdomain moves it from released to active. Releasing it moves it back.
+At 119 subdomains in total, only an operator can make room by freeing at least one.
+The project can still release names and delete assets. Custom domains count only toward the active limit.
+
+Use `project hosts <projectId> --released` to see released subdomains and verified custom domains still in their 30-day wait.
+Add `--json` for the full list as JSON. Without `--released`, the command shows active hosts.
+Older servers may reject the filter. If a server ignores it, the CLI reports an error when it receives active hosts.
+An empty response still displays as an empty list.
 
 Use `asset host disable` to pause a site. The host answers `503` with `Retry-After: 3600`.
 Removing the name or deleting the asset **releases** the name. The host answers `410`.
@@ -606,7 +617,7 @@ reearth-serve asset host show <assetId> map.city.example.jp   # certificate: pen
    (`rate_limited`) with `Retry-After: 3600`.
 
 The hostname must be a real DNS name of at least two labels and may not be
-under `SITE_HOST_SUFFIX` or equal to the apex. Authorization, the per-project
+under `SITE_HOST_SUFFIX` or equal to the apex. Authorization, the active
 quota and disable/enable are exactly as for a name. Releasing a verified domain gives up its
 certificate and starts a 30-day wait, even for the same project. A
 domain that was never verified has no cooldown. When a domain moves to another

@@ -121,6 +121,10 @@ export const scopedListQuerySchema = paginationQuerySchema.extend({
   projectId: z.string().optional(),
 });
 
+export const projectHostsQuerySchema = z.object({
+  released: z.enum(["true", "false"]).optional(),
+});
+
 export const memberListQuerySchema = pageQuery({ default: 200, max: 200 });
 export const projectListQuerySchema = memberListQuerySchema.extend({
   workspaceId: z.string().optional(),

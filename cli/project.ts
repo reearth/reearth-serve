@@ -1,6 +1,7 @@
 import type { Command } from "commander";
 import { PATHS } from "../shared/paths";
-import type { StorageUsage } from "../shared/api";
+import { hostState } from "./host";
+import type { SiteHost, StorageUsage } from "../shared/api";
 import { ApiError, CliError, apiGet, apiList, apiPost, apiDelete, formatStorageUsage, output } from "./helpers";
 import { loadConfig, saveConfig } from "./config";
 
@@ -47,6 +48,26 @@ export function registerProjectCommands(
           const marker = p.id === config.defaultProject ? " (default)" : "";
           console.log(`${p.id}  ${p.name}${marker}`);
         }
+      }
+    });
+
+  projectCmd
+    .command("hosts")
+    .description("List the project's site hosts")
+    .argument("<id>", "Project ID")
+    .option("--released", "Show released names the project still holds")
+    .action(async (id: string, { released }: { released?: boolean }) => {
+      const opts = program.opts<{ endpoint: string; json: boolean }>();
+      const path = PATHS.projectHosts(id) + (released ? "?released=true" : "");
+      const data = await apiGet<{ hosts: SiteHost[] }>(opts.endpoint, path);
+      if (released && data.hosts.some((h) => h.releasedAt == null)) {
+        throw new Error("This server returned active hosts. Upgrade the server to list released names.");
+      }
+      if (opts.json) return output(data, true);
+      if (!data.hosts.length) console.log("No site hosts");
+      for (const h of data.hosts) {
+        const value = h.releasedAt == null ? h.url : new Date(h.releasedAt).toISOString();
+        console.log(`${h.hostname}  ${hostState(h)}  ${value}`);
       }
     });
 

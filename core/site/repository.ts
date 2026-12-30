@@ -72,7 +72,14 @@ export interface SiteHostPatch {
 
 /** Per-project cap on active names. */
 export const SITE_HOST_QUOTA = 20;
-export type SiteHostInsertResult = "claimed" | "name_taken" | "limit_reached" | "asset_not_found";
+export const RELEASED_SUBDOMAIN_QUOTA = 100;
+
+export interface SiteHostCounts {
+  active: number;
+  released: number;
+}
+
+export type SiteHostInsertResult = "claimed" | "name_taken" | "limit_reached" | "asset_not_found" | { released: number };
 
 export interface SiteHostStore {
   find(hostname: string): Promise<SiteHost | null>;
@@ -80,6 +87,8 @@ export interface SiteHostStore {
   listByAsset(assetId: string): Promise<SiteHost[]>;
   /** Active (not released) rows of a project. */
   listByProject(projectId: string): Promise<SiteHost[]>;
+  /** All released subdomains and verified custom domains released after the cutoff. */
+  listReleasedByProject(projectId: string, customReleasedAfter: number): Promise<SiteHost[]>;
   /** Store a claim only if the asset exists, the project has room and the name is free or still matches the read. */
   insert(host: SiteHost, seen?: SiteHost | null): Promise<SiteHostInsertResult>;
   /** Both operations return false if the active claim has changed since the read. */
@@ -94,8 +103,7 @@ export interface SiteHostStore {
   listCertificatesToRelease(limit: number): Promise<SiteHost[]>;
   /** Record that a released row's certificate is gone; see `CERTIFICATE_RELEASED`. */
   markCertificateReleased(hostname: string, createdAt: number): Promise<boolean>;
-  /** Active rows in a project, for the per-project quota. */
-  countActiveByProject(projectId: string): Promise<number>;
+  countByProject(projectId: string): Promise<SiteHostCounts>;
   /** Remove custom domains released before the cutoff and return their hostnames. */
   purgeCustomDomainsBefore(before: number, limit: number): Promise<string[]>;
 }
