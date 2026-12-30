@@ -111,6 +111,15 @@ export const contentSha256HeaderParam: ParameterSpec = {
     "SHA-256 of the request body, 64 hex characters (case-insensitive; stored lowercase). The store verifies the body against it and writes nothing on a mismatch (422). Malformed → 400. Without it Serve hashes the body itself; either way the result is recorded as the asset's or version's `sha256` with `integrity: verified`. An empty body is checked against it like any other (422 unless it is the SHA-256 of zero bytes, which stores an empty file; 400 with `Content-Encoding: gzip`); there is no hash-only upload. Whether the workspace already stores the bytes never changes the response.",
 };
 
+/** Response headers of the operations that call `startSession` (core/session/middleware.ts). */
+export const startedSessionHeaders = {
+  "X-Session-Id": {
+    description: "ID of the anonymous session that this request started. Absent when the caller is authenticated or sent the ID of an existing session. The ID is a credential. Keep it secret, and send it in the X-Session-Id request header to read, change or delete what the session owns.",
+    required: false,
+    schema: { type: "string" as const },
+  },
+};
+
 export const uploadCapacityDescription =
   "The server has insufficient storage space (`storage_capacity_exceeded`), or the upload exceeds a project, workspace or anonymous storage quota (`storage_quota_exceeded`).";
 

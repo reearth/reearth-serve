@@ -14,6 +14,7 @@ A session exists to own what an anonymous caller uploads. It is now created by `
 - An ID the server never issued is still not adopted. An upload that sends one gets a new ID.
 - Uploading a new version, extracting and completing a direct upload act on something a session already owns, so they never start one.
 - A client can no longer get an ID from a read. It takes the ID from its first upload. Several first uploads at once each start a session, as before.
+- Response bodies about assets and versions leave the ID out. It is a credential, so a client reads it from the header of the answer that started the session.
 - `GET /api/v1/health` runs before sign-in and sessions. It uses no store and ignores credentials.
 
 ## Amendment 2026-12-25: An email is carried with its verification
@@ -138,7 +139,7 @@ Demo-mode users (not logged in) receive a temporary session ID so they can track
 **Flow:**
 1. If `X-Session-Id` header is present → validate against KV
 2. If absent or unknown → no session. An accepted anonymous upload then generates a session ID, stores it in KV, and returns it in the `X-Session-Id` response header (see the amendment of 2026-12-25)
-3. Record `sessionId` in asset metadata
+3. Record `sessionId` in the stored asset. Response bodies about assets and versions leave it out
 4. Authenticated users (`user != null`) skip session creation — `sessionId = null`
 
 **KV key pattern:**
