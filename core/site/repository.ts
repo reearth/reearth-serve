@@ -63,33 +63,24 @@ export interface SiteHostPatch {
   certificateStatus?: string | null;
 }
 
+/** Per-project cap on active names. */
+export const SITE_HOST_QUOTA = 20;
+export type SiteHostInsertResult = "claimed" | "name_taken" | "limit_reached" | "asset_not_found";
+
 export interface SiteHostStore {
   find(hostname: string): Promise<SiteHost | null>;
   /** Active (not released) rows of an asset. */
   listByAsset(assetId: string): Promise<SiteHost[]>;
   /** Active (not released) rows of a project. */
   listByProject(projectId: string): Promise<SiteHost[]>;
-  /**
-   * Claim a hostname. Returns false when the hostname is already present —
-   * including a released row inside its cooldown — so a lost race reports
-   * "name is taken" rather than overwriting someone else's row. Also false
-   * when `host.assetId` no longer exists, checked in the same statement: a
-   * claim that races the asset's delete must not leave an active name pointing
-   * at nothing, since the delete's release has already run.
-   */
-  insert(host: SiteHost): Promise<boolean>;
+  /** Store a claim only if the asset exists, the project has room and the name is free or still matches the read. */
+  insert(host: SiteHost, seen?: SiteHost | null): Promise<SiteHostInsertResult>;
   /**
    * Change an active row of `assetId`. False, and no change, when the asset no
    * longer holds the name: a race must neither revive a released row nor patch
    * a row that another asset has claimed since the caller read it.
    */
   update(hostname: string, assetId: string, patch: SiteHostPatch): Promise<boolean>;
-  /**
-   * Hard-remove a row that no longer holds its name, so that it can be claimed.
-   * Does nothing when the row changed hands, was verified or was released since
-   * `seen` was read.
-   */
-  remove(seen: SiteHost): Promise<void>;
   /**
    * Release an active row of `assetId`: set `released_at`, null `asset_id`.
    * False, and no change, when the asset no longer holds the name.

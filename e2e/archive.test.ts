@@ -131,6 +131,7 @@ describe("Archive & Job", () => {
       await finishJob(assetId, headers, { fileCount: 1, extractedSize: 5 }, async () => {
         const assetDuring = await (await fetch(`${BASE}/api/v1/assets/${assetId}`, { headers })).json() as any;
         expect(assetDuring.asset.status).toBe("extracting");
+        expect((await listFiles(assetId, headers)).map(e => e.path)).toEqual(["a.txt"]);
       });
 
       const assetAfter = await (await fetch(`${BASE}/api/v1/assets/${assetId}`, { headers })).json() as any;
@@ -168,6 +169,8 @@ describe("Archive & Job", () => {
       const assetId = uploadBody.asset.id;
       const headers: Record<string, string> = sessionId ? { "X-Session-Id": sessionId } : {};
 
+      const list = () => fetch(`${BASE}/api/v1/assets/${assetId}/files`, { headers });
+      await expectProblem(await list(), 409, "files_not_ready");
       const failRes = await fetch(`${BASE}/api/internal/jobs/${assetId}/status`, {
         method: "POST",
         headers: internalHeaders({ "Content-Type": "application/json" }),
@@ -179,6 +182,7 @@ describe("Archive & Job", () => {
       expect(job).toMatchObject({ status: "failed", failureClass: "missing-feature" });
       const asset = await (await fetch(`${BASE}/api/v1/assets/${assetId}`, { headers })).json() as any;
       expect(asset.asset.status).toBe("failed");
+      await expectProblem(await list(), 409, "files_not_readable");
     });
 
     test("A version's job reports to its own job and mirrors onto the version, not the asset", { timeout: 120_000 }, async () => {
@@ -371,10 +375,16 @@ describe("Archive & Job", () => {
     test.each([
       ["a text file named .zip", () => new TextEncoder().encode("not an archive at all, only text")],
       ["a truncated zip", () => fixtureBytes("deflate.zip").slice(0, 200)],
-    ])("%s answers 200 with an empty listing", async (_, make) => {
-      const { status, body, sessionId } = await uploadFile(make(), "broken.zip", "application/zip");
-      expect(status).toBe(201);
-      expect(await listFiles(body.asset.id, sessionId ? { "X-Session-Id": sessionId } : {})).toEqual([]);
+    ])("%s cannot be listed when extraction is skipped", async (_, make) => {
+      const upload = await fetch(`${BASE}/api/v1/assets`, {
+        method: "POST",
+        headers: { "Content-Type": "application/zip", "X-Filename": "broken.zip", "X-Skip-Extraction": "true" },
+        body: new Blob([new Uint8Array(make())]),
+      });
+      expect(upload.status).toBe(201);
+      const { asset } = await upload.json() as { asset: { id: string } };
+      const headers = { "X-Session-Id": upload.headers.get("X-Session-Id")! };
+      await expectProblem(await fetch(`${BASE}/api/v1/assets/${asset.id}/files`, { headers }), 409, "files_not_readable");
     });
   });
 

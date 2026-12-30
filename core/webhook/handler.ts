@@ -19,6 +19,7 @@ import type { UrlRefusal, WebhookService } from "./service";
 
 const OFF = "Webhooks are not configured on this server";
 const NOT_FOUND = "Project or webhook not found";
+const UNAVAILABLE = "The server is busy, access could not be checked, or the host of a given url could not be looked up. The code says which";
 
 const URL_ERRORS: Record<UrlRefusal, string> = {
   refused_url: "url must be https on the default port, with a public host name that is not this server's own",
@@ -91,6 +92,7 @@ export function registerProjectWebhookRoutes(
         ...guardResponses,
         404: jsonError(NOT_FOUND),
         409: jsonError("The project has the maximum number of webhooks"),
+        503: jsonError(UNAVAILABLE),
       },
     }),
     param(idParamSchema),
@@ -102,7 +104,7 @@ export function registerProjectWebhookRoutes(
       if (created.reason === "project_gone") return notFoundResponse(c, "project_not_found");
       if (created.reason === "not_found") return notFound(c);
       if (created.reason === "too_many") return problem(c, "limit_reached", `A project can have at most ${ENDPOINTS_PER_PROJECT} webhooks`);
-      return problem(c, "webhook_url_refused", URL_ERRORS[created.reason]);
+      return urlRefusal(c, created.reason);
     },
   );
 
@@ -135,6 +137,7 @@ export function registerProjectWebhookRoutes(
         400: jsonError("Bad request"),
         ...guardResponses,
         404: jsonError(NOT_FOUND),
+        503: jsonError(UNAVAILABLE),
       },
     }),
     param(webhookParamSchema),
@@ -145,7 +148,7 @@ export function registerProjectWebhookRoutes(
       const patch = description === undefined ? rest : { ...rest, description: description || null };
       const updated = await service(c).update(id, webhookId, patch, webhookActor(c));
       if (updated.ok) return c.json({ webhook: toEndpointDto(updated.value) });
-      return updated.reason === "not_found" ? notFound(c) : problem(c, "webhook_url_refused", URL_ERRORS[updated.reason]);
+      return updated.reason === "not_found" ? notFound(c) : urlRefusal(c, updated.reason);
     },
   );
 
@@ -262,6 +265,10 @@ function notFound(c: Context<AppEnv>) {
 function noStore(c: Context<AppEnv>): Context<AppEnv> {
   c.header("Cache-Control", "no-store");
   return c;
+}
+
+function urlRefusal(c: Context<AppEnv>, reason: UrlRefusal) {
+  return problem(c, reason === "dns" ? "host_lookup_failed" : "webhook_url_refused", URL_ERRORS[reason]);
 }
 
 function manualRefusal(c: Context<AppEnv>, reason: ManualRefusal) {
