@@ -6,6 +6,7 @@ import { describe, expect, test } from "vitest";
 import { ASSET_ID, INDEX_HTML, protect, seedHosting, VERSION_ID } from "../../adapters/memory/fixture";
 import { siteFixture, SUFFIX } from "../../adapters/memory/site-fixture";
 import type { AssetVersion } from "../asset/model";
+import { expectProblem } from "../errors.testing";
 import { parseRedirects } from "../site/rules";
 import { PINNED_CACHE_CONTROL } from "./caching";
 
@@ -167,8 +168,13 @@ describe("the file list", () => {
     expect(await list(f)).toBe(manifest("index.html"));
   });
 
-  test.each(["pending", "extracting", "failed", "ready"] as const)("names nothing for a %s version without a list of its own", async (status) => {
-    expect(await list(await overwritten({ status }))).toBe("");
+  test.each([
+    ["pending", "files_not_ready"], ["extracting", "files_not_ready"],
+    ["failed", "files_not_readable"], ["ready", "files_not_readable"],
+  ] as const)("reports the missing list for a version in state %s", async (status, code) => {
+    const f = await overwritten({ status });
+    const res = await f.app.request(`/api/v1/assets/${ASSET_ID}/files`, { headers: f.auth });
+    await expectProblem(res, 409, code);
   });
 
   test("names what lies under the asset's prefix for a version extracted there, until it has its own", async () => {
