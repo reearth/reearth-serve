@@ -6,6 +6,7 @@
 import { createHash } from "node:crypto";
 import { beforeAll, describe, expect, test } from "vitest";
 import { expectProblem } from "../core/errors.testing";
+import { filenameHeader } from "../shared/filename-header";
 import { BASE, MOCK_OIDC, rewriteUrl, signToken } from "./helpers";
 
 const sha256 = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
@@ -16,7 +17,7 @@ async function upload(path: string, content: Uint8Array, filename: string, heade
     headers: {
       "Content-Type": "text/plain",
       "Content-Length": String(content.byteLength),
-      "X-Filename": filename,
+      ...filenameHeader(filename),
       ...headers,
     },
     body: content as BodyInit,

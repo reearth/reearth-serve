@@ -10,7 +10,7 @@ import type { z } from "zod";
 import { siteFixture, token } from "../../adapters/memory/site-fixture";
 import { errorXml, fakeStore } from "../../adapters/s3/fake-store";
 import { S3PresignedUrlGenerator } from "../../adapters/s3/presigned";
-import { versionStorageKey } from "../../core/asset/usecase/shared";
+import { storageKey, versionStorageKey } from "../../core/asset/usecase/shared";
 import { expectProblem } from "../../core/errors.testing";
 import { createApp } from "../../core/app";
 import type { AssetUploadResult } from "../../shared/api";
@@ -62,6 +62,29 @@ async function openSession(partCount?: number, assetId?: string): Promise<string
   expect(res.status).toBe(201);
   return ((await res.json()) as { uploadId: string }).uploadId;
 }
+
+test.each(["a\u2028b.txt", "a\u2029b.txt"])("upload sessions return working asset and version URLs for %j", async (filename) => {
+  await start("false");
+  let id = "";
+  for (const body of ["first", "next"]) {
+    const path = id ? `/api/v1/assets/${id}/uploads` : "/api/v1/assets/uploads";
+    const opened = await call("POST", path, {
+      filename, size: body.length, contentType: "text/plain", sha256: createHash("sha256").update(body).digest("hex"),
+    });
+    expect(opened.status).toBe(201);
+    const { uploadId } = await opened.json() as { uploadId: string };
+    const key = id ? versionStorageKey(id, uploadId, filename) : storageKey(uploadId, filename);
+    await runtime.deps.storage.put(key, new Blob([body]).stream(), "text/plain", body.length);
+    id ||= uploadId;
+    const result = await complete(uploadId);
+    expect(result.status).toBe(201);
+    const { url } = await result.json() as { url: string };
+    expect(new URL(url).pathname).toBe(`/files/${id}/${encodeURIComponent(filename)}`);
+    expect(await (await app.request(url)).text()).toBe(body);
+    expect((await app.request(url, { method: "HEAD" })).status).toBe(200);
+    expect((await app.request(url, { method: "OPTIONS" })).status).toBe(204);
+  }
+});
 
 /** An uploaded file whose session stays readable after it was used. */
 async function uploaded(kind: "with" | "without"): Promise<string> {

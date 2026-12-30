@@ -38,10 +38,10 @@
     "GET /api/v1/workspaces/:id/members": "workspace-role",
     "GET /files/:id": "delivery",
     "GET /files/:id/": "delivery",
-    "GET /files/:id/:path{.+}": "delivery",
+    "GET /files/:id/:path{[\\s\\S]+}": "delivery",
     "OPTIONS /files/:id": "public",
     "OPTIONS /files/:id/": "public",
-    "OPTIONS /files/:id/:path{.+}": "public",
+    "OPTIONS /files/:id/:path{[\\s\\S]+}": "public",
     "PATCH /api/v1/assets/:id": "asset-role",
     "PATCH /api/v1/assets/:id/hosts/:hostname": "asset-role",
     "PATCH /api/v1/assets/:id/versions/:versionId": "asset-role",
@@ -78,10 +78,10 @@
   "site": {
     "GET /files/:id": "delivery",
     "GET /files/:id/": "delivery",
-    "GET /files/:id/:path{.+}": "delivery",
+    "GET /files/:id/:path{[\\s\\S]+}": "delivery",
     "OPTIONS /files/:id": "public",
     "OPTIONS /files/:id/": "public",
-    "OPTIONS /files/:id/:path{.+}": "public",
+    "OPTIONS /files/:id/:path{[\\s\\S]+}": "public",
     "POST /files/:id/_serve/auth": "public"
   },
   "gcs": {

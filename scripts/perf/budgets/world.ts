@@ -1,5 +1,6 @@
 /** The data the requests run against: one small and one large case of everything a request could grow with. */
 import { gzipSync } from "node:zlib";
+import { filenameHeader } from "../../../shared/filename-header";
 import { writeZip } from "../../../adapters/memory/zip";
 import type { Ask, Reply, Server } from "./server";
 
@@ -42,7 +43,7 @@ export async function buildWorld(server: Server, { large, entries }: { large: bo
   const upload = async (name: string, body: Uint8Array, { type = "application/octet-stream", projectId = files as string | null, headers = {} as Record<string, string>, to = "" } = {}): Promise<string> => {
     const owner: Record<string, string> = projectId ? { ...alice, "X-Project-Id": projectId } : {};
     const result = await json<{ asset?: { id: string }; id?: string }>({
-      path: `/api/v1/assets${to}`, headers: { ...owner, "X-Filename": name, "Content-Type": type, ...headers }, body,
+      path: `/api/v1/assets${to}`, headers: { ...owner, ...filenameHeader(name), "Content-Type": type, ...headers }, body,
     });
     return (result.asset?.id ?? result.id)!;
   };

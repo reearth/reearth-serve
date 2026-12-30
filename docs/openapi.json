@@ -3124,7 +3124,8 @@
         "schema": {
           "type": "string"
         },
-        "description": "Filename of the uploaded file"
+        "description": "Percent-encoded UTF-8 filename. Encode spaces as %20 and literal percent signs as %25. The server decodes once and validates the resulting filename.",
+        "example": "%E6%9D%B1%E4%BA%AC.txt"
       },
       "ContentLengthHeader": {
         "name": "Content-Length",
@@ -3889,7 +3890,7 @@
           "Assets"
         ],
         "summary": "Upload a file (direct streaming)",
-        "description": "Upload a file using streaming body. Set filename via X-Filename header.",
+        "description": "Stream the file in the request body. Send its percent-encoded UTF-8 name in X-Filename.",
         "parameters": [
           {
             "$ref": "#/components/parameters/FilenameHeader"
