@@ -104,6 +104,7 @@ export function formatJob(job: Job): string {
     `Updated:   ${new Date(job.updatedAt).toISOString()}`,
   ];
   if (job.failureClass) lines.push(`Failure class: ${job.failureClass}`);
+  if (job.willRetry != null) lines.push(`Restart:   ${job.willRetry ? "the server will start it again by itself" : "the server does not promise to start it again by itself"}`);
   if (job.startedAt != null) lines.push(`Started:   ${new Date(job.startedAt).toISOString()}`);
   if (job.completedAt != null) lines.push(`Completed: ${new Date(job.completedAt).toISOString()}`);
   if (job.totalFiles) {

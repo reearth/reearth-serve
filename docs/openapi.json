@@ -1142,6 +1142,10 @@
           },
           "versionId": {
             "type": "string"
+          },
+          "willRetry": {
+            "description": "`true` means that the server will start this failed job again by itself, usually within about ten minutes. `false` means that it does not promise to. A server that does not start jobs again by itself always answers `false`. Only present on failed jobs.",
+            "type": "boolean"
           }
         },
         "required": [

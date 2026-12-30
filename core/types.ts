@@ -1,6 +1,7 @@
 import type { AtomicWrites, FileStorage, MetadataStore, VersionStore, UploadSessionStore, PresignedUrlGenerator } from "./asset/repository";
 import type { OriginalVersions } from "./asset/original-versions";
 import type { JobStore } from "./job/repository";
+import type { JobType } from "./job/model";
 import type { AuthUser, VerifiedCaller } from "./auth/types";
 import type { AuthConfig } from "./auth/middleware";
 import type { ProjectStore } from "./project/repository";
@@ -194,6 +195,8 @@ export type Deps = ContextDeps & {
   containers: ContainerLauncher;
   /** How long an extraction job may sit untouched before the cron retriggers it. */
   extractionStuckThresholdMs: number;
+  /** `CLEANUP_SCHEDULED`: the operator says that something runs the cleanup regularly, which the server cannot see. */
+  cleanupScheduled: boolean;
   limits: Limits;
   usageLedger: UsageLedger;
   compatObjectsHost: string | undefined;
@@ -219,6 +222,8 @@ export type AppEnv = {
   /** Set by the public objects host alone, for a key inside a mounted archive (ADR-019 §6). */
   Bindings: { mountedEntry?: MountedEntry | null };
   Variables: ContextDeps & {
+    /** The types of jobs that this server starts again by itself. */
+    restartedTypes: ReadonlySet<JobType>;
     caller: VerifiedCaller | null;
     directory: Tenancy;
     user: AuthUser | null;

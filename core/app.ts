@@ -11,6 +11,7 @@ import { SIGNED_URLS_PATH, signedUrlCors } from "./asset/handler/signed-urls";
 import { deliverUpstream, fileRoutes } from "./file/handler";
 import { bodyNeedsUser, limitedBody, MAX_BODY_BYTES } from "./body-limit";
 import { jobRoutes, jobInternalRoutes } from "./job/handler";
+import { restartedTypes } from "./job/retry-budget";
 import { projectRoutes } from "./project/handler";
 import { registerInternalEventRoutes } from "./event/handler";
 import { actorOf } from "./event/model";
@@ -329,6 +330,7 @@ function injectDeps(
   deps: Deps,
   opts: { deliveryHost: DeliveryHost; bearerVerifier: BearerVerifier | null },
 ): MiddlewareHandler<AppEnv> {
+  const types = restartedTypes(deps);
   return async (c, next) => {
     const user = c.get("user");
     const recording = user ? deps.recordAs(actorOf(user)) : deps;
@@ -345,6 +347,7 @@ function injectDeps(
     c.set("thumbnailQueue", deps.thumbnailQueue);
     c.set("verificationQueue", deps.verificationQueue);
     c.set("backfillQueue", deps.backfillQueue);
+    c.set("restartedTypes", types);
     c.set("integrityBackfills", deps.integrityBackfills);
     c.set("thumbnails", deps.thumbnails);
     c.set("requestLimits", deps.requestLimits);

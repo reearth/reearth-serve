@@ -140,6 +140,7 @@ function fakeDeps(overrides: Partial<Deps> = {}): Deps {
     tenancy: anonymousTenancy,
     containers: strictFake("containers"),
     extractionStuckThresholdMs: 1000,
+    cleanupScheduled: false,
     limits: { subrequestBudget: 700 },
     backfillSettings: { enabled: false, batchSize: 0 },
     originalVersions: { mode: "off", store: {} as never },
