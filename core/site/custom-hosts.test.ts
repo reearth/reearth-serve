@@ -232,8 +232,8 @@ describe("a domain another project claimed", () => {
     const current = await siteHosts.find(CUSTOM);
     const records = await dns.lookupTxt(VERIFY_RECORD);
     vi.spyOn(dns, "lookupTxt").mockImplementationOnce(async () => {
-      if (change === "verified") await siteHosts.update(CUSTOM, ASSET_ID, { verifiedAt: 7 });
-      if (change === "released") await siteHosts.release(CUSTOM, ASSET_ID, 8);
+      if (change === "verified") await siteHosts.update(current!, { verifiedAt: 7 });
+      if (change === "released") await siteHosts.release(current!, 8);
       if (target === "deleted") metadata.assets.delete(OTHER_ASSET);
       return records;
     });
@@ -313,6 +313,18 @@ describe("a domain another project claimed", () => {
     expect((await app.request(...onHost(CUSTOM))).status).toBe(404);
     expect((await release()).status).toBe(204);
     expect((await app.request(...onHost(CUSTOM))).status).toBe(404);
+  });
+
+  test("a TXT check belongs to one claim even on the same asset", async () => {
+    const { app, auth, claimed, customHostnames, dns, release, siteHosts } = await contested();
+    vi.spyOn(dns, "lookupTxt").mockImplementationOnce(async () => {
+      expect((await release()).status).toBe(204);
+      expect((await claim(app, auth, CUSTOM)).status).toBe(201);
+      return [claimed.verification!.value];
+    });
+    expect((await verify(app, auth)).status).toBe(404);
+    expect(siteHosts.hosts.get(CUSTOM)?.verifiedAt).toBeNull();
+    expect(customHostnames.provisioned).toEqual([]);
   });
 
   test("asks for no certificate when the claim was replaced during the check", async () => {
@@ -660,6 +672,21 @@ describe("the single-row GET", () => {
     // Active is final: the provisioner is not asked again.
     pending.failure = new Error("must not be called");
     expect((await show(f.app, f.auth)).status).toBe(200);
+  });
+
+  test("a certificate status read for a previous claim returns 404", async () => {
+    const pending = new MemoryCustomHostnames("pending");
+    const f = await siteFixture({ deps: { customHostnames: pending } });
+    const claimed = await (await claim(f.app, f.auth, CUSTOM)).json() as ClaimBody;
+    f.dns.set(claimed.verification!.record, claimed.verification!.value);
+    await verify(f.app, f.auth);
+    vi.spyOn(pending, "status").mockImplementationOnce(async () => {
+      const old = f.siteHosts.hosts.get(CUSTOM)!;
+      f.siteHosts.hosts.set(CUSTOM, { ...old, createdAt: old.createdAt + 1 });
+      return { status: "active" };
+    });
+    expect((await show(f.app, f.auth)).status).toBe(404);
+    expect(f.siteHosts.hosts.get(CUSTOM)?.certificateStatus).toBe("pending");
   });
 
   test("a name is shown too, with nothing to verify", async () => {

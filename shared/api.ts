@@ -384,7 +384,7 @@ export const certificateStatusSchema = z.enum(["pending", "active"]);
  */
 export const siteHostSchema = component("SiteHost", z.object({
   hostname: z.string(),
-  /** Null once the name has been released and is living out its cooldown. */
+  /** Null once the name has been released. */
   assetId: z.string().nullable(),
   projectId: z.string(),
   kind: responseEnum(siteHostKindSchema, "SiteHostKindValue"),

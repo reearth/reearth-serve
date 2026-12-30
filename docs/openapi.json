@@ -4792,7 +4792,7 @@
           "Assets"
         ],
         "summary": "Claim a site host for an asset",
-        "description": "Claims a name (ADR-013 B2) or registers a custom domain (B5). For `subdomain`, `hostname` may be the bare label or the full host. For `custom` it is the whole hostname the customer owns; the response carries the TXT record to publish and the CNAME target, and the host does not resolve until `POST …/verify` passes. A domain that another project claimed but did not verify can be claimed once this project's TXT record is published. Until then the 409 names that record. Project archive assets only; editor or above; 20 active names per project.",
+        "description": "Claims a name (ADR-013 B2) or registers a custom domain (B5). For `subdomain`, `hostname` may be the bare label or the full host. Only the same project can reclaim a released subdomain. For `custom` it is the whole hostname the customer owns; the response carries the TXT record to publish and the CNAME target, and the host does not resolve until `POST …/verify` passes. A domain that another project claimed but did not verify can be claimed once this project's TXT record is published. Until then the 409 names that record. Project archive assets only; editor or above; 20 active names per project. A new subdomain requires fewer than 100 released subdomains and fewer than 20 active hosts. Reclaiming moves a released subdomain to active. Releasing it does the reverse. At 119 subdomains in total, an operator must free at least one before the project can claim a new name.",
         "responses": {
           "201": {
             "description": "Host claimed",
@@ -4805,7 +4805,7 @@
             }
           },
           "400": {
-            "description": "Invalid or reserved name, or the asset is not an archive in a project. Invalid field, header or parameter (`invalid_request`). Malformed JSON (`invalid_json`). The request body ended early (`body_incomplete`).",
+            "description": "Name invalid (`name_invalid`) or reserved (`name_reserved`), or the asset is not an archive (`asset_not_archive`) or has no project (`asset_without_project`). Invalid field, header or parameter (`invalid_request`). Malformed JSON (`invalid_json`). The request body ended early (`body_incomplete`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4827,7 +4827,7 @@
             "$ref": "#/components/responses/BodyTimeout"
           },
           "409": {
-            "description": "Name taken, on cooldown, or project name limit reached",
+            "description": "Name taken, custom domain on cooldown, or project name limit reached",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4945,7 +4945,7 @@
             }
           },
           "400": {
-            "description": "Neither field was given, or previews were asked for on a custom domain. Invalid field, header or parameter (`invalid_request`). Malformed JSON (`invalid_json`). The request body ended early (`body_incomplete`).",
+            "description": "Neither field was given, or previews were asked for on a custom domain (`previews_unavailable`). Invalid field, header or parameter (`invalid_request`). Malformed JSON (`invalid_json`). The request body ended early (`body_incomplete`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5014,7 +5014,7 @@
           "Assets"
         ],
         "summary": "Release a site host",
-        "description": "Releases the name (ADR-013 B3). The host answers 410 for 30 days and the name cannot be claimed again until that cooldown ends. A custom domain that was never verified has no cooldown.",
+        "description": "A released subdomain answers 410 until the same project claims it again. A verified custom domain is held for 30 days. An unverified one is free immediately.",
         "responses": {
           "204": {
             "description": "Host released"
@@ -6300,6 +6300,7 @@
           "Projects"
         ],
         "summary": "List site hosts of a project",
+        "description": "By default, lists active hosts. Set released=true for held subdomains and verified custom domains released in the last 30 days, newest release first.",
         "responses": {
           "200": {
             "description": "Hosts in the project",
@@ -6312,7 +6313,14 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "description": "Invalid released filter. Invalid field, header or parameter (`invalid_request`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6333,6 +6341,17 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/Id"
+          },
+          {
+            "in": "query",
+            "name": "released",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
           }
         ],
         "security": [

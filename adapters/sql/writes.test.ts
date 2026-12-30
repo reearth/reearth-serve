@@ -444,7 +444,7 @@ describe("SqlAtomicWrites.deleteAsset", () => {
     await f.hosts.insert(siteHost({}));
     await f.hosts.insert(siteHost({ hostname: "maps.example.com", kind: "custom", verifiedAt: 1500 }));
     await f.hosts.insert(siteHost({ hostname: "old.serve.example.test" }));
-    await f.hosts.release("old.serve.example.test", "a1", 100);
+    await f.hosts.release(siteHost({ hostname: "old.serve.example.test" }), 100);
     await f.hosts.insert(siteHost({ hostname: "other.serve.example.test", assetId: "a2" }));
 
     const { releasedSiteHosts } = await f.writes.deleteAsset({ asset, cleanupPrefix: "assets/a1/", releasedAt: 9000 });
@@ -452,7 +452,8 @@ describe("SqlAtomicWrites.deleteAsset", () => {
     expect(releasedSiteHosts.map((h) => h.hostname).sort()).toEqual(["map.serve.example.test", "maps.example.com"]);
     expect(releasedSiteHosts.find((h) => h.kind === "custom")).toMatchObject({ verifiedAt: 1500, releasedAt: 9000, assetId: null });
     expect(await f.hosts.find("map.serve.example.test")).toMatchObject({ releasedAt: 9000, assetId: null });
-    // An earlier release keeps its own cooldown; another asset's name is untouched.
+    expect(await f.hosts.purgeCustomDomainsBefore(10000, 100)).toEqual(["maps.example.com"]);
+    expect(await f.hosts.find("map.serve.example.test")).toMatchObject({ projectId: "p1", releasedAt: 9000 });
     expect((await f.hosts.find("old.serve.example.test"))?.releasedAt).toBe(100);
     expect(await f.hosts.find("other.serve.example.test")).toMatchObject({ releasedAt: null, assetId: "a2" });
   });

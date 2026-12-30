@@ -1,0 +1,7 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Synthetic compatibility cases"
+paths = ['''^e2e/compatibility\.ndjson$''']
+targetRules = ["generic-api-key", "jwt"]
