@@ -1,0 +1,4 @@
+fail-on: ERR
+severity-levels: oasdiff-levels.txt
+deprecation-days-stable: 731
+allow-external-refs: false

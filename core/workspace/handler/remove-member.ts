@@ -1,10 +1,10 @@
+import { notFoundResponse, problem } from "../../errors";
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
-import { validator as zValidator } from "hono-openapi";
+import { param } from "../../request";
 import type { AppEnv } from "../../types";
 import { accessCtx, authorizeWorkspace, deniedResponse } from "../../auth/access";
 import { canManageRole } from "../../auth/permissions";
-import { removeMember } from "../../member/usecase";
 import { requireTenancyAdmin } from "../../tenancy/middleware";
 import { workspaceMemberParamSchema } from "../../../shared/openapi";
 import { jsonError } from "../../openapi";
@@ -16,47 +16,43 @@ export function registerRemoveMemberRoute(app: Hono<AppEnv>) {
       summary: "Remove member from workspace",
       responses: {
         204: { description: "Member removed" },
-        400: jsonError("Bad request"),
         401: jsonError("Authentication required"),
         403: jsonError("Forbidden"),
-        404: jsonError("Member not found"),
-        405: jsonError("Members are managed by an external directory"),
+        404: jsonError("Workspace or member not found"),
+        405: jsonError("Members are managed by an external directory, or the caller is a service client"),
+        409: jsonError("The last owner must remain, or the membership changed meanwhile"),
       },
     }),
-    zValidator("param", workspaceMemberParamSchema),
+    param(workspaceMemberParamSchema),
     async (c) => {
-      const admin = requireTenancyAdmin(c);
+      const admin = requireTenancyAdmin(c, "");
       if (admin instanceof Response) return admin;
 
       const user = c.get("user");
       if (!user) {
-        return c.json({ error: "Authentication required" }, 401);
+        return problem(c, "authentication_required", "Authentication required");
       }
 
       const members = admin.members;
       const { id: workspaceId, userId: targetUserId } = c.req.valid("param");
 
       const access = await authorizeWorkspace(accessCtx(c), workspaceId, "manage_members");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Workspace not found", forbiddenAs: 403 });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "workspace_not_found", forbiddenAs: 403 });
       const self = access.value;
 
       const target = await members.find(workspaceId, targetUserId);
       if (!target) {
-        return c.json({ error: "Member not found" }, 404);
+        return notFoundResponse(c, "member_not_found");
       }
       if (!canManageRole(self.role, target.role)) {
-        return c.json({ error: "Forbidden" }, 403);
+        return problem(c, "permission_denied", "Forbidden");
       }
 
-      try {
-        const removed = await removeMember(members, workspaceId, targetUserId);
-        if (!removed) {
-          return c.json({ error: "Member not found" }, 404);
-        }
-        return c.body(null, 204);
-      } catch (e) {
-        return c.json({ error: (e as Error).message }, 400);
-      }
+      const result = await members.remove(target, self);
+      if (result === "not_found") return notFoundResponse(c, "member_not_found");
+      if (result === "last_owner") return problem(c, "last_owner", "Cannot remove the last owner");
+      if (result === "changed") return problem(c, "concurrent_change", "The membership changed meanwhile. Try again.");
+      return c.body(null, 204);
     },
   );
 }

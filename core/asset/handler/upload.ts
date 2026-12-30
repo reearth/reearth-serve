@@ -1,3 +1,4 @@
+import { notFoundResponse, problem } from "../../errors";
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import type { AppEnv } from "../../types";
@@ -10,7 +11,7 @@ import { assetUploadResultExamples } from "../../openapi-examples";
 import { uploadResultResponseSchema } from "../../../shared/openapi";
 import { BLOB_UNAVAILABLE_MESSAGE } from "../../blob/usecase";
 import { uploadErrorResponse } from "./errors";
-import { contentEncodingHeaderParam, contentLengthHeaderParam, contentSha256HeaderParam, filenameHeaderParam, jsonError, jsonResponse, originalSizeHeaderParam, projectIdHeaderParam, skipExtractionHeaderParam } from "../../openapi";
+import { contentEncodingHeaderParam, contentLengthHeaderParam, contentSha256HeaderParam, filenameHeaderParam, jsonError, jsonResponse, originalSizeHeaderParam, projectIdHeaderParam, skipExtractionHeaderParam, uploadCapacityDescription } from "../../openapi";
 
 export function registerUploadRoute(app: Hono<AppEnv>) {
   app.post("/",
@@ -34,11 +35,11 @@ export function registerUploadRoute(app: Hono<AppEnv>) {
       },
       responses: {
         201: jsonResponse("Upload result", uploadResultResponseSchema, assetUploadResultExamples),
-        400: jsonError("Bad request (missing/invalid headers, or X-Project-Id missing for an authenticated caller)"),
+        400: jsonError("Invalid headers or body (`invalid_request`), missing X-Project-Id (`project_required`), wrong body length (`content_length_mismatch`), or invalid gzip data (`not_gzip`)"),
         401: jsonError("Anonymous upload disabled, or invalid token / session ID"),
         404: jsonError("Project not found"),
         409: jsonError(`${BLOB_UNAVAILABLE_MESSAGE} (\`code: blob_unavailable\`)`),
-        413: jsonError("Upload exceeds storage capacity or a storage quota"),
+        413: jsonError(uploadCapacityDescription),
         422: jsonError("Declared SHA-256 does not match the uploaded bytes; nothing was stored"),
       },
     }),
@@ -52,7 +53,7 @@ export function registerUploadRoute(app: Hono<AppEnv>) {
     const baseUrl = c.get("baseUrl");
 
     const parsed = parseDirectUploadHeaders(c);
-    if (!parsed.ok) return c.json({ error: parsed.error }, 400);
+    if (parsed instanceof Response) return parsed;
     const { filename, size, sha256, body } = parsed;
 
     const contentType = c.req.header("Content-Type");
@@ -66,7 +67,7 @@ export function registerUploadRoute(app: Hono<AppEnv>) {
 
     const projectResult = await resolveUploadProject(c);
     if (!projectResult.ok) {
-      return c.json({ error: projectResult.error }, projectResult.status);
+      return problem(c, projectResult.code, projectResult.detail);
     }
     const { project } = projectResult;
     const sessionId = await c.get("startSession")();
@@ -86,12 +87,12 @@ export function registerUploadRoute(app: Hono<AppEnv>) {
 
       return c.json(toUploadResponse(result), 201);
     } catch (e) {
-      if (e instanceof ProjectGone) return c.json({ error: "Project not found" }, 404);
+      if (e instanceof ProjectGone) return notFoundResponse(c, "project_not_found");
       const known = uploadErrorResponse(e);
-      if (known) return c.json(known.body, known.status);
+      if (known) return problem(c, known.code, known.detail);
       const msg = e instanceof Error ? e.message : String(e);
       if (msg.includes("exceeds storage capacity")) {
-        return c.json({ error: "Upload exceeds storage capacity" }, 413);
+        return problem(c, "storage_capacity_exceeded", "Upload exceeds storage capacity");
       }
       // "declared Content-Length" is what a FileStorage adapter says when the
       // body does not match the header; "FixedLengthStream" is R2's own
@@ -101,7 +102,7 @@ export function registerUploadRoute(app: Hono<AppEnv>) {
         msg.includes("exceeds") ||
         msg.includes("FixedLengthStream")
       ) {
-        return c.json({ error: "Request body exceeds declared Content-Length" }, 400);
+        return problem(c, "content_length_mismatch", "Request body does not match the declared Content-Length");
       }
       throw e;
     }

@@ -1,9 +1,11 @@
+import { requestError } from "../errors";
 import { createMiddleware } from "hono/factory";
 import { jwtVerify, type JWTPayload, type JWTVerifyGetKey, type JSONWebKeySet } from "jose";
 import type { AppEnv } from "../types";
-import { BearerCredential, type CallerEmail, type VerifiedCaller } from "./types";
+import { BearerCredential, type CallerEmail, type ServiceClient, type ServiceClients, type VerifiedCaller } from "./types";
 import type { KeyValue } from "../kv/port";
 import { resolveJWKS } from "./jwks";
+import { holderOf } from "./service-clients";
 
 export { resolveJWKS, resetJWKSCache } from "./jwks";
 
@@ -21,6 +23,7 @@ export interface AuthConfig {
   jwksCacheTtlSeconds?: number;
   /** Keeps a key refresh running after its request ends (Workers). */
   waitUntil?: (work: Promise<unknown>) => void;
+  serviceClients?: ServiceClients;
   /** Override JWKS resolution (for testing) */
   jwks?: JWTVerifyGetKey;
 }
@@ -39,12 +42,16 @@ async function verify(token: string, config: AuthConfig & { issuer: string }): P
       requiredClaims: ["exp"],
       ...(config.audience && { audience: config.audience }),
     });
-    if (typeof payload.sub !== "string" || payload.sub === "") return { ok: false, reason: "no_subject" };
+    const { sub } = payload;
+    if (typeof sub !== "string" || sub === "") return { ok: false, reason: "no_subject" };
+    const holder = holderOf({ ...payload, sub }, config.serviceClients ?? new Map());
+    if (holder.kind === "refused") return { ok: false, reason: "invalid" };
+    if (holder.kind === "service") return { ok: true, caller: holder };
     return {
       ok: true,
       caller: {
         kind: "user",
-        sub: payload.sub,
+        sub,
         email: emailOf(payload),
         name: typeof payload.name === "string" ? payload.name : undefined,
         credential: new BearerCredential(token),
@@ -96,12 +103,12 @@ export function authMiddleware(config: AuthConfig) {
 
     const match = authHeader.match(/^Bearer\s+(.+)$/i);
     if (!match) {
-      return c.json({ error: "Invalid Authorization header format. Expected: Bearer <token>" }, 401);
+      return requestError(c, "invalid_token", "Invalid Authorization header format. Expected: Bearer <token>");
     }
 
     const result = await verify(match[1], { ...config, issuer });
     if (!result.ok) {
-      return c.json({ error: result.reason === "no_subject" ? "Token has no subject" : "Invalid or expired token" }, 401);
+      return requestError(c, "invalid_token", result.reason === "no_subject" ? "Token has no subject" : "Invalid or expired token");
     }
     c.set("caller", result.caller);
     return next();
@@ -109,8 +116,9 @@ export function authMiddleware(config: AuthConfig) {
 }
 
 if (import.meta.vitest) {
-  const { test, expect, beforeAll, beforeEach, vi } = import.meta.vitest;
+  const { test, expect, describe, beforeAll, beforeEach, vi } = import.meta.vitest;
   const { Hono } = await import("hono");
+  const { withDetail } = await import("../errors.testing");
   const { generateKeyPair, SignJWT, exportJWK, createLocalJWKSet } = await import("jose");
   const { resetJWKSCache } = await import("./jwks");
 
@@ -221,15 +229,15 @@ if (import.meta.vitest) {
       .setProtectedHeader({ alg: "RS256", kid: "test-key" })
       .setIssuer(TEST_ISSUER).setExpirationTime("1h").sign(privateKey);
     const caller = await verifyAccessToken(token, { issuer: TEST_ISSUER, jwks: localJWKS });
-    expect(caller?.sub).toBe("user-1");
-    expect(caller?.email).toEqual(email);
+    expect(caller).toMatchObject({ kind: "user", sub: "user-1" });
+    expect(caller).toHaveProperty("email", email);
   });
 
   test("a name that is not a string is dropped", async () => {
     const token = await new SignJWT({ sub: "user-1", name: { first: "A" } })
       .setProtectedHeader({ alg: "RS256", kid: "test-key" })
       .setIssuer(TEST_ISSUER).setExpirationTime("1h").sign(privateKey);
-    expect((await verifyAccessToken(token, { issuer: TEST_ISSUER, jwks: localJWKS }))?.name).toBeUndefined();
+    expect(await verifyAccessToken(token, { issuer: TEST_ISSUER, jwks: localJWKS })).toHaveProperty("name", undefined);
   });
 
   test("expired token → 401", async () => {
@@ -310,11 +318,66 @@ if (import.meta.vitest) {
     const noSub = await new SignJWT({})
       .setProtectedHeader({ alg: "RS256", kid: "test-key" })
       .setIssuer(TEST_ISSUER).setExpirationTime("1h").sign(privateKey);
+    for (const authorization of [`Bearer ${noSub}`, "Bearer nope", "Basic abc"]) {
+      const res = await app.request("/api/v1/me", { headers: { Authorization: authorization } });
+      expect(res.status).toBe(401);
+      const body = await res.json();
+      expect(body).toEqual(withDetail(expect.any(String), res.status));
+      expect(body).toHaveProperty("code", "invalid_token");
+    }
     const bodyOf = async (authorization: string) =>
       (await app.request("/test", { headers: { Authorization: authorization } })).json();
     expect(await bodyOf(`Bearer ${noSub}`)).toEqual({ error: "Token has no subject" });
     expect(await bodyOf("Bearer nope")).toEqual({ error: "Invalid or expired token" });
     expect(await bodyOf("Basic abc")).toEqual({ error: "Invalid Authorization header format. Expected: Bearer <token>" });
+  });
+
+  describe("a deployment that lists service clients", () => {
+    const client: ServiceClient = { id: "svc-a", sub: "svc-a@clients", workspaces: ["ws1"], role: "editor" };
+    const config = () => ({ issuer: TEST_ISSUER, jwks: localJWKS, serviceClients: new Map([[client.id, client]]) });
+    const sign = (claims: Record<string, unknown>) => new SignJWT(claims)
+      .setProtectedHeader({ alg: "RS256", kid: "test-key" })
+      .setIssuer(TEST_ISSUER).setExpirationTime("1h").sign(privateKey);
+
+    test.each<[string, Record<string, unknown>]>([
+      ["azp", { sub: "svc-a@clients", azp: "svc-a" }],
+      ["client_id, without azp", { sub: "svc-a@clients", client_id: "svc-a" }],
+      ["azp, with another client_id", { sub: "svc-a@clients", azp: "svc-a", client_id: "web" }],
+    ])("a token that names a listed client in %s is that client's", async (_, claims) => {
+      expect(await verifyAccessToken(await sign(claims), config())).toEqual({ kind: "service", client });
+    });
+
+    test.each<[string, Record<string, unknown>]>([
+      ["names no client", { sub: "user-1" }],
+      ["names a client that is not listed", { sub: "user-1", azp: "web" }],
+      ["names a listed client only in client_id, beside azp", { sub: "user-1", azp: "web", client_id: "svc-a" }],
+      ["names what every object has", { sub: "user-1", azp: "constructor" }],
+      ["has the listed client's subject, from another client", { sub: "svc-a@clients", azp: "web" }],
+    ])("a token that %s is a user's", async (_, claims) => {
+      expect(await verifyAccessToken(await sign(claims), config())).toMatchObject({ kind: "user", sub: claims.sub });
+    });
+
+    test.each<[string, Record<string, unknown>]>([
+      ["a person's token from a listed client", { sub: "user-1", azp: "svc-a" }],
+      ["an azp that is a list", { sub: "svc-a@clients", azp: ["svc-a"] }],
+      ["an azp that is null, beside a listed client_id", { sub: "svc-a@clients", azp: null, client_id: "svc-a" }],
+      ["a client_id that is a number", { sub: "user-1", client_id: 1 }],
+      ["a subject in the form of a service's user id", { sub: "service:svc-a", azp: "web" }],
+    ])("%s is refused", async (_, claims) => {
+      const token = await sign(claims);
+      expect(await verifyAccessToken(token, config())).toBeNull();
+      const res = await createTestApp(config()).request("/test", { headers: { Authorization: `Bearer ${token}` } });
+      expect(res.status).toBe(401);
+      expect(await res.json()).toEqual({ error: "Invalid or expired token" });
+    });
+
+    test("without the setting the same tokens are users' tokens", async () => {
+      for (const claims of [{ sub: "svc-a@clients", azp: "svc-a" }, { sub: "user-1", azp: ["svc-a"] }, { sub: "service:svc-a" }]) {
+        for (const serviceClients of [undefined, new Map<string, ServiceClient>()]) {
+          expect(await verifyAccessToken(await sign(claims), { ...config(), serviceClients })).toMatchObject({ kind: "user", sub: claims.sub });
+        }
+      }
+    });
   });
 
   test("verifyAccessToken returns the caller for a valid token and null for anything else", async () => {

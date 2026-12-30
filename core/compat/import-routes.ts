@@ -1,5 +1,7 @@
+import { invalidField, notFoundResponse, problem } from "../errors";
 import type { Context, Hono } from "hono";
-import { describeRoute, validator as zValidator } from "hono-openapi";
+import { describeRoute } from "hono-openapi";
+import { param, jsonBody } from "../request";
 import { compatBucketParamSchema, compatImportSummarySchema, queueCompatImportsBodySchema } from "../../shared/compat";
 import { accessCtx, authorizeProject, deniedResponse } from "../auth/access";
 import { jsonError, jsonResponse } from "../openapi";
@@ -9,12 +11,12 @@ import { parseBucketName, parseObjectKey, type CompatBucket, type ObjectKey } fr
 const LISTED_FAILURES = 100;
 
 async function administered(c: Context<AppEnv>, id: string, rawBucket: string): Promise<CompatBucket | Response> {
-  if (!c.get("user")) return c.json({ error: "Authentication required" }, 401);
+  if (!c.get("user")) return problem(c, "authentication_required", "Authentication required");
   const access = await authorizeProject(accessCtx(c), id, "manage_compat");
-  if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found", forbiddenAs: 403 });
+  if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found", forbiddenAs: 403 });
   const name = parseBucketName(rawBucket);
   const bucket = name ? await c.get("compat").findBucket(name) : null;
-  return bucket?.projectId === access.value.id ? bucket : c.json({ error: "Bucket not found" }, 404);
+  return bucket?.projectId === access.value.id ? bucket : notFoundResponse(c, "bucket_not_found");
 }
 
 export function registerImportRoutes(app: Hono<AppEnv>) {
@@ -30,7 +32,7 @@ export function registerImportRoutes(app: Hono<AppEnv>) {
         404: jsonError("Project or bucket not found"),
       },
     }),
-    zValidator("param", compatBucketParamSchema),
+    param(compatBucketParamSchema),
     async (c) => {
       const { id, bucket: raw } = c.req.valid("param");
       const bucket = await administered(c, id, raw);
@@ -55,16 +57,16 @@ export function registerImportRoutes(app: Hono<AppEnv>) {
         409: jsonError("The bucket has no upstream"),
       },
     }),
-    zValidator("param", compatBucketParamSchema),
-    zValidator("json", queueCompatImportsBodySchema),
+    param(compatBucketParamSchema),
+    jsonBody(queueCompatImportsBodySchema),
     async (c) => {
       const { id, bucket: raw } = c.req.valid("param");
       const bucket = await administered(c, id, raw);
       if (bucket instanceof Response) return bucket;
       const keys = c.req.valid("json").keys.map(parseObjectKey);
-      if (keys.some((key) => key === null)) return c.json({ error: "Invalid object key" }, 400);
+      if (keys.some((key) => key === null)) return invalidField(c, "keys", "Invalid object key");
       if (bucket.upstream === null || !c.get("compatUpstreams")?.find(bucket.upstream, bucket.projectId)) {
-        return c.json({ error: "The bucket has no upstream" }, 409);
+        return problem(c, "bucket_without_upstream", "The bucket has no upstream");
       }
       const { imports } = c.get("compat");
       await imports.enqueue(bucket.name, [...new Set(keys as ObjectKey[])], Date.now(), true);

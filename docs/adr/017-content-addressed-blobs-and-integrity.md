@@ -26,10 +26,8 @@ objects) are linked today by **naming convention only**:
 | Order of writes | **Bytes first, ledger second** — `storage.put` then one atomic `createAsset` (asset row, job row, usage counters); presigned: complete multipart → `head` → `createAsset`. If the ledger write fails the object is deleted in compensation |
 | Orphans | Cleanup is driven from the ledger (expired assets, `cleanup_pending` prefixes). An object with no row is not swept |
 
-The one hash in the system is the CLI's `file sync`, which compares a local
-MD5 with the store's ETag to skip unchanged files — a transfer optimisation,
-not a statement about the ledger, and one that falls back to size
-comparison because a multipart ETag is not an MD5.
+Before the ledger recorded hashes, `file sync` compared a local MD5 with
+the store's ETag to skip unchanged files. A multipart ETag is not an MD5.
 
 Two things now want more than a convention. ADR-015 names derived
 artifacts by *input hash × processor hash*, which needs an input hash to
@@ -207,9 +205,10 @@ shows it to the uploader**. The time an upload takes can (see below).
   tag the store gave a presigned upload is recorded on the row
   (`store_etag` on an asset, in `meta` on a version), and after a switch to a blob the row's `ETag`, its listed
   `hash` and the tags of zip entries read in place are still built from it.
-  Using the SHA-256 instead was rejected: released versions of the CLI compare
-  only sizes when they do not know a listing's hash scheme, so `file sync`
-  would miss a changed file of the same size.
+  Older clients compare only sizes when they do not recognize the hash
+  scheme, so replacing the tag with a SHA-256 would make them miss changes
+  of the same size. A missing or unknown `hash` triggers a download
+  only when the current CLI cannot use a verified SHA-256.
 - **No text names the key.** A job's error can quote the store's client or the
   extractor's log. The extractor and the verifier take the key out of every
   error before they cut, save or report it.
@@ -288,7 +287,8 @@ uses. Five rules hold at every moment:
    more after it was sent, by its own clock. Otherwise one that is executed a
    second time after the sweep would bring the key back without its object.
 2. `ready` means that the bytes are stored and their hash is confirmed. A
-   reservation is `uploading`.
+   reservation is `uploading`. One that was cancelled or refused while
+   its URL still works is `cancelled`: no row can use it, and the sweep treats it alike.
 3. A row takes its bytes only from its own upload's `uploading` reservation
    or from a `ready` blob. The check is part of the batch that writes the row;
    when it fails, nothing of the batch is written.
@@ -304,6 +304,7 @@ uses. Five rules hold at every moment:
      │                                                              ▲
      ├── classic row written ──▶ (no record)                        │
      ├── given up, shared or adopted ──▶ retired ───────────────────┤
+     ├── cancelled while its URL works ──▶ cancelled ───────────────┤
      └── never finished ────────────────────────────────────────────┘
 ```
 
@@ -325,24 +326,45 @@ otherwise have the sweep delete an object in use.
 - **A session** records its key before the client gets any URL, and its grace
   period starts when the last URL expires. That time is taken from the
   lifetime the URLs are signed with. One completion uses the reservation up.
-  Another one that runs at the same time gets the same answer, and usage and
-  references are counted once. One that comes after the asset was deleted is
-  refused, also when the client has stored the object again.
+  A concurrent completion returns the version or the current asset if the
+  caller still has permission. Usage and references are counted once.
+  A completion after deletion is refused even if the client stored the object again.
 - **Who may complete a session.** A project's session needs the permission to
   create assets in it, checked again at completion. An anonymous one needs the
   anonymous session that started it. The upload ID is random and not
   published, but it is part of every upload URL, so knowing it is not taken as
   proof of who the caller is. A logged-in caller has no anonymous session and
   is refused.
+  For a new asset the upload ID becomes its ID.
+  A repeat returns the asset only to a caller who can still create and read
+  it. A rejected part list (`400 invalid_parts`) leaves the session and
+  reservation open for a corrected list.
 - **Deleting an asset** retires its classic key in the same batch, with a
   grace period that starts no earlier than the last possible expiry of a URL
-  for it. Until then a client can still put an object there. The classic keys of
-  its versions are retired the same way, except those of versions older than
-  two days: a write that began before the URL expired has had a day to end.
+  for it, an hour after the upload began. Until then a client can still put an
+  object there. The URLs of an upload in parts can live longer, but write
+  nothing once the parts are joined. The classic keys of its versions are
+  retired the same way, except those of versions older than 25 hours: a write
+  that began before the URL expired has had a day to end.
   Deleting a version from 1 on at a classic key retires it too, with the same
   start of the grace period, and so does deleting version 0 (ADR-005). The
   sweep spares the key of an asset row that has no blob, except when version 0
   of that asset was deleted.
+- **An object that arrives after the delete** is not counted by any quota
+  (ADR-004), so it does not wait for the sweep. The cleanup deletes the object
+  from an hour after the URL expired (`deleteResent`), and keeps the record for
+  the sweep, which takes what a very slow write brings in later. When the URL
+  expired is worked out from the row: an hour after its `createdAt`, which for a
+  version is its completion. A key is done after one delete that worked, and a
+  key that was retired after its URL had expired by then is not looked at. A
+  run takes up to 50 keys in no fixed order, so keys that the store refuses do
+  not hold up the others, but a long list takes several runs. Keys whose row is
+  there are skipped, also when that row has a blob by now: a reader may still
+  have the object open.
+- **URLs signed by an older release** can live up to 24 hours for a single upload
+  with a declared size above 7 GiB. For a day after the upgrade, what arrives
+  through one after the look above is left to the sweep, and a write that ends
+  after the sweep leaves an object without a record.
 - **A failed row write** does not delete anything, because the write may have
   been applied or may still arrive. The upload gives its keys up instead: the
   ledger refuses while the row exists, and once the keys are given up the row
@@ -358,9 +380,9 @@ otherwise have the sweep delete an object in use.
   died) records the index in the same batch, for a later round or run to delete.
   Only these two do so. A zip whose row moved to a blob is `retired` as well,
   and that row still reads its index.
-- **A session whose hash turns out wrong, or whose object is labelled gzip and
-  is not**, is given up in the same way, and
-  the sweep deletes the object. A multipart upload is not finished once its
+- **A session whose hash or size turns out wrong, or whose object is labelled
+  gzip and is not**, ends like a cancelled one (see "Implementation status"),
+  and no row can use its key from then on. A multipart upload is not finished once its
   session has expired, because its reservation may be gone.
 - **A rejected verification, an expired asset and a deleted version** remove
   rows first, with the prefix of their files queued for cleanup in the same
@@ -391,7 +413,9 @@ longer match. No other row is affected, because a classic key is never shared.
 still has the tag recorded at completion, if one was recorded, so it does not
 send the old hash with the new bytes. The check is as strong as the store's
 entity tag, which for a single `PUT` is usually an MD5. The API still lists the row as `verified`
-with the hash of the bytes that were checked.
+with the hash of the bytes that were checked. For a single file that has not
+moved to a shared blob, the file list omits `sha256` and `integrity` when the
+object's tag differs from the one recorded at completion.
 
 **Sessions created before reservations existed** carry no mark for one and
 are completed under a weaker check: a create never replaces an existing asset
@@ -469,6 +493,9 @@ It does not know the ledger, however:
 - The same slower reads are left when it completes a session that this release
   was refusing at the same moment: the sweep keeps the zip that the new row
   uses, and deletes the index that was given up with it.
+  An upload in parts has no file left when its row is written between the end
+  of the refused or cancelled upload and the delete of its file, which follow
+  each other at once. A row that is there before keeps its file.
 - A completion by one release that overlaps a completion and a deletion by
   the other can write the row again after its bytes are gone. Two
   overlapping completions can count usage twice. Two instances of the
@@ -615,17 +642,18 @@ before; there is no `blobs/` layer yet.
   every store does. Completion therefore
   trusts only what the store itself reports: when `head` returns a SHA-256
   for the object (R2 `checksums.sha256`), the row is `verified` (a
-  different hash from the declared one is answered with 422 and the object is
-  left to the sweep);
+  different hash from the declared one is answered with 422);
   when it does not, the declared hash is recorded as `pending`, or not at
   all while storage by hash is off (§7).
 - Presigned uploads of any kind: a presigned URL does not limit how much a
   client stores under it, so completion compares the stored size with the
-  declared one. A larger object is answered with 422 and left to the sweep,
-  like a mismatch, and the session stays spent: until its URL expires, a retry
-  gets the same answer. The declared size of an upload labelled gzip is the
-  size before compression, so there the object may be a seventh and 1 KiB
-  larger than declared.
+  declared one. A larger object is answered with 422, like a mismatch. The
+  declared size of an upload labelled gzip is the size before compression, so
+  there the object may be a seventh and 1 KiB larger than declared.
+- A completion that refuses the object ends the upload as a cancel does
+  (ADR-004). An object that came in parts is deleted at once. A single one goes
+  with its reservation, which is `cancelled` until then. A retry gets the same
+  answer while the record of the session is there.
 - Reads: `/files` sends `X-Content-SHA256` (CORS-exposed) only when the body
   is the upload's own stored bytes (whole, ranged, or gzip passed through),
   the row is `verified`, and the object was not replaced since completion (§5);
@@ -871,11 +899,11 @@ ledger has a confirmed one. Code: `cli/transfer.ts` (uploads), `cli/hash.ts`
   `shouldCompress` in the CLI was not chosen: the two copies would have to agree
   forever.
 - `partCount` is computed from the bytes the CLI sends, not from the raw size.
-- Error codes. The `Error` schema has an optional `code` (`ErrorCode` in the
-  OpenAPI document): `checksum_mismatch` (422), `upload_under_verification`,
-  `verification_stopped` and `blob_unavailable` (409). One mapper (`core/asset/handler/errors.ts`) turns
-  the errors into status, message and code for all upload routes. The CLI
-  branches on the code, never on the message.
+- Upload errors use the REST API's `Problem` schema. Both `code` and `detail`
+  are required. The CLI branches on `code`. Only codes in the OpenAPI
+  document's `x-error-codes` map are stable. Uploads use `checksum_mismatch`
+  (422), `upload_under_verification`, `verification_stopped`, and
+  `blob_unavailable` (409).
 - What the CLI does with each 409:
   - `upload_under_verification`: it waits, polling `GET /api/v1/assets/{id}`
     (5 s, doubling to 60 s) rather than sending the body again, and uploads the
@@ -884,12 +912,14 @@ ledger has a confirmed one. Code: `cli/transfer.ts` (uploads), `cli/hash.ts`
     waiting means the first upload failed verification and was deleted, and the
     CLI says that.
   - `blob_unavailable`: retried at once, up to twice.
-- `file sync`: the file listing's entry for a single-file asset carries
-  `sha256`, `integrity` and `contentEncoding`. Sync compares by SHA-256 when the
-  hash is `verified` and the file is not stored gzipped (the hash names the
-  stored bytes; the download is decompressed). A size mismatch decides without
-  reading the local file. Otherwise it falls back to the listing's MD5 `hash`,
-  then to size. Local hashes are streamed.
+- `file sync` compares size and verified SHA-256 for an unencoded file.
+  Otherwise it compares the listing's MD5 or the CRC-32 and size of a zip
+  entry read in place. Without a comparable hash it downloads the file.
+  For gzip storage, a matching MD5 or CRC-32 is enough unless the local
+  file starts with the gzip signature. In that case, sync downloads again
+  if the verified SHA-256 is missing or matches the local file. A match
+  identifies the compressed bytes in storage. A different SHA-256 lets
+  sync skip a decoded tile that is itself gzip.
 
 **Hashes of extracted entries (done).** The extractor hashes each entry's
 upload as the storage client reads it, so no entry is read twice or held in
@@ -1016,8 +1046,8 @@ an original uses, and the file listing passes them on.
   at completion. Swapping the bytes back and forth around that check can still
   leave the uploader's own file with the tag of other bytes.
 - Adoption keeps two copies of the bytes, the blob and the retired classic
-  object, until a day after the upload's last URL could have expired: at most
-  two days of double storage.
+  object, until a day after the switch, or after the upload's URL expired when
+  that is later.
 - The commit of a resumable or multipart upload (ADR-019) whose row write reports an error decides
   by reading the row back whether to keep its bytes. A write that arrives after
   that check leaves a row without bytes, and a failed delete there leaves bytes
@@ -1031,17 +1061,18 @@ an original uses, and the file listing passes them on.
   leave an object at a classic key with no record of it. Under `blobs/` the
   listing finds such an object; under `assets/` nothing does.
 - An asset deleted soon after a direct upload, with each of its versions
-  from the last two days at a classic key, and any version from 1 on deleted at one, leaves a `retired` record for a
-  key that no URL was ever issued for. The sweep drops it within two days,
+  from the last 25 hours at a classic key, and any version from 1 on deleted at one, leaves a `retired` record for a
+  key that no URL was ever issued for. The sweep drops it about a day later,
   or later when more is deleted than its rounds can take.
 - The CLI's wait for a pending first upload is 30 minutes by default. Hashing
   a 250 GiB upload can take about that long once the container is running, so
   a version uploaded right after such an upload may need a longer `--wait`.
 - Files over 1 GiB are uploaded by the CLI without gzip: compressing them
   would take another full pass to learn the size before the parts are cut.
-- `file sync` cannot use the SHA-256 of a gzip-stored file (it names the
-  compressed bytes, and the download is decompressed), nor compare an entry
-  whose manifest line has none. Both fall back to MD5 or size.
+- A gzip-stored file's SHA-256 cannot prove the decoded content is unchanged.
+  `file sync` can download a single file every time when the listed MD5
+  describes the stored bytes. An extracted gzip tile with a matching plain
+  MD5 still downloads every time if the manifest lacks a verified SHA-256.
 - A blob's object metadata (`Content-Type`, `Content-Encoding`) is whatever its
   first writer sent. `/files` does not read it, but readers that go through
   the S3 API (the extractor and the verifier) get it with the bytes.

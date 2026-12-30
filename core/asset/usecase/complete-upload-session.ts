@@ -1,9 +1,10 @@
-import type { AssetMetadata, AssetUploadResult, UploadPart, UploadSession } from "../model";
+import type { AssetMetadata, UploadPart, UploadSession } from "../model";
 import { detectArchiveFormat } from "../model";
 import { NO_ARCHIVE_SETTINGS, type ArchiveSettings } from "../archive-settings";
 import { ProjectGone, type AtomicWrites, type BlobAdoption, type FileStorage, type MetadataStore, type OriginalSource, type PresignedUrlGenerator, type StorageUsageStore, type UploadSessionStore } from "../repository";
 import type { Job } from "../../job/model";
 import { assetRoot, storageKey } from "./shared";
+import { closeUpload, endUpload, openUpload } from "./end-upload";
 import { finaliseArchive } from "./finalise-archive";
 import type { ArchiveCache } from "../../archive";
 import { DeclaredSizeExceededError } from "../integrity";
@@ -18,7 +19,13 @@ import { newVerificationJob, verificationMessage, type VerificationMessage } fro
 import type { BlobRefStore } from "../../blob/repository";
 import { findAdoption, writeWithAdoption } from "../../blob/adoption";
 import { originalKey } from "../../blob/model";
-import { endRefusedSession, inspectUpload, uploadedObject } from "./session-object";
+import { earlierRefusal, inspectUpload, rememberRefusal, uploadedObject } from "./session-object";
+
+export function assetUploadResult(asset: AssetMetadata, baseUrl: string, siteHostSuffix?: string) {
+  const url = `${baseUrl}/files/${asset.id}/${encodeURIComponent(asset.filename)}`;
+  const siteUrl = siteUrlFor({ assetId: asset.id, baseUrl, siteHostSuffix, archive: asset.type === "archive" });
+  return { asset, url, ...(siteUrl && { siteUrl }) };
+}
 
 export async function completeUploadSession(
   sessions: UploadSessionStore,
@@ -41,7 +48,7 @@ export async function completeUploadSession(
     blobStorage?: boolean;
     storageUsage?: Pick<StorageUsageStore, "admit">;
   },
-): Promise<(AssetUploadResult & { asset: AssetMetadata }) | null> {
+) {
   const { id } = session;
 
   // An anonymous upload is completed by the anonymous session that started it.
@@ -50,9 +57,7 @@ export async function completeUploadSession(
 
   // Every session uploads to the asset's own key (ADR-017 §4).
   const key = storageKey(id, session.filename);
-  const url = `${baseUrl}/files/${id}/${encodeURIComponent(session.filename)}`;
   const archiveFormat = detectArchiveFormat(session.filename, options.archiveSettings ?? NO_ARCHIVE_SETTINGS);
-  const siteUrl = siteUrlFor({ assetId: id, baseUrl, siteHostSuffix: options.siteHostSuffix, archive: Boolean(archiveFormat) });
 
   // The session outlives a completed call when its KV delete has not
   // propagated yet, or when the row write committed but reported an error.
@@ -61,30 +66,15 @@ export async function completeUploadSession(
     const existing = await metadata.find(id);
     if (!existing) return null;
     await sessions.delete(id);
-    return { asset: existing, url, ...(siteUrl && { siteUrl }) };
+    return { created: false, ...assetUploadResult(existing, baseUrl, options.siteHostSuffix) };
   };
   const completed = await alreadyCompleted();
   if (completed) return completed;
-  if (session.oversized) throw new DeclaredSizeExceededError();
-
-  const head = await uploadedObject(storage, presignedUrls, session, key, parts);
-  if (!head) return null;
+  const refused = earlierRefusal(session);
+  if (refused) throw refused;
 
   const { blobRefs } = options;
-  const { integrity, refusal } = await inspectUpload(storage, session, key, head, options.blobStorage === true);
-  if (refusal) {
-    // The bytes are not kept and the session is spent (ADR-017 §2).
-    // Giving the key up first stops any other completion of this session; if
-    // one was faster, the object is its asset's.
-    await blobRefs.giveUp([key], id, Math.max(Date.now(), session.expiresAt));
-    const faster = await alreadyCompleted();
-    if (faster) return faster;
-    // The sweep deletes the object. Deleting it here could hit the row of a
-    // completion by a release that does not consult the ledger.
-    await endRefusedSession(sessions, session, refusal);
-    throw refusal;
-  }
-
+  const ending = { sessions, blobRefs, storage, presignedUrls };
   // A session from before reservations existed has nothing to use up. There the
   // insert refuses a second completion, and the record that a delete leaves of
   // the key refuses one after the asset is gone.
@@ -100,10 +90,30 @@ export async function completeUploadSession(
     // No retry can succeed. The project is gone, or the key is and there is no
     // asset: the sweep took its reservation, or another completion used it and
     // its asset has been deleted since. The object may be there all the same.
-    await blobRefs.giveUp([key], id, Date.now());
-    await sessions.delete(id);
+    await endUpload(ending, openUpload(session));
     return null;
   };
+
+  let head: Awaited<ReturnType<typeof uploadedObject>>;
+  try {
+    head = await uploadedObject(storage, presignedUrls, session, key, parts);
+  } catch (e) {
+    return recover(e);
+  }
+  if (!head) return null;
+
+  const { integrity, refusal } = await inspectUpload(storage, session, key, head, options.blobStorage === true);
+  if (refusal) {
+    // The bytes are not kept and the session is spent (ADR-017 §2).
+    // Closing the upload first stops any other completion of this session; if
+    // one was faster, the object is its asset's. When the store fails here, the
+    // upload keeps its room for a retry or the cleanup.
+    const closed = await closeUpload(ending, openUpload(session));
+    const faster = await alreadyCompleted();
+    if (faster) return faster;
+    if (closed) await rememberRefusal(sessions, session, refusal);
+    throw refusal;
+  }
 
   // Before the index of a zip is written, which nothing would remove if the client gave up after a refusal.
   try {
@@ -234,7 +244,7 @@ export async function completeUploadSession(
   });
   await sessions.delete(id);
 
-  return { asset, url, ...(siteUrl && { siteUrl }) };
+  return { created: true, ...assetUploadResult(asset, baseUrl, options.siteHostSuffix) };
 }
 
 if (import.meta.vitest) {
@@ -260,7 +270,7 @@ if (import.meta.vitest) {
 
   // Holds nothing and refuses nothing; the real one is in core/blob/sessions.test.ts.
   const blobRefs = {
-    giveUp: vi.fn(async () => {}), find: vi.fn(async () => null), findReusable: vi.fn(async () => null),
+    giveUp: vi.fn(async () => {}), cancel: vi.fn(async () => true), find: vi.fn(async () => null), findReusable: vi.fn(async () => null),
   } as unknown as BlobRefStore;
 
   const noAssets: MetadataStore = {
@@ -485,7 +495,7 @@ if (import.meta.vitest) {
     expect(calls[0].asset.integrity).toBe("pending");
   });
 
-  test("a store hash that differs from the declared one gives the object up and writes no row", async () => {
+  test("a store hash that differs from the declared one closes the upload and writes no row", async () => {
     const sessions = mockSessions();
     const { writes } = mockWrites();
     const presigned = mockPresignedUrls();
@@ -495,9 +505,8 @@ if (import.meta.vitest) {
     await expect(
       completeUploadSession(sessions, writes, noAssets, st, presigned, (await sessions.find(session.uploadId))!, 3600, "https://example.com", undefined, { blobRefs }),
     ).rejects.toBeInstanceOf(ChecksumMismatchError);
-    expect(blobRefs.giveUp).toHaveBeenCalledWith([`assets/${session.uploadId}/data.bin`], session.uploadId, expect.any(Number));
+    expect(blobRefs.cancel).toHaveBeenCalledWith(`assets/${session.uploadId}/data.bin`, session.uploadId, expect.any(Number));
     expect(st.delete).not.toHaveBeenCalled();
-    expect(sessions.delete).toHaveBeenCalledOnce();
     expect(writes.createAsset).not.toHaveBeenCalled();
   });
 

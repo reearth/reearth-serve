@@ -5,11 +5,12 @@
  */
 import { describe, expect, test, vi } from "vitest";
 import {
-  ASSET_ID, DOCS_HTML, INDEX_HTML, protect, SINGLE_FILE_ID, seedEntry, seedHosting, VERSION_ID,
+  ASSET_ID, DOCS_HTML, INDEX_HTML, protect, SINGLE_FILE_ID, seedEntry, seedHosting, seedImageVersion, VERSION_ID,
 } from "../../adapters/memory/fixture";
-import { siteFixture, SUFFIX } from "../../adapters/memory/site-fixture";
+import { SITE_URLS, siteFixture, SUFFIX } from "../../adapters/memory/site-fixture";
 import { WebCryptoDeliveryTokenCodec } from "../../adapters/webcrypto/delivery-token";
 import { versionThumbKey } from "../asset/usecase/shared";
+import { originalKey } from "../blob/model";
 import { thumbnailFilename } from "../thumbnail/sizes";
 import { parseRedirects } from "../site/rules";
 import { parseDeliveryTokenKeys, toUnixSeconds, type AssetPath, type UnixSeconds } from "./token";
@@ -65,6 +66,19 @@ describe("a token that covers the read", () => {
     }
   });
 
+  test("a folder token serves only entries of the pinned archive version", async () => {
+    const { app, versions, storage } = await tokenFixture();
+    versions.versions.set(VERSION_ID, {
+      id: VERSION_ID, assetId: SINGLE_FILE_ID, version: 1, createdAt: Date.UTC(2026, 10, 7), status: "pending",
+      type: "archive", filename: "docs.tar.gz", archiveFormat: "tar.gz", contentType: "application/gzip", size: 3,
+    });
+    await storage.put(`assets/${SINGLE_FILE_ID}/v/${VERSION_ID}/files/docs/index.html`, new Response(DOCS_HTML).body!, "text/html", DOCS_HTML.length);
+    const token = await mint({ assetId: SINGLE_FILE_ID, versionId: VERSION_ID, prefix: "docs/" });
+    const read = (path: string) => app.request(`/files/${VERSION_ID}/docs/${path}?${q(token)}`);
+    expect(await (await read("index.html")).text()).toBe(DOCS_HTML);
+    expect((await read("missing.html")).status).toBe(404);
+  });
+
   test("a pinned URL caps the year-long cache at the token's remaining life", async () => {
     const { app } = await tokenFixture();
     const res = await app.request(`/files/${VERSION_ID}/index.html?${q(await mint({ lifetime: 600 }))}`);
@@ -90,6 +104,46 @@ describe("a token that covers the read", () => {
     expect(await child.text()).toBe(DOCS_HTML);
   });
 
+  test.each([
+    { kind: "asset", assetId: SINGLE_FILE_ID, versionId: null, name: "data.geojson" },
+    { kind: "version", assetId: ASSET_ID, versionId: VERSION_ID, name: "map 100%.geojson" },
+  ])("a single-file $kind matches the stored filename at every path", async ({ assetId, versionId, name }) => {
+    const { app, versions, storage, geojson } = await tokenFixture();
+    if (versionId) {
+      const version = {
+        id: versionId, assetId, version: 1, createdAt: 0, filename: name,
+        contentType: "application/geo+json", size: geojson.length, type: "file", status: "ready",
+      } as const;
+      versions.versions.set(versionId, version);
+      await storage.put(originalKey(version), new Response(geojson).body!, version.contentType, version.size);
+    }
+    const base = `/files/${versionId ?? assetId}/`;
+    const other = await mint({ assetId, versionId, prefix: "other/" });
+    const file = await mint({ assetId, versionId, prefix: name });
+    const all = await mint({ assetId, versionId });
+    const path = encodeURIComponent(name);
+    for (const [token, url, status] of [
+      [other, path, 403], [other, "other/zzz", 403],
+      [file, path, 200], [file, "elsewhere", 200], [file, "", 200], [all, "elsewhere", 200],
+    ] as const) {
+      const res = await app.request(`${base}${url}?${q(token)}`);
+      expect.soft(res.status, url).toBe(status);
+      if (status === 200) expect.soft(await res.text(), url).toBe(geojson);
+    }
+    expectRefusal(await app.request(base + "other/zzz", { headers: { "X-Serve-Token": other } }), 403);
+    expectRefusal(await app.request(base + path, { headers: { Cookie: `serve_token=${file}` } }), 401);
+  });
+
+  test("a prefix naming the zip covers the archive itself only", async () => {
+    const { app } = await tokenFixture();
+    const zip = await mint({ prefix: "site.zip" });
+    for (const id of [ASSET_ID, VERSION_ID]) {
+      const res = await app.request(`/files/${id}/site.zip?${q(zip)}`);
+      expect(await res.text()).toBe("PK\x03");
+      expectRefusal(await app.request(`/files/${id}/index.html?${q(zip)}`), 403);
+    }
+  });
+
   test("an archive entry under an escaped slash or a literal percent sign", async () => {
     const { app, storage } = await tokenFixture();
     await seedEntry(storage, "100%.png", "png");
@@ -104,8 +158,24 @@ describe("a token that covers the read", () => {
     }
   });
 
+  test.each(["", "&thumb=md", "&thumb=x"])("a site token covers the same folder with query %s", async (query) => {
+    const { app } = await tokenFixture();
+    const docs = await mint({ prefix: "docs/" });
+    const zip = await mint({ prefix: "site.zip" });
+    for (const { base, headers } of SITE_URLS) {
+      const read = (path: string, token: string) =>
+        app.request(`${base}/${path}?${q(token)}${query}`, { headers });
+      const page = await read("docs/index.html", docs);
+      expect.soft(page.status, base).toBe(200);
+      expect.soft(await page.text(), base).toBe(DOCS_HTML);
+      expect.soft((await read("index.html", docs)).status, base).toBe(403);
+      expect.soft((await read("docs/index.html", zip)).status, base).toBe(403);
+    }
+  });
+
   test("the thumbnail is matched on the source filename", async () => {
-    const { app, storage } = await tokenFixture();
+    const { app, storage, versions } = await tokenFixture();
+    seedImageVersion(versions);
     const webp = new TextEncoder().encode("RIFF");
     await storage.put(
       versionThumbKey(ASSET_ID, VERSION_ID, thumbnailFilename("md")),
@@ -113,7 +183,7 @@ describe("a token that covers the read", () => {
       "image/webp",
       webp.byteLength,
     );
-    const file = await mint({ prefix: "site.zip" });
+    const file = await mint({ prefix: "photo.png" });
     for (const path of ["_thumbs/md.webp", "anything?thumb=md"]) {
       const res = await app.request(`/files/${ASSET_ID}/${path}${path.includes("?") ? "&" : "?"}${q(file)}`);
       expect(res.status, path).toBe(200);

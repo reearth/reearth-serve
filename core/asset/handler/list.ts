@@ -1,9 +1,9 @@
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
-import { validator as zValidator } from "hono-openapi";
+import { query } from "../../request";
 import type { AppEnv } from "../../types";
 import { toAssetResponse } from "../response";
-import { accessCtx, authorizeProject, authorizeWorkspace, deniedResponse } from "../../auth/access";
+import { accessCtx, authorizeProject, authorizeWorkspace, deniedResponse, ownerIdOf } from "../../auth/access";
 import { assetListResponseSchema, scopedListQuerySchema } from "../../../shared/openapi";
 import { jsonError, jsonResponse } from "../../openapi";
 
@@ -18,7 +18,7 @@ export function registerListRoute(app: Hono<AppEnv>) {
         404: jsonError("Scope not accessible"),
       },
     }),
-    zValidator("query", scopedListQuerySchema),
+    query(scopedListQuerySchema),
     async (c) => {
       const metadata = c.get("metadata");
       const sessionId = c.get("sessionId");
@@ -34,20 +34,20 @@ export function registerListRoute(app: Hono<AppEnv>) {
 
       if (projectId) {
         const access = await authorizeProject(accessCtx(c), projectId, "read_asset");
-        if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found" });
+        if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found" });
         const result = await metadata.list({ limit, cursor, scope: { kind: "project", projectId } });
         return c.json({ assets: result.items.map(toAssetResponse), cursor: result.cursor });
       }
 
       if (workspaceId) {
         const access = await authorizeWorkspace(accessCtx(c), workspaceId, "read");
-        if (!access.ok) return deniedResponse(c, access, { notFound: "Workspace not found" });
+        if (!access.ok) return deniedResponse(c, access, { notFound: "workspace_not_found" });
         const result = await metadata.list({ limit, cursor, scope: { kind: "workspace", workspaceId } });
         return c.json({ assets: result.items.map(toAssetResponse), cursor: result.cursor });
       }
 
       const workspaceIds = (await c.get("tenancy").members.listForCaller()).map((m) => m.workspaceId);
-      const result = await metadata.list({ limit, cursor, scope: { kind: "visible", workspaceIds, ownerId: user.id } });
+      const result = await metadata.list({ limit, cursor, scope: { kind: "visible", workspaceIds, ownerId: ownerIdOf(user) } });
       return c.json({ assets: result.items.map(toAssetResponse), cursor: result.cursor });
     },
   );

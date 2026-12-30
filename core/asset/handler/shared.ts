@@ -1,3 +1,4 @@
+import { invalidField, notFoundRefusal, problem, type Refusal } from "../../errors";
 import type { Context } from "hono";
 import type { AppEnv } from "../../types";
 import { accessCtx, authorizeProject } from "../../auth/access";
@@ -18,13 +19,8 @@ import { isSafeFilename } from "../../../shared/api";
 export function denyAnonymousUpload(c: Context<AppEnv>): Response | null {
   if (c.get("user")) return null;
   if (c.get("anonymousUploadEnabled")) return null;
-  return c.json(
-    {
-      error:
-        "Anonymous upload is disabled on this server. Please log in with `reearth-serve auth login` and try again.",
-    },
-    401,
-  );
+  return problem(c, "authentication_required",
+    "Anonymous upload is disabled on this server. Please log in with `reearth-serve auth login` and try again.");
 }
 
 
@@ -39,7 +35,7 @@ export async function resolveUploadProject(
   c: Context<AppEnv>,
 ): Promise<
   | { ok: true; project: Project | null }
-  | { ok: false; status: 400 | 404; error: string }
+  | Refusal
 > {
   const user = c.get("user");
   const header = c.req.header("X-Project-Id")?.trim();
@@ -49,13 +45,13 @@ export async function resolveUploadProject(
   if (!header) {
     return {
       ok: false,
-      status: 400,
-      error: "Authenticated uploads require the X-Project-Id header",
+      code: "project_required",
+      detail: "Authenticated uploads require the X-Project-Id header",
     };
   }
   const access = await authorizeProject(accessCtx(c), header, "create_asset");
   if (!access.ok) {
-    return { ok: false, status: 404, error: "Project not found" };
+    return notFoundRefusal("project_not_found");
   }
   return { ok: true, project: access.value };
 }
@@ -98,29 +94,28 @@ export function uploadScope(
  * (ADR-017 §4).
  */
 export function parseDirectUploadHeaders(c: Context<AppEnv>):
-  | { ok: true; filename: string; size: number; sha256: string | undefined; body: ReadableStream<Uint8Array> }
-  | { ok: false; error: string } {
+  | { filename: string; size: number; sha256: string | undefined; body: ReadableStream<Uint8Array> }
+  | Response {
   const filename = c.req.header("X-Filename");
   const sha256 = parseSha256Header(c.req.header(CONTENT_SHA256_HEADER));
   const rawBody = c.req.raw.body;
   // A client sending no body at all may omit Content-Length; with a declared
   // hash that is the same request as `Content-Length: 0`.
   const contentLength = c.req.header("Content-Length") ?? (sha256 && sha256 !== "invalid" && !rawBody ? "0" : undefined);
-  if (!filename || !contentLength) {
-    return { ok: false, error: "Missing required headers: X-Filename, Content-Length" };
-  }
-  if (!isSafeFilename(filename)) return { ok: false, error: "Invalid X-Filename" };
+  if (!filename) return invalidField(c, "X-Filename", "X-Filename is required", "invalid_type");
+  if (!contentLength) return invalidField(c, "Content-Length", "Content-Length is required", "invalid_type");
+  if (!isSafeFilename(filename)) return invalidField(c, "X-Filename", "Invalid X-Filename", "invalid_format");
 
   const size = parseInt(contentLength, 10);
   if (isNaN(size) || size < 0 || (size === 0 && !sha256)) {
-    return { ok: false, error: "Invalid Content-Length" };
+    return invalidField(c, "Content-Length", "Invalid Content-Length", "invalid_format");
   }
   if (sha256 === "invalid") {
-    return { ok: false, error: `Invalid ${CONTENT_SHA256_HEADER}: expected 64 hex characters` };
+    return invalidField(c, CONTENT_SHA256_HEADER, "X-Content-SHA256 must be 64 hex characters", "invalid_format");
   }
   const body = rawBody ?? (size === 0 ? emptyBody() : null);
-  if (!body) return { ok: false, error: "Missing request body" };
-  return { ok: true, filename, size, sha256, body };
+  if (!body) return invalidField(c, "body", "Missing request body", "invalid_type");
+  return { filename, size, sha256, body };
 }
 
 function emptyBody(): ReadableStream<Uint8Array> {

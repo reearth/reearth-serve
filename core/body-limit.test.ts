@@ -87,9 +87,12 @@ describe("the API", () => {
     const app = createApp(deps());
     const patch = (size: number) => app.request("/api/v1/assets/0000000000000000", sending("PATCH", metadata(size)));
     const atLimit = await patch(MAX_BODY_BYTES);
-    expect([atLimit.status, await atLimit.json()]).toEqual([404, { error: "Asset not found" }]);
+    expect([atLimit.status, await atLimit.json()]).toEqual([404, expect.objectContaining({ detail: "Asset not found" })]);
     const over = await patch(MAX_BODY_BYTES + 1);
-    expect([over.status, await over.json()]).toEqual([413, TOO_LARGE]);
+    expect([over.status, await over.json()]).toEqual([413, expect.objectContaining({ code: "body_too_large", detail: TOO_LARGE.error })]);
+    const stream = new ReadableStream({ pull(c) { c.error(new Error("aborted")); } });
+    const broken = await app.request("/api/v1/assets/absent", sending("PATCH", stream));
+    expect(await broken.json()).toMatchObject({ status: 400, code: "body_incomplete" });
   });
 
   test("takes a file larger than the limit, as an upload and as a new version", async () => {
@@ -114,7 +117,7 @@ describe("the API", () => {
     "%s does not read the body of a caller who is not signed in", async (path) => {
       const { stream, seen } = lazyBody(CHUNK);
       const res = await createApp(deps()).request(path, sending("POST", stream));
-      expect([res.status, await res.json()]).toEqual([401, { error: "Authentication required" }]);
+      expect([res.status, await res.json()]).toEqual([401, expect.objectContaining({ code: "authentication_required", detail: "Authentication required" })]);
       expect(seen.bytes).toBe(0);
     },
   );

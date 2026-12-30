@@ -67,7 +67,7 @@ describe("the event log over HTTP", () => {
     await call("owner", "DELETE", `/api/v1/assets/${asset}`);
 
     const { events } = await eventsOf(project, "?order=asc");
-    expect(events.map(({ type }) => type)).toEqual(expect.arrayContaining(["asset.created", "asset.access.changed", "asset.updated", "asset.deleted"]));
+    expect(events.map(({ type }) => type)).toEqual(expect.arrayContaining(["asset.created", "asset.access_changed", "asset.updated", "asset.deleted"]));
     expect(events[0].type).toBe("asset.created");
     expect(events.at(-1)?.type).toBe("asset.deleted");
     for (const { actor } of events) expect(actor).toEqual({ type: "user", id: expect.stringMatching(/^act_/), userId: "owner" });

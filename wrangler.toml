@@ -27,6 +27,8 @@ BASE_URL = "https://serve.reearth.land"
 # drops a value set in the dashboard, and the schedule then deletes the difference.
 EVENT_LIVE_DAYS = "30"
 EVENT_ARCHIVE_DAYS = "1825"
+# Logs the time of each decision on a workspace or project, for a two-day measurement (ADR-016). The line names no caller, workspace or project.
+AUTHORIZATION_SLOW_LOG_MS = "0"
 # ANONYMOUS_UPLOAD_ENABLED is intentionally NOT defined here. It is managed
 # as a wrangler secret so it can be flipped without a redeploy and survives
 # deploys: `wrangler secret put ANONYMOUS_UPLOAD_ENABLED` ("true" enables),
@@ -120,7 +122,7 @@ EXTRACTION_STUCK_THRESHOLD_SECONDS = "1800"
 # own key ring, so it signs cookies and GCS access tokens (ADR-019) only:
 #   wrangler secret put SIGNING_SECRET   # 32 random characters or more, e.g. `openssl rand -base64 32`
 # A secret, not a var: it is a key, it must not sit in version control, and it
-# survives deploys. Until it is set, protecting an asset is refused (503) and an
+# survives deploys. Until it is set, protecting an asset is refused (501) and an
 # already-protected asset answers 503 rather than serving its bytes — fail
 # closed, the same rule INTERNAL_API_SECRET follows. Rotating it logs every
 # viewer of every protected site out; their next page load shows the password

@@ -2,11 +2,11 @@ import type { Hono } from "hono";
 import { generateSpecs, resolver, type DescribeRouteOptions, type GenerateSpecOptions } from "hono-openapi";
 import type { z } from "zod";
 import type { AppEnv } from "./types";
-import { contentEncodingHeaderSchema, openApiComponentSchemas, skipExtractionHeaderSchema } from "../shared/api";
+import { ERROR_CODES, problemSchema, contentEncodingHeaderSchema, openApiComponentSchemas, skipExtractionHeaderSchema } from "../shared/api";
 import { compatBucketParamSchema } from "../shared/compat";
 import { webhookParamSchema } from "../shared/webhooks";
 import {
-  errorResponseSchema, idParamSchema, scopedListQuerySchema, siteHostParamSchema, versionParamSchema,
+  idParamSchema, scopedListQuerySchema, siteHostParamSchema, versionParamSchema,
   workspaceMemberParamSchema,
 } from "../shared/openapi";
 
@@ -32,9 +32,9 @@ export function jsonResponse(
   return { description, content: { "application/json": { schema: resolver(schema), ...(examples ? { examples } : {}) } } };
 }
 
-/** JSON `Error` response. Identical ones are swapped for a `components.responses` entry. */
+/** JSON `Problem` response. Identical ones are swapped for a `components.responses` entry. */
 export function jsonError(description: string): ResponseSpec {
-  return { description, content: { "application/json": { schema: resolver(errorResponseSchema) } } };
+  return { description, content: { "application/problem+json": { schema: resolver(problemSchema) } } };
 }
 
 // --- Upload headers ---
@@ -110,6 +110,9 @@ export const contentSha256HeaderParam: ParameterSpec = {
     "SHA-256 of the request body, 64 hex characters (case-insensitive; stored lowercase). The store verifies the body against it and writes nothing on a mismatch (422). Malformed → 400. Without it Serve hashes the body itself; either way the result is recorded as the asset's or version's `sha256` with `integrity: verified`. An empty body is checked against it like any other (422 unless it is the SHA-256 of zero bytes, which stores an empty file; 400 with `Content-Encoding: gzip`); there is no hash-only upload. Whether the workspace already stores the bytes never changes the response.",
 };
 
+export const uploadCapacityDescription =
+  "The server has insufficient storage space (`storage_capacity_exceeded`), or the upload exceeds a project, workspace or anonymous storage quota (`storage_quota_exceeded`).";
+
 // --- Shared parameters and responses ---
 //
 // Generated clients get one type per shared parameter / response instead of a
@@ -130,19 +133,24 @@ const sharedErrorResponses = {
   NotFound: "Not found",
   AssetNotFound: "Asset not found",
   AssetOrHostNotFound: "Asset or host not found",
+  AssetOrVersionNotFound: "Asset or version not found",
+  UploadSessionNotFound: "Upload session not found, or the caller may not complete it",
   JobNotFound: "Job not found",
-  MemberNotFound: "Member not found",
+  MemberNotFound: "Workspace or member not found",
+  MembershipChanged: "The last owner must remain, or the membership changed meanwhile",
   ProjectNotFound: "Project not found",
   ProjectOrBucketNotFound: "Project or bucket not found",
   WorkspaceNotFound: "Workspace not found",
   ScopeNotAccessible: "Scope not accessible",
-  StorageCapacityExceeded: "Upload exceeds storage capacity or a storage quota",
+  StorageCapacityExceeded: uploadCapacityDescription,
   ChecksumMismatch: "Declared SHA-256 does not match the uploaded bytes; nothing was stored",
-  MembersManagedExternally: "Members are managed by an external directory",
-  WorkspacesManagedExternally: "Workspaces are managed by an external directory",
+  MembersManagedExternally: "Members are managed by an external directory, or the caller is a service client",
+  WorkspacesManagedExternally: "Workspaces are managed by an external directory, or the caller is a service client",
   ProjectOrWebhookNotFound: "Project or webhook not found",
+  VerificationLimit: "Too many verification attempts. Retry-After gives the wait in seconds.",
   WebhookDisabled: "The webhook is disabled",
   WebhookManualLimit: "More than 100 test and replay deliveries in the project within a minute",
+  WebhookChangeUnavailable: "The server is busy, access could not be checked, or the host of a given url could not be looked up. The code says which",
   WebhooksNotConfigured: "Webhooks are not configured on this server",
 } satisfies Record<string, string>;
 
@@ -237,7 +245,7 @@ export async function buildSpec(app: Hono<AppEnv>): ReturnType<typeof generateSp
   const spec = await generateSpecs(app, { documentation });
   refShared(spec, "parameters", parameters);
   refShared(spec, "responses", responses);
-  return spec;
+  return Object.assign(spec, { "x-error-codes": ERROR_CODES });
 }
 
 type Parameter = { $ref?: string; in?: string; name?: string; [key: string]: unknown };
@@ -274,7 +282,7 @@ async function sharedParameters(): Promise<Record<string, Parameter>> {
 
 /** `components.responses`, in the shape hono-openapi emits `jsonError()` in. */
 function sharedResponses(): Record<string, unknown> {
-  const content = { "application/json": { schema: schemaRef(errorResponseSchema) } };
+  const content = { "application/problem+json": { schema: schemaRef(problemSchema) } };
   return Object.fromEntries(
     Object.entries(sharedErrorResponses).map(([name, description]) => [name, { description, content }]),
   );

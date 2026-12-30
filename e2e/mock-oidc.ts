@@ -51,8 +51,9 @@ async function main() {
       for await (const chunk of req) chunks.push(chunk as Buffer);
       const body = JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>;
 
-      const { sub, email, name, expiresIn, audience, tokenIssuer, badSignature } = body as {
+      const { sub, azp, email, name, expiresIn, audience, tokenIssuer, badSignature } = body as {
         sub?: string;
+        azp?: string;
         email?: string;
         name?: string;
         expiresIn?: string;
@@ -63,6 +64,7 @@ async function main() {
 
       const token = await new SignJWT({
         sub: sub ?? "e2e-user",
+        ...(azp !== undefined && { azp }),
         email: email ?? "e2e@example.com",
         name: name ?? "E2E User",
       })

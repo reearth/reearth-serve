@@ -157,7 +157,7 @@ describe("a connection after a refused upload", () => {
     const bytes = new Uint8Array(3 * MIB).fill(32);
     for (const body of [bytes, new Blob([bytes]).stream()]) {
       const res = await fetch(url, { method: "PATCH", headers: { "Content-Type": "application/json" }, body, duplex: "half" } as RequestInit);
-      expect([res.status, await res.json()]).toEqual([413, { error: expect.stringContaining("larger than") }]);
+      expect([res.status, await res.json()]).toEqual([413, expect.objectContaining({ code: "body_too_large", detail: expect.stringContaining("larger than") })]);
     }
   });
 
@@ -204,7 +204,7 @@ describe("a connection after a refused upload", () => {
     };
     const port = await start(storage);
     const send = client(port);
-    expect(await send("POST", "/api/v1/assets", upload, new Uint8Array(3 * MIB))).toMatchObject({ status: 500, connection: "close" });
+    expect(await send("POST", "/api/v1/assets", upload, new Uint8Array(3 * MIB))).toMatchObject({ status: 500, connection: "close", body: expect.stringContaining("internal_error") });
     for (const answer of await keepUsing(send)) expect(answer.status).toBe(200);
   });
 
@@ -314,6 +314,7 @@ describe("a connection after a refused upload", () => {
     const port = await answering(() => new Response(new ReadableStream({ pull(c) { c.error(new Error("gone")); } }), { status: 404 }));
     const answer = await client(port)("PUT", "/", {}, new Uint8Array(3 * MIB));
     expect(answer).toMatchObject({ status: 500, connection: "close" });
+    expect(JSON.parse(answer.body)).toEqual({ error: "Internal server error" });
   });
 
   test("a client that keeps sending after its answer is cut off before it has sent everything", async () => {

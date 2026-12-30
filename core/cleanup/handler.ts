@@ -1,12 +1,11 @@
 import type { CleanupPendingStore } from "./repository";
 import { cleanupExpiredAssets, drainPendingCleanups, SubrequestBudget } from "./usecase";
-import { SWEEP_RESERVE, sweepBlobs } from "../blob/usecase";
+import { endExpiredUploads, EXPIRED_UPLOADS_RESERVE } from "../asset/usecase/end-upload";
+import { deleteResent, RESENT_RESERVE, SWEEP_RESERVE, sweepBlobs } from "../blob/usecase";
 import { hostingOnExtractionComplete } from "../site/hosting";
 import { purgeReleasedSiteHosts, releaseOutstandingCertificates } from "../site/usecase";
 import { reconcileUsage } from "../usage/reconcile";
 import type { Job } from "../job/model";
-import type { JobStore } from "../job/repository";
-import type { FileStorage, MetadataStore, VersionStore } from "../asset/repository";
 import type { Deps } from "../types";
 import { extractionMessageForJob, type ExtractionMessage } from "../extraction/handler";
 import { queueLeftovers } from "../extraction/leftovers";
@@ -59,6 +58,7 @@ export async function handleScheduled(deps: Deps): Promise<void> {
   // get a turn. Those who asked for a delete, an import or a notice wait for it.
   const afterRecount = NOTICE_COST + IMPORT_COST;
   const afterSweep = RECOUNT_SHARE + afterRecount;
+  const afterQueue = EXPIRED_UPLOADS_RESERVE + RESENT_RESERVE + SWEEP_RESERVE + afterSweep;
   const budget = new SubrequestBudget(deps.limits.subrequestBudget);
 
   // One step that fails must not keep the ones after it from running. The run
@@ -79,7 +79,7 @@ export async function handleScheduled(deps: Deps): Promise<void> {
   const longQueue = waiting?.length === LONG_QUEUE;
   budget.hold(longQueue
     ? budget.cap - budget.spent - EXPIRY_SHARE_BESIDE_LONG_QUEUE
-    : QUEUE_SHARE + SWEEP_RESERVE + afterSweep);
+    : QUEUE_SHARE + afterQueue);
 
   const expire = async () => {
     const result = await step("deleting expired assets", () => cleanupExpiredAssets(metadata, storage, jobs, deps, {
@@ -108,7 +108,7 @@ export async function handleScheduled(deps: Deps): Promise<void> {
   }
 
   // Drain R2 prefixes that earlier DELETE requests couldn't finish inline.
-  budget.hold(SWEEP_RESERVE + afterSweep);
+  budget.hold(afterQueue);
   const drainResult = await step("emptying queued prefixes", () => drainPendingCleanups(storage, pending, budget, { maxPrefixes: MAX_PREFIXES_PER_TICK }));
   failures.push(...(drainResult?.failures ?? []));
   if (drainResult && (drainResult.drainedPrefixes.length > 0 || drainResult.budgetExhausted)) {
@@ -117,6 +117,14 @@ export async function handleScheduled(deps: Deps): Promise<void> {
   }
   if (longQueue) await expire();
   await step("counting what still waits", () => logBacklog(pending, budget));
+
+  budget.hold(RESENT_RESERVE + SWEEP_RESERVE + afterSweep);
+  const ended = await step("ending expired uploads", () => endExpiredUploads({ ...deps, sessions: deps.uploadSessions }, budget));
+  if (ended) console.log(`Cleanup: ${ended} uploads whose links have expired are over`);
+
+  budget.hold(SWEEP_RESERVE + afterSweep);
+  const resent = await step("deleting files sent again", () => deleteResent(deps, budget));
+  if (resent) console.log(`Cleanup: ${resent} keys of deleted originals are settled, now that their links have expired`);
 
   // Stored originals (ADR-017 §5): objects past their grace period with no
   // reference, and one page of orphan reconciliation.
@@ -167,7 +175,7 @@ export async function handleScheduled(deps: Deps): Promise<void> {
   // still be stuck at "extracting" while the job says "completed". The
   // retrigger path only chases pending/failed jobs, so without this step the
   // drift never resolves on its own.
-  await step("healing stuck assets", () => reconcileStuckAssets(metadata, jobs, storage));
+  await step("healing stuck assets", () => reconcileStuckAssets(deps));
 
   const reopened = await step("reopening version verification", () => reopenVersionVerification(deps));
   if (reopened && reopened.length > 0) console.log(`Cleanup: ${reopened.length} versions given a new verification job`);
@@ -213,7 +221,7 @@ async function logBacklog(pending: CleanupPendingStore, budget: SubrequestBudget
   if (queued.count > 0) console.warn(`Cleanup: ${queued.count} queued prefixes still wait, the oldest for ${minutes(queued.since)} minutes since it was queued or last tried`);
 }
 
-async function reconcileStuckAssets(metadata: MetadataStore, jobs: JobStore, storage: FileStorage): Promise<void> {
+async function reconcileStuckAssets({ metadata, jobs, storage, writes }: Deps): Promise<void> {
   if (!jobs.listStuckAssets) return;
   const stuck = await jobs.listStuckAssets(20);
   if (stuck.length === 0) return;
@@ -230,8 +238,10 @@ async function reconcileStuckAssets(metadata: MetadataStore, jobs: JobStore, sto
     if (job.extractedSize !== undefined) asset.extractedSize = job.extractedSize;
     asset.hosting = (await hostingOnExtractionComplete(storage, job)) ?? asset.hosting;
 
-    await metadata.updateExtraction(asset);
-    console.log(`Reconciled stuck asset ${asset.id}: status=extracting → ready (job ${job.id} already completed)`);
+    const updatedAt = Math.max(Date.now(), job.updatedAt + 1);
+    if (await writes.saveJob({ job: { ...job, updatedAt }, asset, seen: job, needsOriginal: true })) {
+      console.log(`Reconciled stuck asset ${asset.id}: ready (job ${job.id} already completed)`);
+    }
   }
 }
 
@@ -259,8 +269,8 @@ function reachedLimit(job: Job, retryCount: number): string | null {
   return null;
 }
 
-function limitError(message: string, lastError?: string): string {
-  if (!lastError) return message;
+function limitError(message: string, lastError: unknown): string {
+  if (typeof lastError !== "string" || !lastError) return message;
   return lastError.startsWith(message) ? lastError : `${message}; last reported error: ${lastError}`;
 }
 

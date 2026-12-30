@@ -6,6 +6,7 @@ import { describe, expect, test } from "vitest";
 import { ASSET_ID, INDEX_HTML, protect, seedHosting, VERSION_ID } from "../../adapters/memory/fixture";
 import { siteFixture, SUFFIX } from "../../adapters/memory/site-fixture";
 import type { AssetVersion } from "../asset/model";
+import { expectProblem } from "../errors.testing";
 import { parseRedirects } from "../site/rules";
 import { PINNED_CACHE_CONTROL } from "./caching";
 
@@ -133,6 +134,26 @@ describe.each(["pending", "extracting", "failed"] as const)("a version extracted
   });
 });
 
+test.each(["pending", "extracting", "failed"] as const)("an earlier %s archive over a single file serves only its own files", async (status) => {
+  const f = await siteFixture();
+  f.metadata.assets.set(ASSET_ID, {
+    id: ASSET_ID, filename: "first.txt", contentType: "text/plain", size: 5, createdAt: 0, expiresAt: 0,
+  });
+  f.versions.versions.set(VERSION_ID, {
+    id: VERSION_ID, assetId: ASSET_ID, version: 1, createdAt: BEFORE, status,
+    type: "archive", filename: "data.tar.gz", archiveFormat: "tar.gz", contentType: "application/gzip", size: 3,
+  });
+  await put(f, `${FIRST_ROOT}/first.txt`, "first");
+  await put(f, `${VERSION_ROOT}/data.tar.gz`, "tar");
+  for (const origin of ORIGINS.slice(0, 2)) {
+    expect(await (await get(f, origin, "data.tar.gz")).text()).toBe("tar");
+    expect(await (await get(f, origin, "index.html")).text()).toBe(INDEX_HTML);
+    for (const path of ["first.txt", "missing.txt"]) {
+      expect((await get(f, origin, path)).status, path).toBe(404);
+    }
+  }
+});
+
 test.each(["ready", undefined] as const)("an earlier version whose status is %s lets nothing stand in", async (status) => {
   const f = await overwritten({ status, createdAt: BEFORE });
   for (const origin of ORIGINS) expect((await get(f, origin, "first-only.txt")).status).toBe(404);
@@ -147,8 +168,13 @@ describe("the file list", () => {
     expect(await list(f)).toBe(manifest("index.html"));
   });
 
-  test.each(["pending", "extracting", "failed", "ready"] as const)("names nothing for a %s version without a list of its own", async (status) => {
-    expect(await list(await overwritten({ status }))).toBe("");
+  test.each([
+    ["pending", "files_not_ready"], ["extracting", "files_not_ready"],
+    ["failed", "files_not_readable"], ["ready", "files_not_readable"],
+  ] as const)("reports the missing list for a version in state %s", async (status, code) => {
+    const f = await overwritten({ status });
+    const res = await f.app.request(`/api/v1/assets/${ASSET_ID}/files`, { headers: f.auth });
+    await expectProblem(res, 409, code);
   });
 
   test("names what lies under the asset's prefix for a version extracted there, until it has its own", async () => {

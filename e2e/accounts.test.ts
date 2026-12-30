@@ -1,3 +1,4 @@
+import { withDetail } from "../core/errors.testing";
 import { beforeAll, describe, expect, test } from "vitest";
 import { BASE, signToken, uploadFile, uploadFileWithAuth } from "./helpers";
 import {
@@ -112,7 +113,7 @@ describe.runIf(accountsUp && serveUp && PHASE === "fresh")("Serve with EXTERNAL_
 
   test("project create without a workspace answers 400", async () => {
     expect(await serve("alice", "POST", "/projects", { name: "ownerless" })).toMatchObject({
-      status: 400, body: { error: "workspaceId is required" },
+      status: 400, body: withDetail("workspaceId is required"),
     });
   });
 
@@ -135,7 +136,7 @@ describe.runIf(accountsUp && serveUp && PHASE === "fresh")("Serve with EXTERNAL_
       for (const [method, path, body] of writes) {
         expect({ name, method, path, ...(await serve(name, method, path, body)) }).toMatchObject({
           name, method, path, status: 405,
-          body: { error: "Workspaces and members are managed by an external directory" },
+          body: withDetail("Workspaces and members are managed by an external directory"),
         });
       }
     }
@@ -144,7 +145,7 @@ describe.runIf(accountsUp && serveUp && PHASE === "fresh")("Serve with EXTERNAL_
   test("a valid token with no directory user answers the neutral 401", async () => {
     for (const path of ["/me", `/projects/${teamProject}`]) {
       expect(await serve("nobody", "GET", path)).toMatchObject({
-        status: 401, body: { error: "No directory user is linked to this identity" },
+        status: 401, body: withDetail("No directory user is linked to this identity"),
       });
     }
   });
@@ -159,14 +160,14 @@ describe.runIf(accountsUp && serveUp && PHASE === "fresh")("Serve with EXTERNAL_
 
   test("manage_hosts: a writer passes authorization and meets the site hosts switch, a reader gets 404", async () => {
     const { id } = await upload("will", teamProject);
-    expect(await claimHost("will", id)).toMatchObject({ status: 503, body: { error: "site hosts are not enabled on this server" } });
+    expect(await claimHost("will", id)).toMatchObject({ status: 501, body: withDetail("site hosts are not enabled on this server") });
     expect((await claimHost("rita", id)).status).toBe(404);
   });
 
   test.runIf(ACCOUNTS_LOG)("a warm manage_hosts request costs one membership read and one check", async () => {
     const { id } = await upload("will", teamProject);
     const before = (await accountsRequestLines()).length;
-    expect((await claimHost("will", id)).status).toBe(503);
+    expect((await claimHost("will", id)).status).toBe(501);
     const lines = (await accountsRequestLines()).slice(before);
     expect(lines.sort()).toEqual(["GET /api/workspaces", "POST /api/permissions/check"]);
   });
@@ -209,7 +210,7 @@ describe.runIf(accountsUp && serveUp && PHASE === "down")("Serve while accounts 
   test("signed-in routes answer 503 with Retry-After", async () => {
     for (const path of [`/projects/${teamProject}`, "/me"]) {
       const res = await serve("alice", "GET", path);
-      expect(res).toMatchObject({ status: 503, body: { error: "Authorization service unavailable" } });
+      expect(res).toMatchObject({ status: 503, body: withDetail("Authorization service unavailable") });
       expect(res.headers.get("Retry-After")).toBe("5");
     }
   });

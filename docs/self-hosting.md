@@ -27,7 +27,12 @@ Traffic out of AWS and Google Cloud costs money, unlike on Cloudflare.
 You can use an existing libSQL database or S3-compatible store instead.
 
 Serve never answers without an identity provider unless you allow anonymous
-upload. Set `OIDC_ISSUER_URL` and `OIDC_AUDIENCE`, or nobody can sign in.
+upload. Set `OIDC_ISSUER_URL` and `OIDC_AUDIENCE`, or nobody can sign in. To let
+programs sign in too, add `SERVICE_CLIENTS` (see
+[Programs](../README.md#programs)). With Terraform it goes into `settings`, as
+`jsonencode({...})`.
+
+With `EXTERNAL_DIRECTORY_URL`, set [`ADMITTED_WORKSPACES`](./external-directory/README.md#limiting-serve-to-named-workspaces) to a comma-separated list of workspace ids to limit Serve to those workspaces.
 
 ## One machine with Docker
 
@@ -231,7 +236,7 @@ settings that every Node server has. These matter when you host Serve yourself:
 | `INTERNAL_PORT` | unset | A second port that answers only the cron and containers. The public port then refuses their paths. Required by `docker` and `ecs` |
 | `SERVE_SIDE` | unset | `public` or `internal`: what a server with one port answers. Required by `cloud-run`, where the module starts one service for each |
 | `CONTAINER_CALLBACK_URL` | `BASE_URL` | Where jobs and the cron reach that port. With `SITE_HOST_SUFFIX`, another host than that of `BASE_URL` needs `INTERNAL_PORT` or `SERVE_SIDE` |
-| `CONTAINER_MAX_RUNNING` | `4` | Extractions at once, and as many jobs for thumbnails |
+| `CONTAINER_MAX_RUNNING` | `4` | Extractions at once, and as many jobs for thumbnails. Run one Serve server per Docker host because two servers can both take the last free slot. |
 | `CONTAINER_THUMBNAIL_TIMEOUT_SECONDS` | `300` | When a thumbnail job is stopped |
 | `CONTAINER_EXTRACTOR_MEMORY_MB` | `1024` with Docker | Memory of an extraction. The cloud modules set it |
 | `CONTAINER_THUMBNAIL_MEMORY_MB` | `4096` with Docker | Most memory of a thumbnail job, half of it for pixels in `/tmp`. With less, the largest images get no thumbnails |

@@ -6,8 +6,7 @@
  * splits. Nothing here is Cloudflare-specific — the dialect is SQLite and the
  * transport is D1 or `node:sqlite` depending on who constructs it.
  */
-import { CERTIFICATE_RELEASED, type SiteHost, type SiteHostPatch, type SiteHostStore } from "../../core/site/repository";
-import { SYSTEM_ACTOR } from "../../core/event/model";
+import { CERTIFICATE_RELEASED, SITE_HOST_QUOTA, type SiteHost, type SiteHostInsertResult, type SiteHostPatch, type SiteHostStore } from "../../core/site/repository";
 import type { SqlClient, SqlValue } from "../../core/sql/port";
 import type { Row } from "../../core/sql/port";
 import { queryAll, queryFirst } from "./helpers";
@@ -44,24 +43,46 @@ export class SqlSiteHostStore implements SiteHostStore {
     return rows.map(parseSiteHost);
   }
 
-  async insert(host: SiteHost): Promise<boolean> {
-    // OR IGNORE, not OR REPLACE: the primary key is the uniqueness rule that
-    // stops two projects from holding one name, released rows included. A
-    // caller that loses the race is told the name is taken. The EXISTS makes
-    // the asset check and the insert one statement, so it serialises with
-    // the delete batch that releases the asset's names.
-    const [result] = await this.events.batch([...(host.assetId ? [siteHostClaimed(host.hostname, host.assetId, host.kind)] : []), {
-      sql: `INSERT OR IGNORE INTO site_hosts (${SITE_HOST_COLUMNS})
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13
-         WHERE EXISTS (SELECT 1 FROM assets WHERE id = ?2)`,
-      args: [
-        host.hostname, host.assetId, host.projectId, host.kind,
-        host.verifiedAt, host.disabledAt, host.previews ? 1 : 0,
-        host.releasedAt, host.createdAt, host.createdBy,
-        host.verificationToken, host.certificateStatus, host.previewsOriginal ? 1 : 0,
-      ] as SqlValue[],
-    }]);
-    return result.rowsAffected > 0;
+  async insert(host: SiteHost, seen: SiteHost | null = null): Promise<SiteHostInsertResult> {
+    const capacity = `(SELECT COUNT(*) FROM site_hosts WHERE project_id = ?2 AND released_at IS NULL) < ${SITE_HOST_QUOTA}`;
+    const available = seen
+      ? `(h.hostname IS NULL OR (h.asset_id IS ?4 AND h.project_id = ?5 AND h.created_at = ?6
+                                 AND h.verified_at IS ?7 AND h.released_at IS ?8))`
+      : "h.hostname IS NULL";
+    const source = {
+      from: `FROM assets a LEFT JOIN site_hosts h ON h.hostname = ?3
+             WHERE a.id = ?1 AND ${capacity} AND ${available}`,
+      args: [host.assetId, host.projectId, host.hostname,
+        ...(seen ? [seen.assetId, seen.projectId, seen.createdAt, seen.verifiedAt, seen.releasedAt] : [])],
+    };
+    const args: SqlValue[] = [...source.args];
+    const values = [
+      host.kind, host.verifiedAt, host.disabledAt, host.previews ? 1 : 0, host.releasedAt, host.createdAt,
+      host.createdBy, host.verificationToken, host.certificateStatus, host.previewsOriginal ? 1 : 0,
+    ].map((value) => `?${args.push(value)}`);
+    const [write, state] = await this.events.batch([
+      ...(seen?.releasedAt === null ? [siteHostTaken(source)] : []),
+      siteHostClaimed(source, host.kind),
+      {
+        sql: `INSERT INTO site_hosts (${SITE_HOST_COLUMNS})
+              SELECT ?3, ?1, ?2, ${values.join(", ")} ${source.from}
+              ON CONFLICT(hostname) DO UPDATE SET
+                asset_id = excluded.asset_id, project_id = excluded.project_id, kind = excluded.kind,
+                verified_at = excluded.verified_at, disabled_at = excluded.disabled_at, previews = excluded.previews,
+                released_at = excluded.released_at, created_at = excluded.created_at, created_by = excluded.created_by,
+                verification_token = excluded.verification_token, certificate_status = excluded.certificate_status,
+                previews_original = excluded.previews_original`,
+        args,
+      },
+      {
+        sql: `SELECT EXISTS (SELECT 1 FROM site_hosts h WHERE h.hostname = ?3 AND NOT ${available}) AS held,
+                     EXISTS (SELECT 1 FROM assets WHERE id = ?1) AS present`,
+        args: source.args,
+      },
+    ]);
+    if (write.rowsAffected) return "claimed";
+    if (state.rows[0].held) return "name_taken";
+    return state.rows[0].present ? "limit_reached" : "asset_not_found";
   }
 
   async update(hostname: string, assetId: string, patch: SiteHostPatch): Promise<boolean> {
@@ -96,17 +117,6 @@ export class SqlSiteHostStore implements SiteHostStore {
       { sql: `UPDATE site_hosts SET ${sets.join(", ")} WHERE hostname = ?1 AND asset_id = ?2 AND released_at IS NULL`, args: binds },
     ]);
     return result.rowsAffected > 0;
-  }
-
-  async remove(seen: SiteHost): Promise<void> {
-    // A live name removed here went to another project (ADR-013 B5). The system
-    // is the actor, so the log does not tell this project who claimed it.
-    await this.events.as(SYSTEM_ACTOR).batch([siteHostTaken(seen), {
-      sql: `DELETE FROM site_hosts
-         WHERE hostname = ?1 AND asset_id IS ?2 AND project_id = ?3 AND created_at = ?4
-           AND verified_at IS ?5 AND released_at IS ?6`,
-      args: [seen.hostname, seen.assetId, seen.projectId, seen.createdAt, seen.verifiedAt, seen.releasedAt],
-    }]);
   }
 
   async release(hostname: string, assetId: string, releasedAt: number): Promise<boolean> {

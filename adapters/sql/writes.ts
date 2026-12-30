@@ -1,5 +1,5 @@
 import { AssetGone, AssetStillNeeded, HoldLost, NotCurrent, ProjectGone, type AtomicWrites, type OriginalSource, type Published } from "../../core/asset/repository";
-import { MAX_UPLOAD_EXPIRY_SECONDS } from "../../core/asset/usecase/create-upload-session";
+import { SINGLE_UPLOAD_EXPIRY_SECONDS } from "../../core/asset/usecase/create-upload-session";
 import type { AssetVersion } from "../../core/asset/model";
 import { generateId } from "../../core/asset/usecase/shared";
 import type { Job } from "../../core/job/model";
@@ -30,7 +30,7 @@ import {
   blobAdoptStatements, blobReleaseForAssetStatements, blobReleaseForVersionStatements, classicRetireForVersionsStatement, classicRetireStatement, originalStatements, reservedKey,
   type SqlGuard,
 } from "./blob-refs";
-import { classicRetirement, originalKey } from "../../core/blob/model";
+import { classicRetirement, linkOver, originalKey } from "../../core/blob/model";
 import { EventRecorder, type EventDraft } from "./events";
 import {
   activeVersionChanged, assetCreated, assetDeleted, assetStatusChanged, assetUpdated, siteHostsReleasedWithAsset, versionCreated,
@@ -166,9 +166,12 @@ export class SqlAtomicWrites implements AtomicWrites {
     return { results, generation: Number(issued) };
   }
 
-  async deleteAsset({ asset, usageScopes, cleanupPrefix, queuedAt, releasedAt, ifExpiredAt }: Parameters<AtomicWrites["deleteAsset"]>[0]) {
+  async deleteAsset({ asset, usageScopes, cleanupPrefix, queuedAt, releasedAt, ifExpiredAt, ifCurrent }: Parameters<AtomicWrites["deleteAsset"]>[0]) {
     const now = Date.now();
     const statements: SqlStatement[] = ifExpiredAt === undefined ? [] : [{ sql: REQUIRE_EXPIRED_SQL, args: [asset.id, ifExpiredAt] }];
+    const current = ifCurrent === undefined ? null : replacing(asset.id, ifCurrent, null)(1);
+    // A NULL filename aborts the batch even when the asset itself has gone.
+    if (current) statements.push({ sql: `INSERT INTO assets (id, filename) SELECT ?1, NULL WHERE NOT ${current.sql}`, args: current.args });
     statements.push(...(usageScopes ?? []).map((scope) => ({
       sql: USAGE_DECREMENT_FOR_ASSET_SQL,
       args: [scope, asset.id, now],
@@ -177,7 +180,7 @@ export class SqlAtomicWrites implements AtomicWrites {
     statements.push(
       ...blobReleaseForAssetStatements(asset.id, now),
       classicRetireStatement("assets", asset.id, classicRetirement(asset, now), now),
-      classicRetireForVersionsStatement(asset.id, MAX_UPLOAD_EXPIRY_SECONDS * 1000, now),
+      classicRetireForVersionsStatement(asset.id, SINGLE_UPLOAD_EXPIRY_SECONDS * 1000, now),
     );
     const releaseIndex = statements.length;
     statements.push(
@@ -188,6 +191,7 @@ export class SqlAtomicWrites implements AtomicWrites {
     );
     if (cleanupPrefix) statements.push({ sql: CLEANUP_PENDING_ADD_SQL, args: [cleanupPrefix, queuedAt ?? now] });
     const results = await this.events.batch([siteHostsReleasedWithAsset(asset.id), assetDeleted(asset.id), ...statements]).catch(async (e: unknown) => {
+      if (current && String(e).includes("NOT NULL constraint failed: assets.filename")) throw new NotCurrent();
       const needed = ifExpiredAt !== undefined
         && await queryFirst(this.db, `SELECT 1 FROM assets WHERE ${STILL_NEEDED}`, [asset.id, ifExpiredAt]).catch(() => null);
       throw needed ? new AssetStillNeeded() : e;
@@ -265,8 +269,7 @@ function deleteLaterSteps(version: AssetVersion, usageScopes: string[], cleanup:
     ...blobReleaseForVersionStatements(version.id, now),
     classicRetireStatement("asset_versions", version.id, {
       key: originalKey({ ...version, blobKey: null }),
-      // A session's URL can still write the key until it expires.
-      since: Math.max(now, version.createdAt + MAX_UPLOAD_EXPIRY_SECONDS * 1000),
+      since: linkOver(version.createdAt, now),
     }, now),
     ...cleanup.map(({ prefix, queuedAt }) => ({ sql: CLEANUP_PENDING_ADD_SQL, args: [prefix, queuedAt] })),
     raiseVersionMarkStatement(version.assetId),

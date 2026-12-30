@@ -1,6 +1,7 @@
+import { problem } from "../../errors";
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
-import { validator as zValidator } from "hono-openapi";
+import { param, jsonBody } from "../../request";
 import type { AppEnv } from "../../types";
 import { accessCtx, authorizeWorkspace, deniedResponse } from "../../auth/access";
 import { canManageRole } from "../../auth/permissions";
@@ -21,39 +22,37 @@ export function registerAddMemberRoute(app: Hono<AppEnv>) {
         400: jsonError("Bad request"),
         401: jsonError("Authentication required"),
         403: jsonError("Forbidden"),
-        405: jsonError("Members are managed by an external directory"),
+        405: jsonError("Members are managed by an external directory, or the caller is a service client"),
         409: jsonError("Conflict"),
       },
     }),
-    zValidator("param", idParamSchema),
-    zValidator("json", addMemberBodySchema),
+    param(idParamSchema),
+    jsonBody(addMemberBodySchema),
     async (c) => {
-      const admin = requireTenancyAdmin(c);
+      const admin = requireTenancyAdmin(c, "GET, HEAD");
       if (admin instanceof Response) return admin;
 
       const user = c.get("user");
       if (!user) {
-        return c.json({ error: "Authentication required" }, 401);
+        return problem(c, "authentication_required", "Authentication required");
       }
 
       const members = admin.members;
       const { id: workspaceId } = c.req.valid("param");
 
       const access = await authorizeWorkspace(accessCtx(c), workspaceId, "manage_members");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Workspace not found", forbiddenAs: 403 });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "workspace_not_found", forbiddenAs: 403 });
       const self = access.value;
 
       const body = c.req.valid("json");
       if (!canManageRole(self.role, body.role)) {
-        return c.json({ error: "Forbidden" }, 403);
+        return problem(c, "permission_denied", "Forbidden");
       }
 
-      try {
-        const member = await addMember(members, workspaceId, body.userId, body.role);
-        return c.json({ member }, 201);
-      } catch (e) {
-        return c.json({ error: (e as Error).message }, 409);
-      }
+      const member = await addMember(members, self, body.userId, body.role);
+      if (member === "already_exists") return problem(c, "member_exists", "Member already exists");
+      if (member === "changed") return problem(c, "concurrent_change", "The membership changed meanwhile. Try again.");
+      return c.json({ member }, 201);
     },
   );
 }

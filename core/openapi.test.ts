@@ -4,7 +4,7 @@ import { z } from "zod";
 import { createApp } from "./app";
 import { schemaRef } from "./openapi";
 import { docOnlyDeps } from "./openapi.testing";
-import { assetMetadataSchema } from "../shared/api";
+import { assetMetadataSchema, ERROR_CODES } from "../shared/api";
 
 test("schemaRef points at a named component and rejects an unnamed schema", () => {
   expect(schemaRef(assetMetadataSchema)).toEqual({ $ref: "#/components/schemas/Asset" });
@@ -164,6 +164,59 @@ describe("OpenAPI document", () => {
     expect(repeated).toEqual([]);
   });
 
+  test("JSON requests close every object except userMeta, avoid object unions and leave responses open", async () => {
+    type Schema = {
+      $ref?: string; type?: string | string[]; properties?: Record<string, Schema>; items?: Schema;
+      additionalProperties?: boolean | Schema; oneOf?: Schema[]; anyOf?: Schema[]; allOf?: Schema[];
+    };
+    type Body = { $ref?: string; content?: Record<string, { schema?: Schema }> };
+    const { paths, components } = await loadSpec() as {
+      paths: Record<string, Record<string, { requestBody?: Body; responses: Record<string, Body> }>>;
+      components: { schemas: Record<string, Schema>; responses: Record<string, Body>; requestBodies: Record<string, Body> };
+    };
+    const open = new Set<string>();
+    const requestSchemas = new Set<Schema>();
+    const responseSchemas = new Set<Schema>();
+    const name = (ref: string) => ref.split("/").at(-1)!;
+    const resolve = (s: Schema) => s.$ref ? components.schemas[name(s.$ref)] : s;
+    const isObject = (s: Schema) => s.type === "object" || (Array.isArray(s.type) && s.type.includes("object")) || !!s.properties;
+
+    function walk(schema: Schema, at: string, request: boolean) {
+      const s = resolve(schema);
+      const seen = request ? requestSchemas : responseSchemas;
+      if (seen.has(s)) return;
+      seen.add(s);
+      if (schema.$ref) at = name(schema.$ref);
+      if (!request) expect(s.additionalProperties, at).not.toBe(false);
+      else if (isObject(s) && s.additionalProperties !== false) open.add(at);
+      for (const union of [s.oneOf, s.anyOf]) {
+        if (!union) continue;
+        if (request) expect(union.map(resolve).filter(isObject).length, at).toBeLessThan(2);
+        for (const part of union) walk(part, at, request);
+      }
+      for (const part of s.allOf ?? []) walk(part, at, request);
+      for (const [key, child] of Object.entries(s.properties ?? {})) walk(child, `${at}.${key}`, request);
+      if (s.items) walk(s.items, at + "[]", request);
+      if (typeof s.additionalProperties === "object") walk(s.additionalProperties, at + ".*", request);
+    }
+
+    for (const methods of Object.values(paths)) {
+      for (const { requestBody, responses } of Object.values(methods)) {
+        const body = requestBody?.$ref ? components.requestBodies[name(requestBody.$ref)] : requestBody;
+        const schema = body?.content?.["application/json"]?.schema;
+        if (schema) walk(schema, "request", true);
+        for (const response of Object.values(responses)) {
+          const answer = response.$ref ? components.responses[name(response.$ref)] : response;
+          for (const media of Object.values(answer.content ?? {})) {
+            if (media.schema) walk(media.schema, "response", false);
+          }
+        }
+      }
+    }
+    expect(open).toEqual(new Set(["UpdateAssetRequest.userMeta", "UpdateVersionRequest.userMeta"]));
+    expect(components.schemas.CreateCompatBucketRequest.properties?.mount).toEqual({ $ref: "#/components/schemas/CreateCompatMountRule" });
+  });
+
   test("request and response bodies are named, not inlined per route", async () => {
     // An inline object body becomes an anonymous Go struct per operation in
     // oapi-codegen (e.g. `JSON200 *struct{ Asset Asset }` on every asset
@@ -239,6 +292,10 @@ describe("OpenAPI document", () => {
   test("publishes the error codes and the stated upload encoding", async () => {
     const spec = await loadSpec() as unknown as { components: { schemas: Record<string, { properties?: Record<string, unknown>; enum?: string[] }> } };
     expect(spec.components.schemas.Error.properties).toHaveProperty("code");
+    const types = spec.components.schemas.EventType.enum;
+    expect(types).toEqual(expect.arrayContaining(["asset.access_changed", "asset.active_version_changed"]));
+    expect(types).not.toContain("asset.access.changed");
+    expect(types).not.toContain("asset.active_version.changed");
     expect(spec.components.schemas.ErrorCode.enum).toEqual(["checksum_mismatch", "upload_under_verification", "verification_stopped", "blob_unavailable"]);
     expect(spec.components.schemas.CreateUploadSessionRequest.properties).toHaveProperty("contentEncoding");
     expect(spec.components.schemas.UploadEncoding.enum).toEqual(["gzip", "identity"]);
@@ -258,6 +315,18 @@ describe("OpenAPI document", () => {
     ["/api/v1/workspaces/{id}/members/{userId}", "delete"],
   ])("%s %s declares 405 for an external directory", async (path, method) => {
     expect((await loadSpec()).paths[path][method].responses).toHaveProperty("405");
+  });
+
+  test.each([
+    ["/api/v1/workspaces/{id}/members", "post"],
+    ["/api/v1/workspaces/{id}/members/{userId}", "patch"],
+    ["/api/v1/workspaces/{id}/members/{userId}", "delete"],
+  ])("%s %s declares 409 with an error body", async (path, method) => {
+    type Response = { $ref?: string; content?: Record<string, { schema: unknown }> };
+    const spec = await loadSpec() as Spec & { components: { responses: Record<string, Response> } };
+    const declared = spec.paths[path][method].responses["409"] as Response | undefined;
+    const response = declared?.$ref ? spec.components.responses[declared.$ref.split("/").pop()!] : declared;
+    expect(response?.content?.["application/problem+json"].schema).toEqual({ $ref: "#/components/schemas/Problem" });
   });
 
   test("every route that binds the caller declares 503, and no other route does", async () => {
@@ -298,4 +367,43 @@ describe("OpenAPI document", () => {
     );
     expect(Object.keys(op.responses).sort()).toEqual(["200", "206", "301", "304", "400", "401", "403", "404", "412", "416", "429", "501", "502", "503"]);
   });
+});
+
+test("only REST errors use Problem, with an open list of codes", async () => {
+  const res = await createApp(docOnlyDeps()).request("/api/v1/doc");
+  type Reply = { $ref?: string; content: Record<string, { schema: { $ref: string } }> };
+  const spec = await res.json() as {
+    paths: Record<string, Record<string, { responses: Record<string, Reply> }>>;
+    components: { responses: Record<string, Reply>; schemas: Record<string, { required: string[]; properties: Record<string, unknown> }> };
+  };
+  expect(spec).toHaveProperty("x-error-codes", ERROR_CODES);
+  expect(spec).toHaveProperty("x-error-codes", expect.objectContaining({
+    checksum_mismatch: 422, upload_under_verification: 409, verification_stopped: 409, blob_unavailable: 409,
+    route_not_found: 404, method_not_allowed: 405, invalid_json: 400, invalid_request: 400,
+    body_incomplete: 400, body_timeout: 408, body_too_large: 413, server_busy: 503, internal_error: 500,
+  }));
+  const problem = spec.components.schemas.Problem;
+  expect(problem.properties.errors).toMatchObject({
+    type: "array", maxItems: 20, items: { required: expect.arrayContaining(["field", "code", "detail"]) },
+  });
+  const verification = spec.components.schemas.SiteHostVerificationFailed;
+  expect(verification.required).toEqual(expect.arrayContaining(problem.required));
+  expect(verification.properties).toMatchObject(problem.properties);
+  expect(problem.required.sort()).toEqual(["code", "detail", "status", "title"]);
+  expect(problem.properties.code).toMatchObject({ type: "string" });
+  expect(problem.properties.code).not.toHaveProperty("enum");
+  for (const [path, item] of Object.entries(spec.paths)) {
+    for (const operation of Object.values(item)) {
+      for (const [status, response] of Object.entries(operation.responses)) {
+        if (Number(status) < 400) continue;
+        const { content } = response.$ref ? spec.components.responses[response.$ref.split("/").pop()!] : response;
+        if (path.startsWith("/api/v1/")) {
+          expect(Object.keys(content), path).toEqual(["application/problem+json"]);
+          expect(content["application/problem+json"].schema.$ref).toMatch(/^#\/components\/schemas\/(Problem|SiteHostVerificationFailed)$/);
+        } else if (content?.["application/json"]) {
+          expect(content["application/json"].schema.$ref).toBe("#/components/schemas/Error");
+        }
+      }
+    }
+  }
 });

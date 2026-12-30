@@ -1,5 +1,5 @@
 import type { Actor, EndpointField, EventType } from "../../core/event/model";
-import { SYSTEM_ACTOR } from "../../core/event/model";
+import { currentEventName, SYSTEM_ACTOR } from "../../core/event/model";
 import type { Row, SqlClient, SqlStatement, SqlValue } from "../../core/sql/port";
 import {
   DISABLE_AFTER_FAILURES, DISABLE_AFTER_MS, ENDPOINTS_PER_PROJECT, MANUAL_DELIVERIES_PER_MINUTE, MAX_REPLAY,
@@ -33,7 +33,7 @@ export class SqlWebhookStore implements WebhookStore {
   /** `events` writes through the same `db`. */
   constructor(private readonly db: SqlClient, private readonly events: EventRecorder) {}
 
-  async create(e: NewEndpoint, actor: Actor): Promise<boolean> {
+  async create(e: NewEndpoint, actor: Actor): Promise<"created" | "too_many" | "project_gone"> {
     const now = Date.now();
     const [inserted] = await this.events.as(actor).batch([
       {
@@ -45,7 +45,8 @@ export class SqlWebhookStore implements WebhookStore {
       },
       webhookChanged("webhook.created", e.id),
     ]);
-    return inserted.rowsAffected > 0;
+    if (inserted.rowsAffected > 0) return "created";
+    return await queryFirst(this.db, "SELECT 1 AS found FROM projects WHERE id = ?1", [e.projectId]) ? "too_many" : "project_gone";
   }
 
   async list(projectId: string): Promise<WebhookEndpoint[]> {
@@ -151,7 +152,7 @@ export class SqlWebhookStore implements WebhookStore {
   ): Promise<WebhookDelivery[] | ManualRefusal> {
     const now = Date.now();
     const recent = "(SELECT COUNT(*) FROM webhook_deliveries WHERE project_id = ?2 AND kind <> 'event' AND created_at > ?3 - 60000)";
-    const enabled = "EXISTS (SELECT 1 FROM webhook_endpoints WHERE id = ?1 AND project_id = ?2 AND enabled = 1)";
+    const enabled = "(SELECT enabled FROM webhook_endpoints WHERE id = ?1 AND project_id = ?2)";
     const bound = [endpointId, projectId, now, kind, ...args];
     const [state, inserted] = await this.db.batch([
       {
@@ -164,12 +165,13 @@ export class SqlWebhookStore implements WebhookStore {
                 (id, endpoint_id, project_id, event_id, event_type, kind, replay, state, attempts, next_attempt_at, created_at, updated_at)
               SELECT 'whd_' || lower(hex(randomblob(16))), ?1, ?2, p.event_id, p.event_type, ?4, p.replay, 'pending', 0, ?3, ?3, ?3
                 FROM (${picked}) p
-               WHERE ${enabled} AND ${recent} + (SELECT COUNT(*) FROM (${picked})) <= ${MANUAL_DELIVERIES_PER_MINUTE}
+               WHERE ${enabled} = 1 AND ${recent} + (SELECT COUNT(*) FROM (${picked})) <= ${MANUAL_DELIVERIES_PER_MINUTE}
                ORDER BY p.seq
               RETURNING ${DELIVERY_COLUMNS}`,
         args: bound,
       },
     ]);
+    if (state.rows[0].enabled === null) return "not_found";
     if (!state.rows[0].enabled) return "disabled";
     if (state.rows[0].limited) return "rate_limited";
     return inserted.rows.map(parseDelivery);
@@ -188,7 +190,7 @@ export class SqlWebhookStore implements WebhookStore {
       endpointId: String(row.endpoint_id),
       projectId: String(row.project_id),
       eventId: String(row.event_id),
-      eventType: row.event_type as EventType,
+      eventType: currentEventName(String(row.event_type)) as EventType,
       kind: row.kind as DeliveryKind,
       attempts: Number(row.attempts),
       createdAt: Number(row.created_at),
@@ -433,7 +435,7 @@ function parseDelivery(row: Row): WebhookDelivery {
     endpointId: String(row.endpoint_id),
     projectId: String(row.project_id),
     eventId: String(row.event_id),
-    eventType: row.event_type as EventType,
+    eventType: currentEventName(String(row.event_type)) as EventType,
     kind: row.kind as DeliveryKind,
     replay: Number(row.replay),
     state: row.state as DeliveryState,

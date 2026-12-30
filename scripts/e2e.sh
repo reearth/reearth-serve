@@ -6,6 +6,7 @@ ENDPOINT="http://localhost:${PORT}"
 INTERNAL_API_SECRET="${INTERNAL_API_SECRET:-e2e-internal-secret}"
 EVENT_ERASURE_SECRET="${EVENT_ERASURE_SECRET:-e2e-event-erasure-secret-32-chars}"
 MOCK_OIDC_PORT="${MOCK_OIDC_PORT:-18999}"
+ORIGINAL_VERSIONS="${ORIGINAL_VERSIONS:-on}"
 WRANGLER_CONFIG="wrangler.toml"
 WRANGLER_BACKUP=""
 
@@ -15,23 +16,11 @@ if [ -f .dev.vars ]; then
   exit 1
 fi
 
-# Each background command gets a process group of its own, so that cleanup also
-# stops the children of npm and npx, which can outlive them. Such a group stops
-# when it reads the terminal, hence the empty input.
-set -m
+. scripts/e2e-servers.sh
 
 cleanup() {
-  set +e # writing to a closed terminal fails, and must not end the cleanup
-  if [ -n "${DEV_PID:-}" ]; then
-    echo "Stopping dev server (PID $DEV_PID)..."
-    kill -- "-$DEV_PID" 2>/dev/null || true
-    wait "$DEV_PID" 2>/dev/null || true
-  fi
-  if [ -n "${OIDC_PID:-}" ]; then
-    echo "Stopping mock OIDC server (PID $OIDC_PID)..."
-    kill -- "-$OIDC_PID" 2>/dev/null || true
-    wait "$OIDC_PID" 2>/dev/null || true
-  fi
+  set +e
+  stop_servers "${DEV_PID:-}" "${OIDC_PID:-}"
   # Restore wrangler.jsonc
   if [ -n "${WRANGLER_BACKUP}" ] && [ -f "${WRANGLER_BACKUP}" ]; then
     mv "${WRANGLER_BACKUP}" "${WRANGLER_CONFIG}"
@@ -41,23 +30,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
+refuse_taken "mock OIDC server" "$MOCK_OIDC_PORT"
+refuse_taken "dev server" "$PORT"
+
 # Start mock OIDC server
 echo "Starting mock OIDC server on port ${MOCK_OIDC_PORT}..."
 MOCK_OIDC_PORT="${MOCK_OIDC_PORT}" npx tsx e2e/mock-oidc.ts < /dev/null &
 OIDC_PID=$!
 
-# Wait for mock OIDC server to be ready
-for i in $(seq 1 10); do
-  if curl -sf "http://localhost:${MOCK_OIDC_PORT}/.well-known/openid-configuration" > /dev/null 2>&1; then
-    echo "Mock OIDC server is ready."
-    break
-  fi
-  if ! kill -0 "$OIDC_PID" 2>/dev/null; then
-    echo "Mock OIDC server exited unexpectedly."
-    exit 1
-  fi
-  sleep 0.5
-done
+wait_ready "mock OIDC server" "$OIDC_PID" "$MOCK_OIDC_PORT" /.well-known/openid-configuration 10
 
 OIDC_ISSUER="http://localhost:${MOCK_OIDC_PORT}/"
 
@@ -89,12 +70,14 @@ OIDC_AUDIENCE = \"e2e-audience\"
 # exercise the feature rather than its fail-closed 503.
 {
   echo 'ANONYMOUS_UPLOAD_ENABLED = "true"'
+  echo "ORIGINAL_VERSIONS = \"${ORIGINAL_VERSIONS}\""
   echo "BLOB_STORAGE_ENABLED = \"${BLOB_STORAGE_ENABLED:-true}\""
   echo 'ANONYMOUS_UPLOAD_IN_PRODUCTION = "true"'
   echo "INTERNAL_API_SECRET = \"${INTERNAL_API_SECRET}\""
   echo "EVENT_ERASURE_SECRET = \"${EVENT_ERASURE_SECRET}\""
   echo 'SIGNING_SECRET = "e2e-signing-e2e-signing-e2e-signing"'
   echo 'DELIVERY_TOKEN_KEYS = '"'"'{"active":"e2e","keys":{"e2e":"ZTJlLWRlbGl2ZXJ5LXRva2VuLWtleS0zMi1ieXRlcyE="}}'"'"''
+  echo 'SERVICE_CLIENTS = '"'"'{"e2e-program":{"sub":"e2e-program@clients","workspaces":["e2e-workspace"],"role":"editor"}}'"'"''
   echo 'WEBHOOK_SECRET_KEYS = '"'"'{"active":"e2e","keys":{"e2e":"ZTJlLXdlYmhvb2stc2VjcmV0LWtleS0zMi1ieXRlcyE="}}'"'"''
   echo "SITE_HOST_SUFFIX = \".localhost:${PORT}\""
   echo 'SITE_REGISTRABLE_DOMAIN = "localhost"'
@@ -107,30 +90,16 @@ OIDC_AUDIENCE = \"e2e-audience\"
 } > .dev.vars
 
 echo "Starting dev server on port ${PORT}..."
-SERVE_DEV_ALLOWED_HOSTS=".serve-e2e.test" npm run dev -- --port "$PORT" < /dev/null &
+SERVE_DEV_ALLOWED_HOSTS=".serve-e2e.test" npm run dev -- --port "$PORT" --strictPort < /dev/null &
 DEV_PID=$!
 
 # The dev server builds the container images before it listens, which takes
 # minutes without a Docker cache.
-echo "Waiting for server at ${ENDPOINT}..."
-for i in $(seq 1 600); do
-  if curl -sf "${ENDPOINT}/api/v1/health" > /dev/null 2>&1; then
-    echo "Server is ready."
-    break
-  fi
-  if ! kill -0 "$DEV_PID" 2>/dev/null; then
-    echo "Dev server exited unexpectedly."
-    exit 1
-  fi
-  sleep 1
-done
-
-if ! curl -sf "${ENDPOINT}/api/v1/health" > /dev/null 2>&1; then
-  echo "Server did not become ready within 10 minutes."
-  exit 1
-fi
+wait_ready "dev server" "$DEV_PID" "$PORT" /api/v1/health 600
+require_servers "$OIDC_PID" "$MOCK_OIDC_PORT" "$DEV_PID" "$PORT"
 
 echo "Running E2E tests..."
+E2E_ORIGINAL_VERSIONS="${ORIGINAL_VERSIONS}" \
 E2E_ENDPOINT="${ENDPOINT}" \
 E2E_MOCK_OIDC="http://localhost:${MOCK_OIDC_PORT}" \
 E2E_INTERNAL_API_SECRET="${INTERNAL_API_SECRET}" \

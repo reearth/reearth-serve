@@ -44,6 +44,33 @@ export class SqlKeyValue implements KeyValue {
     await this.db.execute("DELETE FROM kv WHERE key = ?", [key]);
   }
 
+  /**
+   * Makes whoever knows `token` the only holder of `key` for a while, among all
+   * servers on this database. False while somebody else holds it.
+   */
+  async takeLease(key: string, token: string, seconds: number): Promise<boolean> {
+    const now = this.now();
+    const { rowsAffected } = await this.db.execute(
+      "INSERT INTO kv (key, value, expires_at) VALUES (?1, ?2, ?3) " +
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at WHERE kv.expires_at <= ?4",
+      [key, token, now + seconds * 1000, now],
+    );
+    return rowsAffected > 0;
+  }
+
+  /** Starts the lease anew. False when somebody else may have held it since it was taken. */
+  async extendLease(key: string, token: string, seconds: number): Promise<boolean> {
+    const { rowsAffected } = await this.db.execute(
+      "UPDATE kv SET expires_at = ? WHERE key = ? AND value = ?",
+      [this.now() + seconds * 1000, key, token],
+    );
+    return rowsAffected > 0;
+  }
+
+  async releaseLease(key: string, token: string): Promise<void> {
+    await this.db.execute("DELETE FROM kv WHERE key = ? AND value = ?", [key, token]);
+  }
+
   /** Drop rows whose TTL has passed. Returns how many went. */
   async sweepExpired(): Promise<number> {
     const { rowsAffected } = await this.db.execute(

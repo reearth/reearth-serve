@@ -1,3 +1,4 @@
+import { withDetail } from "../../core/errors.testing";
 // A presigned URL does not limit how much a client stores under it, so the
 // completion compares the stored size with the declared one.
 import { createHash } from "node:crypto";
@@ -10,7 +11,7 @@ import { SubrequestBudget } from "../../core/cleanup/usecase";
 import { buildNodeRuntime, type NodeRuntime } from "./deps";
 
 const DECLARED = 10;
-const TOO_LARGE = { error: "The uploaded file is larger than its declared size; nothing was stored" };
+const TOO_LARGE = withDetail("The uploaded file is larger than its declared size; nothing was stored");
 
 let runtime: NodeRuntime;
 let app: ReturnType<typeof createApp>;

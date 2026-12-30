@@ -62,7 +62,7 @@ function get(
  * itself (`/site.zip`) is what the host serves — enough to tell "the site is
  * being served" from "it is not".
  */
-async function claimedSite(token: string, projectId: string, prefix = "e2e-site") {
+async function claimedSite(token: string, projectId: string, prefix = "e2e-site", minLength = 0) {
   const suffix = SUFFIX ?? "";
   const zip = new TextEncoder().encode("PK\x03\x04 not really a zip");
   const upload = await fetch(`${BASE}/api/v1/assets`, {
@@ -80,7 +80,7 @@ async function claimedSite(token: string, projectId: string, prefix = "e2e-site"
   if (upload.status !== 201) throw new Error(`upload failed: ${upload.status}`);
   const assetId = (await upload.json() as { asset: { id: string } }).asset.id;
 
-  const name = `${prefix}-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4)}`;
+  const name = `${prefix}-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4)}`.padEnd(minLength, "x");
   const claimed = await fetch(`${BASE}/api/v1/assets/${assetId}/hosts`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
@@ -118,6 +118,8 @@ describe.skipIf(!SUFFIX)("site hosts", () => {
       "index.html": "<!doctype html><title>arrived</title>",
       "404.html": "<!doctype html><title>missing</title>",
       "docs/index.html": "<!doctype html><title>docs</title>",
+      "_thumbs/a.webp": "custom",
+      "_thumbs/xs.webp": "small",
       "_headers": "/index.html\n  X-Site-Rule: in-place\n",
       "_redirects": "/old /docs/ 301\n",
     });
@@ -129,19 +131,24 @@ describe.skipIf(!SUFFIX)("site hosts", () => {
     const root = await get(host, "/");
     expect(root.status).toBe(200);
     expect(root.body).toBe("<!doctype html><title>arrived</title>");
-    expect((await get(host, "/index.html")).headers["x-site-rule"]).toBe("in-place");
+    expect((await get(host, "/_thumbs/a.webp")).body).toBe("custom");
+    expect((await get(host, "/_thumbs/xs.webp")).body).toBe("small");
+    const page = await get(host, "/index.html?thumb=x");
+    expect(page.body).toBe(root.body);
+    expect(page.headers["x-site-rule"]).toBe("in-place");
 
-    const docs = await get(host, "/docs");
+    const docs = await get(host, "/docs?thumb=md");
     expect(docs.status).toBe(301);
+    expect(docs.headers.location).toBe("/docs/?thumb=md");
     expect((await get(host, "/docs/")).body).toBe("<!doctype html><title>docs</title>");
 
-    const missing = await get(host, "/nope.png");
+    const missing = await get(host, "/nope.png?thumb=x");
     expect(missing.status).toBe(404);
     expect(missing.body).toBe("<!doctype html><title>missing</title>");
 
-    const moved = await get(host, "/old");
+    const moved = await get(host, "/old?thumb=x");
     expect(moved.status).toBe(301);
-    expect(moved.headers.location).toContain("/docs/");
+    expect(moved.headers.location).toBe("/docs/?thumb=x");
     expect((await get(host, "/_redirects")).status).toBe(404);
   });
 
@@ -194,14 +201,22 @@ describe.skipIf(!SUFFIX)("site hosts", () => {
     expect(archive.status).toBe(200);
     expect(archive.body).toContain("not really a zip");
 
+    const reserved = await fetch(`${BASE}/api/v1/assets/${assetId}/hosts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ hostname: "www" }),
+    });
+    expect(reserved.status).toBe(400);
+    expect(await reserved.json()).toMatchObject({ code: "name_reserved", detail: "name is reserved" });
+
     // The name is taken now.
     const again = await fetch(`${BASE}/api/v1/assets/${assetId}/hosts`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify({ hostname: name }),
     });
-    expect(again.status).toBe(400);
-    expect((await again.json() as { error: string }).error).toBe("name is taken");
+    expect(again.status).toBe(409);
+    expect(await again.json()).toMatchObject({ code: "name_taken", detail: "name is taken" });
 
     const listed = await fetch(`${BASE}/api/v1/assets/${assetId}/hosts`, {
       headers: { Authorization: `Bearer ${token}` },
@@ -225,8 +240,8 @@ describe.skipIf(!SUFFIX)("site hosts", () => {
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify({ hostname: name }),
     });
-    expect(reclaim.status).toBe(400);
-    expect((await reclaim.json() as { error: string }).error).toMatch(/on cooldown until/);
+    expect(reclaim.status).toBe(409);
+    expect(await reclaim.json()).toMatchObject({ code: "name_released", detail: expect.stringMatching(/on cooldown until/) });
   });
 
   // ADR-013 B3 through the delete batch (compliance#258 REL-11): deleting the
@@ -256,8 +271,8 @@ describe.skipIf(!SUFFIX)("site hosts", () => {
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify({ hostname: name }),
     });
-    expect(reclaim.status).toBe(400);
-    expect((await reclaim.json() as { error: string }).error).toMatch(/on cooldown until/);
+    expect(reclaim.status).toBe(409);
+    expect(await reclaim.json()).toMatchObject({ code: "name_released", detail: expect.stringMatching(/on cooldown until/) });
   });
 
   // Publish state (ADR-013 B3): the name is held either way, so the only thing
@@ -305,14 +320,15 @@ describe.skipIf(!SUFFIX)("site hosts", () => {
       body: JSON.stringify({ hostname: "demo-site-name" }),
     });
     expect(res.status).toBe(400);
-    expect((await res.json() as { error: string }).error).toBe("names require a project asset");
+    expect((await res.json() as { detail: string }).detail).toBe("names require a project asset");
   });
 
   // Preview hosts (ADR-013 B4).
   test("v{n}-- and latest-- serve their versions once previews are on", async () => {
     const token = await signToken();
     const projectId = await createProjectForAuth(token, "e2e-site-previews");
-    const { assetId, name } = await claimedSite(token, projectId, "e2e-prev");
+    const { assetId, name } = await claimedSite(token, projectId, "e2e-prev", 50);
+    expect(name).toHaveLength(50);
 
     const uploadVersion = async (text: string) => {
       const body = new TextEncoder().encode(text);
@@ -503,7 +519,7 @@ describe.skipIf(!SUFFIX)("site hosts", () => {
     test("a registered domain does not resolve until it is verified", async () => {
       const token = await signToken();
       const projectId = await createProjectForAuth(token, "e2e-custom-unverified");
-      const hostname = `unverified-${Date.now().toString(36)}.example.jp`;
+      const hostname = `unverified-${Date.now().toString(36)}.serve-e2e.test`;
       const { body } = await registerCustom(token, projectId, hostname);
 
       expect(body.host.kind).toBe("custom");
@@ -529,7 +545,7 @@ describe.skipIf(!SUFFIX)("site hosts", () => {
     test.skipIf(!MOCK_DOH)("the TXT record verifies the domain and it starts serving", async () => {
       const token = await signToken();
       const projectId = await createProjectForAuth(token, "e2e-custom-verify");
-      const hostname = `verified-${Date.now().toString(36)}.example.jp`;
+      const hostname = `verified-${Date.now().toString(36)}.serve-e2e.test`;
       const { assetId, body } = await registerCustom(token, projectId, hostname);
 
       const verify = () => fetch(
@@ -540,8 +556,8 @@ describe.skipIf(!SUFFIX)("site hosts", () => {
       // Nothing published yet: 409, with the record repeated.
       const missing = await verify();
       expect(missing.status).toBe(409);
-      const failure = await missing.json() as { error: string; verification: { record: string } };
-      expect(failure.error).toBe("verification record not found");
+      const failure = await missing.json() as { detail: string; verification: { record: string } };
+      expect(failure.detail).toBe("verification record not found");
       expect(failure.verification.record).toBe(body.verification.record);
 
       // Publish it alongside an unrelated record, the way a real domain has.
@@ -571,7 +587,7 @@ describe.skipIf(!SUFFIX)("site hosts", () => {
         },
       );
       expect(previews.status).toBe(400);
-      expect((await previews.json() as { error: string }).error)
+      expect((await previews.json() as { detail: string }).detail)
         .toBe("previews are not available on custom domains");
 
       // Release turns it into the 410 tombstone, as it does for a name.
@@ -587,7 +603,7 @@ describe.skipIf(!SUFFIX)("site hosts", () => {
       const token = await signToken();
       const projectId = await createProjectForAuth(token, "e2e-custom-cli");
       const { assetId } = await claimedSite(token, projectId, "e2e-custom-cli");
-      const hostname = `cli-${Date.now().toString(36)}.example.jp`;
+      const hostname = `cli-${Date.now().toString(36)}.serve-e2e.test`;
 
       const configDir = mkdtempSync(join(tmpdir(), "serve-e2e-custom-config-"));
       writeFileSync(

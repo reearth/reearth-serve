@@ -1,6 +1,7 @@
 // The condition of an overwrite, checked again by the write itself: the body
 // may arrive long after the first check, and others may write the key meanwhile.
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { createSqliteClient } from "../../adapters/memory/sqlite-node";
 import { fixture } from "../../adapters/memory/fixture";
 import { storeCredentials } from "../../adapters/memory/service-fixture";
 import { MemoryProjectStore } from "../../adapters/memory/site-fixture";
@@ -94,6 +95,52 @@ async function client(deps: Deps, swept = true) {
 afterEach(() => { vi.restoreAllMocks(); });
 
 const STORES = [["memory", memoryDeps], ["sql", () => sqlDeps()], ["sql, with a version 0", () => sqlDeps("on")]] as const;
+
+test.each([null, "old"])("an unconditional delete stays within its SQL budget (upstream %s)", async (upstream) => {
+  const db = createSqliteClient();
+  const { deps } = buildNodeRuntime({}, db);
+  await deps.projects.save(project);
+  await deps.compat.insertBucket({ ...bucket, upstream });
+  const c = await client(deps);
+  const execute = vi.spyOn(db, "execute");
+  const batch = vi.spyOn(db, "batch");
+  expect((await c.layer.delete(BUCKET, KEY)).ok).toBe(true);
+  expect([execute.mock.calls.length, batch.mock.calls.map(([rows]) => rows.length)]).toEqual([upstream ? 10 : 9, [16]]);
+});
+
+describe.each(STORES)("a conditional delete (%s)", (_, mk) => {
+  test("the generation is read after acquiring the lease", async () => {
+    const deps = await mk();
+    const c = await client(deps);
+    const lease = deps.compat.lease.bind(deps.compat);
+    vi.spyOn(deps.compat, "lease").mockImplementationOnce(async (...args) => {
+      await c.rest("changed");
+      return lease(...args);
+    });
+    const check = vi.fn(() => ({ code: "precondition_failed" } as const));
+    expect(await c.layer.delete(BUCKET, KEY, check)).toEqual(PRECONDITION_FAILED);
+    expect(check).toHaveBeenCalledWith(await c.live());
+  });
+
+  test.each(["REST", "lease takeover"])("a %s overwrite before the delete commits keeps the new version and its bytes", async (writer) => {
+    const deps = await mk();
+    await deps.compat.updateBucket("p1", BUCKET, { upstream: "old" });
+    const c = await client(deps, mk !== memoryDeps);
+    const remove = deps.writes.deleteAsset.bind(deps.writes);
+    vi.spyOn(deps.writes, "deleteAsset").mockImplementationOnce(async (input) => {
+      if (writer === "REST") await c.rest("changed");
+      else {
+        c.clock.now += HOLD_STALE_MS + 1;
+        written(await c.put("changed"));
+      }
+      return remove(input);
+    });
+    expect(await c.layer.delete(BUCKET, KEY, () => null)).toEqual(PRECONDITION_FAILED);
+    expect(await deps.compat.tombstones.covers(BUCKET, [{ scope: "object", key: KEY }])).toBe(false);
+    expect((await c.live()).generation).not.toBe(c.first.generation);
+    expect(await c.added()).toEqual([1, 1]);
+  });
+});
 
 describe.each(STORES)("an overwrite that names the generation it replaces (%s)", (_, mk) => {
   const swept = mk !== memoryDeps;

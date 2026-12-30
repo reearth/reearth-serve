@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, openAsBlob, readFileSync, statSync } from "node:fs";
+import { GZIP_SIGNATURE_LENGTH, startsLikeGzip } from "../core/asset/compression";
 import type { FileEntry } from "../shared/api";
 import { md5File, sha256File } from "./hash";
 import { crc32 } from "./zip";
@@ -17,24 +18,34 @@ import { crc32 } from "./zip";
  * 2. `hash` (`md5:<hex>`): the store's ETag for a single file, which is not an
  *    MD5 after a multipart upload, or the extractor's MD5 for an archive entry.
  *    `crc32:<hex>` with a matching size, for a zip entry listed in place.
- * 3. Size alone, for entries with neither, or with a scheme this CLI does not know.
+ * 3. Download the file if there is no comparable hash, even when sizes match.
  *
  * Rows stored before ADR-017 that the backfill has not hashed, and uploads
  * still `pending` verification, carry no usable SHA-256 and take 2 or 3.
- * A local file is read only when a hash comparison is actually needed, and
- * then streamed.
+ * Only hash the local file when a comparison needs it.
  */
 export async function isUnchanged(entry: FileEntry, localPath: string): Promise<boolean> {
   if (!existsSync(localPath)) return false;
   const localSize = statSync(localPath).size;
-  if (entry.sha256 && entry.integrity === "verified" && !entry.contentEncoding) {
+  const verified = entry.integrity === "verified" ? entry.sha256 : undefined;
+  if (verified && !entry.contentEncoding) {
     if (localSize !== entry.size) return false;
-    return (await sha256File(localPath)) === entry.sha256;
+    return (await sha256File(localPath)) === verified;
   }
-  const sameSize = localSize === entry.size;
-  if (entry.hash?.startsWith("md5:")) return (await md5File(localPath)) === entry.hash;
-  if (entry.hash?.startsWith("crc32:")) return sameSize && crc32Of(localPath) === entry.hash;
-  return sameSize;
+  const hash = entry.hash ?? "";
+  const md5 = /^md5:[0-9a-f]{32}$/.test(hash);
+  const crc = /^crc32:[0-9a-f]{8}$/.test(hash) && localSize === entry.size;
+  if (!md5 && !crc) return false;
+
+  const local = md5 ? await md5File(localPath) : crc32Of(localPath);
+  if (local !== hash) return false;
+  if (entry.contentEncoding !== "gzip") return true;
+
+  // A decoded tile can itself be gzip. Only the stored digest identifies the outer layer.
+  const file = await openAsBlob(localPath);
+  const start = await file.slice(0, GZIP_SIGNATURE_LENGTH).arrayBuffer();
+  if (!startsLikeGzip(new Uint8Array(start))) return true;
+  return !!verified && (await sha256File(localPath)) !== verified;
 }
 
 function crc32Of(path: string): string {

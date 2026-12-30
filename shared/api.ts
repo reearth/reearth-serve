@@ -105,19 +105,18 @@ export const uploadEncodingSchema = enumComponent("UploadEncoding", z.enum(["gzi
 
 /**
  * A machine-readable reason on an error response, for the errors a client
- * acts on differently (ADR-017 P5). Most errors carry none; the message in
- * `error` is for people and may change, the code does not.
+ * acts on differently (ADR-017 P5). The detail is for people and may change.
  *
  * - `checksum_mismatch` (422) — the declared SHA-256 does not match the bytes;
  *   nothing was stored. An empty body with a declared hash other than the
  *   hash of zero bytes gets this too: there is no hash-only upload. Labelled
- *   gzip, an empty body answers 400 without a code instead.
+ *   gzip, an empty body answers 400 instead.
  * - `upload_under_verification` (409) — a new version while the asset's
  *   declared first upload is still `integrity: pending`. Retry once the
  *   asset's `integrity` is `verified`; if the asset is gone, the first upload
  *   was rejected.
  * - `verification_stopped` (409): the same, but the verification has run out
- *   of retries. Retry the job that `error` names; waiting does not help.
+ *   of retries. Retry the job that `detail` names; waiting does not help.
  * - `blob_unavailable` (409) — a direct upload could not be stored because of
  *   a concurrent change on the server; nothing was stored. Retry at once.
  *
@@ -144,7 +143,7 @@ export const workspaceSchema = component("Workspace", z.object({
   updatedAt: directoryTimestamp,
 }));
 
-export const createWorkspaceBodySchema = component("CreateWorkspaceRequest", z.object({
+export const createWorkspaceBodySchema = component("CreateWorkspaceRequest", z.strictObject({
   name: z.string().min(1).max(100),
 }));
 
@@ -158,12 +157,14 @@ export const memberSchema = component("Member", z.object({
   updatedAt: directoryTimestamp,
 }));
 
-export const addMemberBodySchema = component("AddMemberRequest", z.object({
-  userId: z.string(),
+export const MAX_ID_LENGTH = 255;
+
+export const addMemberBodySchema = component("AddMemberRequest", z.strictObject({
+  userId: z.string().max(MAX_ID_LENGTH),
   role: roleSchema,
 }));
 
-export const updateMemberBodySchema = component("UpdateMemberRoleRequest", z.object({
+export const updateMemberBodySchema = component("UpdateMemberRoleRequest", z.strictObject({
   role: roleSchema,
 }));
 
@@ -178,7 +179,7 @@ export const projectSchema = component("Project", z.object({
   workspaceId: z.string().optional(),
 }));
 
-export const createProjectBodySchema = component("CreateProjectRequest", z.object({
+export const createProjectBodySchema = component("CreateProjectRequest", z.strictObject({
   name: z.string().min(1).max(100),
   workspaceId: z.string().optional(),
 }));
@@ -414,7 +415,7 @@ export const siteHostVerificationSchema = z.object({
   cname: z.object({ target: z.string() }),
 });
 
-export const claimSiteHostBodySchema = component("ClaimSiteHostRequest", z.object({
+export const claimSiteHostBodySchema = component("ClaimSiteHostRequest", z.strictObject({
   /**
    * For `subdomain`: the bare label (`flood-map`) or the full host.
    * For `custom`: the whole hostname the customer owns (`map.city.example.jp`).
@@ -433,7 +434,7 @@ export const claimSiteHostBodySchema = component("ClaimSiteHostRequest", z.objec
  * Both are optional, but an empty body is a no-op the caller did not mean, so
  * at least one must be present.
  */
-export const updateSiteHostBodySchema = component("UpdateSiteHostRequest", z.object({
+export const updateSiteHostBodySchema = component("UpdateSiteHostRequest", z.strictObject({
   disabled: z.boolean().optional(),
   previews: z.boolean().optional(),
 }).refine(
@@ -465,7 +466,7 @@ export const multipartUploadResultSchema = component("MultipartUploadSession", z
   expiresAt: z.number(),
 }));
 
-export const uploadPartSchema = component("UploadPart", z.object({
+export const uploadPartSchema = component("UploadPart", z.strictObject({
   partNumber: z.number().int().min(1).max(10_000),
   etag: z.string(),
 }));
@@ -520,7 +521,7 @@ export const fileEntrySchema = component("FileEntry", z.object({
    * listed in place. When `contentEncoding` is set the hash is of the encoded
    * bytes, not of what a decompressing client ends up with.
    */
-  sha256: z.string().optional(),
+  sha256: z.string().optional().describe("Recorded SHA-256 of the stored bytes. For a single file, omitted with `integrity` if the object's current tag differs from its recorded completion tag, unless the file has moved to a shared blob."),
   integrity: integritySchema.optional(),
 }));
 
@@ -532,7 +533,7 @@ export const MAX_UPLOAD_PARTS = 10000;
 
 export const MAX_CONTENT_TYPE_LENGTH = 256;
 
-export const createUploadSessionBodySchema = component("CreateUploadSessionRequest", z.object({
+export const createUploadSessionBodySchema = component("CreateUploadSessionRequest", z.strictObject({
   filename: filenameSchema,
   contentType: z.string().max(MAX_CONTENT_TYPE_LENGTH).optional(),
   size: z.number().int().nonnegative(),
@@ -560,7 +561,7 @@ export const createUploadSessionBodySchema = component("CreateUploadSessionReque
   skipExtraction: z.boolean().optional(),
 }));
 
-export const completeUploadBodySchema = component("CompleteUploadSessionRequest", z.object({
+export const completeUploadBodySchema = component("CompleteUploadSessionRequest", z.strictObject({
   parts: z.array(uploadPartSchema).nullish(),
 }));
 
@@ -580,11 +581,11 @@ export const updateJobStatusBodySchema = z.object({
 export const PASSWORD_MIN_LENGTH = 8;
 export const PASSWORD_MAX_LENGTH = 128;
 
-export const updateAssetBodySchema = component("UpdateAssetRequest", z.object({
+export const updateAssetBodySchema = component("UpdateAssetRequest", z.strictObject({
   description: z.string().optional(),
   userMeta: z.record(z.string(), z.unknown()).optional(),
   activeVersionId: z.string().nullable().optional(),
-  expiresAt: z.number().optional(),
+  expiresAt: z.number().int().optional(),
   /**
    * Set the access mode (ADR-013 B7, ADR-014 §1). `password` requires
    * `password`; `public` and `restricted` forbid it, so neither can be typed
@@ -608,13 +609,13 @@ export const updateAssetBodySchema = component("UpdateAssetRequest", z.object({
 
 // --- Version update ---
 
-export const updateVersionBodySchema = component("UpdateVersionRequest", z.object({
+export const updateVersionBodySchema = component("UpdateVersionRequest", z.strictObject({
   userMeta: z.record(z.string(), z.unknown()).optional(),
 }));
 
 // --- Set active version ---
 
-export const setActiveVersionBodySchema = component("SetActiveVersionRequest", z.object({
+export const setActiveVersionBodySchema = component("SetActiveVersionRequest", z.strictObject({
   versionId: z.string().nullable(),
 }));
 
@@ -624,7 +625,7 @@ export const SIGNED_URL_MIN_EXPIRES_IN = 60;
 export const SIGNED_URL_MAX_EXPIRES_IN = 7 * 24 * 60 * 60;
 export const SIGNED_URL_DEFAULT_EXPIRES_IN = 3600;
 
-export const createSignedUrlBodySchema = component("CreateSignedUrlRequest", z.object({
+export const createSignedUrlBodySchema = component("CreateSignedUrlRequest", z.strictObject({
   prefix: z.string().optional().meta({
     description: "Decoded path inside the asset the token covers, never percent-encoded. One leading `/` is stripped; a `.` or `..` segment, a backslash or NUL is refused. Empty or omitted covers the whole asset",
   }),
@@ -645,6 +646,47 @@ export const signedUrlSchema = component("SignedUrl", z.object({
 }));
 
 // --- Error response ---
+
+export const ERROR_CODES = {
+  project_required: 400,
+  content_length_mismatch: 400, not_gzip: 400, asset_password_protected: 400, asset_not_archive: 400, asset_without_project: 400,
+  already_extracted: 409, original_deleted: 409, concurrent_change: 409, last_usable_version: 409, extraction_in_progress: 409,
+  storage_capacity_exceeded: 413, declared_size_exceeded: 422,
+  presigned_uploads_unavailable: 501, delivery_tokens_unavailable: 501,
+  password_protection_unavailable: 501, upload_cancel_unconfirmed: 503,
+  workspace_required: 400,
+  project_not_empty: 409, workspace_not_empty: 409, member_exists: 409, last_owner: 409,
+  managed_externally: 405, not_for_service_clients: 405,
+  job_completed: 409, nothing_to_run: 409, rate_limited: 429,
+  thumbnails_unavailable: 501, thumbnail_unsupported: 422, source_missing: 409, thumbnail_queue_unavailable: 503,
+  limit_reached: 409, name_taken: 409,
+  cursor_ahead: 400, webhooks_unavailable: 501, webhook_url_refused: 400, webhook_disabled: 409,
+  host_lookup_failed: 503,
+  unknown_upstream: 400, bucket_not_empty: 409, bucket_without_upstream: 409,
+  project_without_workspace: 400, storage_api_unavailable: 501,
+  site_hosts_unavailable: 501, name_invalid: 400, name_reserved: 400, name_released: 409,
+  domain_not_verified: 409, previews_unavailable: 400, not_custom_domain: 400,
+  authentication_required: 401, invalid_token: 401, unknown_account: 401, invalid_session: 401,
+  permission_denied: 403, address_blocked: 403,
+  asset_not_found: 404, version_not_found: 404, upload_not_found: 404, project_not_found: 404,
+  workspace_not_found: 404, member_not_found: 404, job_not_found: 404, host_not_found: 404,
+  webhook_not_found: 404, bucket_not_found: 404, credential_not_found: 404,
+  storage_quota_exceeded: 413, authorization_unavailable: 503,
+  invalid_parts: 400, checksum_mismatch: 422, upload_under_verification: 409, verification_stopped: 409, blob_unavailable: 409,
+  route_not_found: 404, method_not_allowed: 405, invalid_json: 400, invalid_request: 400,
+  body_incomplete: 400, body_timeout: 408, body_too_large: 413, server_busy: 503, internal_error: 500,
+  files_not_ready: 409, files_not_readable: 409,
+} as const satisfies Record<string, number>;
+
+export const MAX_FIELD_ERRORS = 20;
+
+export const problemSchema = component("Problem", z.object({
+  title: z.string(),
+  status: z.number().int(),
+  code: z.string().describe("Only codes listed in x-error-codes are stable. New codes can appear."),
+  detail: z.string(),
+  errors: z.array(z.object({ field: z.string(), code: z.string(), detail: z.string() })).max(MAX_FIELD_ERRORS).optional(),
+}));
 
 export const errorResponseSchema = component("Error", z.object({
   error: z.string(),
@@ -685,7 +727,7 @@ export type CreateUploadSessionBody = z.infer<typeof createUploadSessionBodySche
 export type CompleteUploadBody = z.infer<typeof completeUploadBodySchema>;
 export type UpdateJobStatusBody = z.infer<typeof updateJobStatusBodySchema>;
 export type ErrorResponse = z.infer<typeof errorResponseSchema>;
-export type ErrorCode = z.infer<typeof errorCodeSchema>;
+export type ErrorCode = keyof typeof ERROR_CODES;
 export type UploadEncoding = z.infer<typeof uploadEncodingSchema>;
 export type FileEntry = z.infer<typeof fileEntrySchema>;
 export type UpdateAssetBody = z.infer<typeof updateAssetBodySchema>;

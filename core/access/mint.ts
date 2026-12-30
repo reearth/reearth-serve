@@ -4,6 +4,7 @@
  * The route does the I/O and answers the checks in the ADR's order.
  */
 
+import { notFoundRefusal, type Refusal } from "../errors";
 import type { AssetMetadata, AssetVersion } from "../asset/model";
 import { accessModeOf } from "./resolve";
 import { toAssetPath, type AssetPath, type UnixSeconds, type UnsignedClaims } from "./token";
@@ -13,6 +14,9 @@ export function mintPrefix(raw: string): AssetPath | null {
   return toAssetPath(raw.startsWith("/") ? raw.slice(1) : raw);
 }
 
+/** A program can mint again at any time, and its links outlive its entry in `SERVICE_CLIENTS`. */
+const SERVICE_CLIENT_MAX_EXPIRES_IN = 3600;
+
 export interface MintInput {
   asset: AssetMetadata;
   /** Set when the URL's ID was a version ID, which pins the token. */
@@ -21,23 +25,28 @@ export interface MintInput {
   bodyVersion: { id: string; found: AssetVersion | null } | null;
   prefix: AssetPath;
   expiresIn: number;
+  byServiceClient: boolean;
   now: UnixSeconds;
 }
 
-export type MintPlan = { ok: true; claims: UnsignedClaims } | { ok: false; error: string };
+export type MintPlan = { ok: true; claims: UnsignedClaims } | Refusal
+  | { ok: false; field: "versionId" | "expiresIn"; detail: string };
 
 export function planMint(input: MintInput): MintPlan {
   const { asset, urlVersionId, bodyVersion } = input;
   // Any member could otherwise mint a 7-day link that skips the password
   // (ADR-014 alternative K).
   if (accessModeOf(asset) === "password") {
-    return { ok: false, error: "delivery tokens do not open password-protected assets" };
+    return { ok: false, code: "asset_password_protected", detail: "delivery tokens do not open password-protected assets" };
   }
   if (bodyVersion && bodyVersion.found?.assetId !== asset.id) {
-    return { ok: false, error: "versionId is not a version of this asset" };
+    return notFoundRefusal("version_not_found");
   }
   if (bodyVersion && urlVersionId !== null && bodyVersion.id !== urlVersionId) {
-    return { ok: false, error: "versionId differs from the version ID in the URL" };
+    return { ok: false, field: "versionId", detail: "versionId differs from the version ID in the URL" };
+  }
+  if (input.byServiceClient && input.expiresIn > SERVICE_CLIENT_MAX_EXPIRES_IN) {
+    return { ok: false, field: "expiresIn", detail: `a service client's delivery token lasts at most ${SERVICE_CLIENT_MAX_EXPIRES_IN} seconds` };
   }
   return {
     ok: true,
@@ -66,7 +75,7 @@ if (import.meta.vitest) {
   };
   const version = (id: string, assetId = "a1") => ({ id, assetId } as AssetVersion);
   const base: MintInput = {
-    asset, urlVersionId: null, bodyVersion: null, prefix: "" as AssetPath, expiresIn: 3600, now: 1_000 as UnixSeconds,
+    asset, urlVersionId: null, bodyVersion: null, prefix: "" as AssetPath, expiresIn: 3600, byServiceClient: false, now: 1_000 as UnixSeconds,
   };
 
   test("mintPrefix strips one leading slash and refuses what a path may not hold", () => {

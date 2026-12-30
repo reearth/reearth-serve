@@ -84,7 +84,7 @@ Mode is settable on **project assets only**: `PATCH /api/v1/assets/:id`
 refuses `restricted` elsewhere. `restricted` applies to single files and
 archives; `password` stays limited to archives (ADR-013 B7). Demo-mode
 assets are always `public` (no owner, no project, one-hour TTL). Changing
-the mode is an `asset.access.changed` event (ADR-007).
+the mode is an `asset.access_changed` event (ADR-007).
 
 **Derived assets** (ADR-006) default to the most restrictive mode among
 their sources at creation and record that they inherited it; an explicit
@@ -147,7 +147,8 @@ remove the old key. The first deploy lets every instance verify the new
 key before any instance signs with it. The cookie secret is separate,
 so tokens rotate without logging out password visitors.
 
-**Lifetime.** `expiresIn` is 60 to 604,800 seconds, 3,600 by default. The
+**Lifetime.** `expiresIn` is 60 to 604,800 seconds, 3,600 by default. A
+program (ADR-016 decision 11) may ask for 3,600 at most, and more is `400`. The
 codec refuses to sign an `exp` more than 7 days ahead; exactly 7 days is
 allowed. `verify` accepts a token while `now - exp <= 30`, to absorb clock
 skew between the isolate that mints and the one that reads.
@@ -170,9 +171,11 @@ and decoding again would turn `a%252Fb` into `a/b`.
   decoding (`//a`, `%2Fa`) is refused, so an asset path never starts
   with `/`.
 
-The storage key is built from this output, so the token match and the
-storage read use the same string. The mint route normalizes `prefix` with
-the same segment rules.
+For an archive entry, the token match and the storage key use this output,
+the same string. The mint route normalizes `prefix` with the same segment
+rules. An uploaded filename may hold a literal `%2F`, which no prefix can
+name. Such a file needs the empty prefix. A `versionId` then limits the
+token to that file; without one, the token covers later versions too.
 
 **Off by default.** With `DELIVERY_TOKEN_KEYS` unset,
 `Deps.deliveryTokens` is `null` and the mint route answers `501`.
@@ -190,7 +193,10 @@ The route answers the first failing check, in this order:
 3. A caller without `read_asset` on the asset is `404` through
    `deniedResponse`, the same answer as a missing ID.
 4. A `password` asset is `400`.
-5. A `versionId` that is not a version of the asset is `400`.
+5. An unknown `versionId` and one belonging to another asset both return
+   `404 version_not_found`.
+6. If the URL and body name different versions of the same asset, the
+   answer is `400 invalid_request` on `versionId`.
 
 Public and restricted assets mint, so a token minted before a switch to
 `restricted` works after it. The response is
@@ -230,7 +236,7 @@ X-Serve-Token: <token>
 
 **Match.** Serve allows the read when the token verifies, `assetId`
 matches, `versionId` is `null` or equals the resolved version, and
-`prefix` covers the parsed path. A `null` version covers every version of
+`prefix` covers the file or archive path. A `null` version covers every version of
 the asset at any URL form; deleting a version is how its bytes stop being
 served. A prefix covers a path when the prefix is empty, when the path
 equals it, when the prefix ends in `/` and the path starts with it, or
@@ -238,9 +244,10 @@ when the path starts with the prefix plus `/`. So `tiles` covers `tiles`
 and `tiles/a`, `tiles/` covers `tiles/a` and `tiles/` but not `tiles`, and
 neither covers `tiles-old/a`.
 
-The match uses the request path. Both thumbnail forms map to the asset's
-filename first. A single-file asset is matched on the request path too,
-though it serves the same bytes at any path. A `_redirects` rewrite, the
+For a single file or either thumbnail form, Serve matches the source
+filename of the version it serves, whatever the request path. For an
+archive, Serve matches the decoded request path, and on the host for
+object reads the archive's filename (ADR-019). A `_redirects` rewrite, the
 SPA fallback and `404.html` serve what the site maps under a covered
 path, so a rewrite rule opens its target to tokens for its source.
 
@@ -469,9 +476,10 @@ skips the password.
   fetched.
 - Revoking a leaked token's key skips the two-deploy rotation: remove
   the key at once, and clients re-mint after one failed read.
-- A token's prefix bounds request paths, not bytes. A `null`-version token
-  reaches old versions, whose own `_redirects` rewrites and SPA fallback
-  apply under a covered path.
+- A token's prefix limits single files and thumbnails by source filename
+  and archive reads by request path. A `null`-version token reaches old
+  versions, whose own `_redirects` rewrites and SPA fallback apply under
+  a covered path.
 - Restricting an asset does not recall what shared caches already hold.
   Version-ID URLs of a public asset were served `public, immutable` for a
   year, so an asset that must stay private is restricted before its URLs

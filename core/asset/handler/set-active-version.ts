@@ -1,6 +1,7 @@
+import { notFoundResponse, problem } from "../../errors";
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
-import { validator as zValidator } from "hono-openapi";
+import { param, jsonBody } from "../../request";
 import type { AppEnv } from "../../types";
 import { toAssetResponse } from "../response";
 import { getAssetMetadata, updateAsset, enrichAssetWithVersion } from "../usecase";
@@ -19,20 +20,22 @@ export function registerSetActiveVersionRoute(app: Hono<AppEnv>) {
         404: jsonError("Not found"),
       },
     }),
-    zValidator("param", idParamSchema),
-    zValidator("json", setActiveVersionBodySchema),
+    param(idParamSchema),
+    jsonBody(setActiveVersionBodySchema),
     async (c) => {
       const metadata = c.get("metadata");
       const versions = c.get("versions");
       const { id } = c.req.valid("param");
 
       const access = await authorizeAsset(accessCtx(c), await getAssetMetadata(metadata, id), "update_asset");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "asset_not_found" });
 
       const { versionId } = c.req.valid("json");
-      const updated = (await updateAsset(metadata, versions, id, { activeVersionId: versionId }))?.ok ? await enrichAssetWithVersion(versions, id) : null;
+      const result = await updateAsset(metadata, versions, id, { activeVersionId: versionId });
+      if (result && "code" in result) return problem(c, result.code, result.detail);
+      const updated = result?.ok ? await enrichAssetWithVersion(versions, id) : null;
       if (!updated) {
-        return c.json({ error: "Asset or version not found" }, 404);
+        return notFoundResponse(c, "asset_not_found");
       }
       return c.json({ asset: toAssetResponse(updated) });
     },

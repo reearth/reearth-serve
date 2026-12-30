@@ -8,7 +8,7 @@ import { finaliseArchive, writtenKeys } from "./finalise-archive";
 import type { ArchiveCache } from "../../archive";
 import { abandonUpload } from "../../blob/usecase";
 import { storeDirectUpload } from "../../blob/direct-upload";
-import { siteUrlFor } from "../../site/url";
+import { assetUploadResult } from "./complete-upload-session";
 import { enqueueThumbnail } from "../../thumbnail/queue";
 import type { ThumbnailMessage } from "../../thumbnail/queue";
 import type { JobQueue } from "../../queue/port";
@@ -140,17 +140,8 @@ export async function uploadAsset(
     throw e;
   }
 
-  const siteUrl = siteUrlFor({
-    assetId: id,
-    baseUrl,
-    siteHostSuffix: options.siteHostSuffix,
-    archive: Boolean(archiveFormat),
-  });
-
   return {
-    asset,
-    url: `${baseUrl}/files/${id}/${encodeURIComponent(file.name)}`,
-    ...(siteUrl && { siteUrl }),
+    ...assetUploadResult(asset, baseUrl, options.siteHostSuffix),
     ...(generation !== null && { generation }),
   };
 }

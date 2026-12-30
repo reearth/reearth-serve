@@ -1,6 +1,7 @@
+import { withDetail } from "../core/errors.testing";
 import { decodeJwt } from "jose";
 import { afterEach, beforeAll, describe, expect, test } from "vitest";
-import { BASE, uploadFile, uploadFileWithAuth } from "./helpers";
+import { BASE, signToken, uploadFile, uploadFileWithAuth } from "./helpers";
 import { directoryControl, type Outage } from "./directory-control";
 import { loadDirectoryFixture } from "./directory-fixture";
 
@@ -34,7 +35,7 @@ const createProject = (caller: Caller, workspace = workspaceId) =>
 const claimHost = (caller: Caller, assetId: string | undefined) =>
   serve(caller, "POST", `/assets/${assetId}/hosts`, { hostname: `h-${Date.now()}` });
 
-const UNAVAILABLE = { status: 503, body: { error: "Authorization service unavailable" } };
+const UNAVAILABLE = { status: 503, body: withDetail("Authorization service unavailable") };
 
 describe("Serve with an external directory", () => {
   let project = "";
@@ -96,7 +97,7 @@ describe("Serve with an external directory", () => {
     expect((await createProject(admin)).status).toBe(201);
     expect((await createProject(editor)).status).toBe(403);
     expect(await serve(owner, "POST", "/projects", { name: "ownerless" })).toMatchObject({
-      status: 400, body: { error: "workspaceId is required" },
+      status: 400, body: withDetail("workspaceId is required"),
     });
   });
 
@@ -141,7 +142,7 @@ describe("Serve with an external directory", () => {
   test("a valid token the directory refuses answers the neutral 401", async () => {
     for (const caller of [fixture.unknown, fixture.disabled]) {
       expect(await serve(caller, "GET", "/me")).toMatchObject({
-        status: 401, body: { error: "No directory user is linked to this identity" },
+        status: 401, body: withDetail("No directory user is linked to this identity"),
       });
     }
   });
@@ -154,7 +155,7 @@ describe("Serve with an external directory", () => {
 
   test("a warm project request costs one membership read and one check", async () => {
     const { id } = await upload(editor, project);
-    for (const [request, status] of [[() => upload(editor, project), 201], [() => claimHost(editor, id), 503]] as const) {
+    for (const [request, status] of [[() => upload(editor, project), 201], [() => claimHost(editor, id), 501]] as const) {
       const before = (await directory.requests()).length;
       expect((await request()).status).toBe(status);
       expect((await directory.requests()).slice(before)).toEqual(["GET /api/workspaces", CHECK]);
@@ -191,6 +192,17 @@ describe("Serve with an external directory", () => {
       expect((await serve(owner, "GET", `/projects?workspaceId=${workspaceId}`)).body.projects).toHaveLength(before);
     },
   );
+
+  test("a program that SERVICE_CLIENTS lists works in its workspace, and the directory is not asked about it", async () => {
+    const program = { token: await signToken({ sub: "e2e-program@clients", azp: "e2e-program" }) };
+    const before = (await directory.requests()).length;
+    const { status, id } = await upload(program, project);
+    expect(status).toBe(201);
+    expect((await serve(program, "DELETE", `/assets/${id}`)).status).toBe(204);
+    expect((await serve(program, "DELETE", `/projects/${project}`)).status).toBe(404);
+    expect((await serve(program, "GET", `/workspaces/${workspaceId}/members`)).status).toBe(404);
+    expect((await directory.requests()).slice(before)).toEqual([]);
+  });
 
   test("while the directory is down, signed-in routes answer 503 and anonymous ones still work", async () => {
     const anonymous = await uploadFile(BYTES, "public.txt", "text/plain");

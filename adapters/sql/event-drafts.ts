@@ -63,7 +63,7 @@ export function assetStatusChanged(id: string, to: string | null): EventDraft {
 /** Before the update. A new password on a protected asset is a change too, with `from` equal to `to`. */
 export function assetAccessChanged(id: string, to: "public" | "password" | "restricted", guard = "1 = 1"): EventDraft {
   return {
-    ...asset, type: "asset.access.changed",
+    ...asset, type: "asset.access_changed",
     data: "json_object('assetId', a.id, 'from', COALESCE(a.access, 'public'), 'to', ?2)",
     from: `${FROM_ASSET} AND (COALESCE(a.access, 'public') <> ?2 OR ?2 = 'password') AND ${guard}`, args: [id, to],
   };
@@ -72,7 +72,7 @@ export function assetAccessChanged(id: string, to: "public" | "password" | "rest
 /** Before the update. */
 export function activeVersionChanged(id: string, to: string | null): EventDraft {
   return {
-    ...asset, type: "asset.active_version.changed",
+    ...asset, type: "asset.active_version_changed",
     data: "json_object('assetId', a.id, 'from', a.active_version_id, 'to', ?2)",
     from: `${FROM_ASSET} AND a.active_version_id IS NOT ?2`, args: [id, to],
   };
@@ -114,13 +114,19 @@ const host = { projectId: "h.project_id", assetId: "h.asset_id" };
 const HOST_REF = "'assetId', h.asset_id, 'kind', h.kind";
 const FROM_HOST = "FROM site_hosts h WHERE h.hostname = ?1 AND h.asset_id = ?2 AND h.released_at IS NULL";
 
-/** Before the insert, under the insert's own two conditions: the asset exists and the name is free. */
-export function siteHostClaimed(hostname: string, assetId: string, kind: "subdomain" | "custom"): EventDraft {
+type ClaimSource = Pick<EventDraft, "from" | "args">;
+
+export function siteHostClaimed(source: ClaimSource, kind: "subdomain" | "custom"): EventDraft {
+  const args = [...source.args, kind];
   return {
-    ...asset, type: "site_host.claimed", data: "json_object('assetId', a.id, 'kind', ?3)",
-    from: "FROM assets a WHERE a.id = ?2 AND NOT EXISTS (SELECT 1 FROM site_hosts WHERE hostname = ?1)",
-    args: [hostname, assetId, kind],
+    ...asset, type: "site_host.claimed", data: `json_object('assetId', a.id, 'kind', ?${args.length})`,
+    from: source.from, args,
   };
+}
+
+/** The previous project sees only the system, never the new claimant. */
+export function siteHostTaken(source: ClaimSource): EventDraft {
+  return { ...host, ...source, system: true, type: "site_host.released", data: `json_object(${HOST_REF})` };
 }
 
 type HostChange = "site_host.verified" | "site_host.disabled" | "site_host.enabled" | "site_host.released";
@@ -143,18 +149,6 @@ export function siteHostPreviewsChanged(hostname: string, assetId: string, previ
     ...host, type: "site_host.previews_changed",
     data: `json_object(${HOST_REF}, 'previews', json(CASE ?3 WHEN 1 THEN 'true' ELSE 'false' END))`,
     from: `${FROM_HOST} AND (h.previews <> ?3 OR h.previews_original <> ?3)`, args: [hostname, assetId, previews ? 1 : 0],
-  };
-}
-
-/** Before the delete, under the same conditions. Nothing for a name that was already released. */
-export function siteHostTaken(
-  seen: { hostname: string; assetId: string | null; projectId: string; createdAt: number; verifiedAt: number | null; releasedAt: number | null },
-): EventDraft {
-  return {
-    ...host, type: "site_host.released", data: `json_object(${HOST_REF})`,
-    from: `FROM site_hosts h WHERE h.hostname = ?1 AND h.asset_id IS ?2 AND h.project_id = ?3 AND h.created_at = ?4
-             AND h.verified_at IS ?5 AND h.released_at IS ?6 AND h.released_at IS NULL`,
-    args: [seen.hostname, seen.assetId, seen.projectId, seen.createdAt, seen.verifiedAt, seen.releasedAt],
   };
 }
 

@@ -93,7 +93,7 @@ on its own, change the two in one `wrangler secret bulk`.
 A **compat bucket** is a name that belongs to one project. Its objects
 are that project's assets; there is no second store. A project holds at most 20
 buckets, since names are shared by every project of a server. The insert itself
-checks the limit, so requests at once cannot pass it. One over it answers `400`.
+checks the limit, so requests at once cannot pass it. One over it answers `409` with `limit_reached`.
 A project that already holds more keeps them.
 
 ```sql
@@ -409,8 +409,9 @@ that caches already hold.
 `objects.patch` merges the names it is given and drops one set to `null`;
 `objects.update` replaces them all. Both need `update_asset`. The bytes, the
 generation, the hashes, the access mode and the times stay as they are. Two
-edits at once both land, since the merge is one conditional write. `generation`
-and `ifGenerationMatch` are honoured. Serve keeps no metageneration, reports it
+edits at once both land, since the merge is one conditional write. Reads,
+metadata edits and deletes apply `generation`, `ifGenerationMatch` and
+`ifGenerationNotMatch` together. Serve keeps no metageneration, reports it
 as 1 and answers `501` to a condition on it. A field Serve cannot change
 (`contentType`, `cacheControl`, `acl`, and the rest) answers `501` when it asks
 for something other than what the object has, so nothing is dropped in silence.
@@ -1038,6 +1039,17 @@ its time and ETag, and changes once it is imported.
   and queues its import, so that a retry finds an object to change. Once that
   import has failed or was skipped the answer is `409`, as it is for a file
   extracted from an archive, which is never imported by itself.
+
+A conditional delete of a file extracted from an archive answers 501.
+For a local file, Serve checks the generation under the key lease. As on
+a read, the check may assign a generation to a version. One batch removes
+the whole asset and records its tombstones only while the checked version
+is live. If that version changed, the delete answers 412 and leaves the
+object, its bytes and its tombstones unchanged.
+For an upstream object, Serve checks without queuing an import and records
+the tombstone only while the upstream is unchanged and the key remains
+unbound and unclaimed. This write cannot be atomic with changes at the
+upstream itself.
 
 **Deletes hold.** A delete in a bucket with an upstream leaves a tombstone, so
 the upstream's copy does not come back. It is written before the binding goes

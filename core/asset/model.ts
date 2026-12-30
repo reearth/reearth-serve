@@ -127,6 +127,6 @@ export interface UploadSession {
    * existed.
    */
   reserved?: true;
-  /** A completion found more bytes than `size` declares. Every later one is refused too. */
-  oversized?: true;
+  /** Why a completion refused the file. Every later one is refused too. */
+  refused?: "size" | "hash" | "gzip";
 }

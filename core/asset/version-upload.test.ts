@@ -1,3 +1,4 @@
+import { expectProblem, withDetail } from "../errors.testing";
 // Presigned upload of a new version (ADR-005), through the HTTP routes and
 // the real SQL stores. The store that signs URLs is replaced by one that lets
 // the test put bytes where a client would.
@@ -239,7 +240,11 @@ describe("a session bound to an asset", () => {
   test("a completion before the bytes arrive is 404 and can be repeated", async () => {
     const res = await start({ filename: "late.txt", size: 4, contentEncoding: "identity", sha256: sha256("late") });
     const { uploadId } = await res.json() as { uploadId: string };
-    expect((await finish(uploadId)).status).toBe(404);
+    const early = await finish(uploadId);
+    const missing = await finish("cccccccccccccccc");
+    expect(early.status).toBe(404);
+    expect(Object.fromEntries(early.headers)).toEqual(Object.fromEntries(missing.headers));
+    expect(await early.text()).toBe(await missing.text());
     await put(`assets/${ASSET}/v/${uploadId}/late.txt`, text("late"));
     expect((await finish(uploadId)).status).toBe(201);
   });
@@ -369,9 +374,9 @@ describe("the declared hash", () => {
     const res = await finish(id);
     expect(res.status).toBe(422);
     expect(await res.json()).toMatchObject({ code: "checksum_mismatch" });
+    expect(await (await finish(id)).json()).toMatchObject({ code: "checksum_mismatch" });
     expect(await swept(keyOf(id, "d.bin"))).toBe(true);
     expect(await deps.versions.count(ASSET)).toBe(0);
-    expect(await deps.uploadSessions.find(id)).toBeNull();
   });
 
   test("unconfirmed, the version is pending until its own job settles it", async () => {
@@ -430,9 +435,8 @@ describe("what a first upload's session also checks", () => {
       const found = await head(key);
       return found && { ...found, contentEncoding: "gzip" };
     });
-    expect((await finish(id)).status).toBe(400);
+    await expectProblem(await finish(id), 400, "not_gzip");
     expect(await deps.versions.count(ASSET)).toBe(0);
-    expect(await deps.uploadSessions.find(id)).toBeNull();
     expect(await swept(keyOf(id, "d.json"))).toBe(true);
   });
 
@@ -445,15 +449,14 @@ describe("what a first upload's session also checks", () => {
     await storage.put(keyOf(uploadId, "d.bin"), new Blob([body]).stream(), "text/plain", stored, contentEncoding === "gzip" ? { contentEncoding } : undefined);
     return uploadId;
   }
-  const tooLarge = { error: "The uploaded file is larger than its declared size; nothing was stored" };
+  const tooLarge = withDetail("The uploaded file is larger than its declared size; nothing was stored");
 
   test.each([true, false])("more bytes than declared are refused each time, and nothing is kept (blob storage %s)", async (enabled) => {
     deps.blobStorageEnabled = enabled;
     const id = await store(10, 11);
     const refuse = async () => {
       const res = await finish(id);
-      expect(res.status).toBe(422);
-      expect(await res.json()).toEqual(tooLarge);
+      expect(await expectProblem(res, 422, "declared_size_exceeded")).toEqual(tooLarge);
     };
     await refuse();
     await refuse();
@@ -537,8 +540,10 @@ describe("what a first upload's session also checks", () => {
     const id = await upload("second.txt", text("second"));
     expect(await swept(keyOf(id, "second.txt"))).toBe(true);
     await put(keyOf(id, "second.txt"), text("second"));
+    const { expiresAt } = (await deps.uploadSessions.find(id))!;
     expect((await finish(id)).status).toBe(404);
     expect(await deps.versions.count(ASSET)).toBe(0);
+    expect((await deps.blobRefs.find(keyOf(id, "second.txt")))?.zeroSince).toBe(expiresAt);
     expect(await swept(keyOf(id, "second.txt"))).toBe(true);
   });
 
@@ -802,16 +807,22 @@ describe("a session adds its version once", () => {
     });
     for (const body of [{ size: 1 }, { size: 1, partCount: 1 }]) {
       const refused = await begin(body);
-      expect(refused.status).toBe(400);
-      expect(await refused.json()).toEqual({ error: expect.stringContaining("sha256 is required") });
+      const problem = await expectProblem(refused, 400, "invalid_request", "sha256");
+      expect(problem).toMatchObject({ errors: [{ code: "invalid_type", detail: expect.stringContaining("sha256 is required") }] });
     }
     const signed = vi.spyOn(presigned, "generatePutUrl");
     expect((await begin({ size: 1, sha256: "0".repeat(64) })).status).toBe(201);
     expect(signed.mock.calls[0][3]).toEqual({ sha256: "0".repeat(64), createOnly: true });
     expect((await begin({ size: 8, partCount: 2 })).status).toBe(201);
-    // An older client that sends no hash uploads directly when it gets a 501.
+  });
+
+  test.each(["/api/v1/assets/uploads", `/api/v1/assets/${ASSET}/uploads`])("a client can fall back to direct upload on %s", async (path) => {
     deps.presignedUrls = null;
-    expect((await begin({ size: 1 })).status).toBe(501);
+    await deps.sessions.save({ id: SESSION, createdAt: 1 } as never, 3600);
+    const res = await app.request(path, {
+      method: "POST", headers: { ...anonymous, "Content-Type": "application/json" }, body: JSON.stringify({ filename: "x.txt", size: 1 }),
+    });
+    await expectProblem(res, 501, "presigned_uploads_unavailable");
   });
 
   test("a size that is not a whole number of bytes is refused", async () => {
@@ -831,7 +842,7 @@ describe("what goes wrong on the way out", () => {
       return assemble(...args);
     });
     expect((await finish(uploadId, [{ partNumber: 1, etag: "a" }, { partNumber: 2, etag: "b" }])).status).toBe(404);
-    expect(await swept(keyOf(uploadId, "big.bin"))).toBe(true);
+    expect(await storage.head(keyOf(uploadId, "big.bin"))).toBeNull();
     expect(await deps.uploadSessions.find(uploadId)).toBeNull();
   });
 

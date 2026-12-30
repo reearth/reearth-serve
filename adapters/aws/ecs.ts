@@ -80,7 +80,11 @@ export class EcsRuns implements RunService {
       overrides,
     }));
     if (tasks.length !== 1) throw new Error(`ECS started no task: ${failures?.map(({ reason }) => reason).join(", ") || "no reason given"}`);
-    if (kind === "thumbnail") this.#knownFrom.set(tasks[0].taskArn, Date.now() + VISIBLE_AFTER_MS);
+    if (kind === "thumbnail") {
+      const now = Date.now();
+      for (const [id, knownFrom] of this.#knownFrom) if (knownFrom <= now) this.#knownFrom.delete(id);
+      this.#knownFrom.set(tasks[0].taskArn, now + VISIBLE_AFTER_MS);
+    }
     return tasks[0].taskArn;
   }
 

@@ -1,3 +1,6 @@
+import { InvalidPartsError } from "../../core/asset/repository";
+import { invalidParts, S3Error } from "../s3/error";
+import { errorCode, rootElement } from "../s3/xml";
 import { AwsClient } from "aws4fetch";
 import type { UploadPart } from "../../core/asset/model";
 import type { PresignedPut, PresignedPutOptions, PresignedUrlGenerator } from "../../core/asset/repository";
@@ -129,20 +132,23 @@ export class R2PresignedUrlGenerator implements PresignedUrlGenerator {
       body,
     });
 
-    if (!res.ok) {
-      const text = await res.text();
-      throw new Error(`CompleteMultipartUpload failed (${res.status}): ${text}`);
-    }
+    const xml = await res.text();
+    if (res.ok && rootElement(xml) === "CompleteMultipartUploadResult") return;
+    const code = errorCode(xml);
+    if (invalidParts(res.status, code)) throw new InvalidPartsError();
+    throw new S3Error({ operation: "CompleteMultipartUpload", status: res.status, code });
   }
 
   async abortMultipartUpload(key: string, uploadId: string): Promise<void> {
     const url = this.objectUrl(key);
     url.searchParams.set("uploadId", uploadId);
 
-    const res = await this.client.fetch(url, { method: "DELETE" });
+    // Without the retries of `client.fetch`: the cleanup counts its calls, and tries again in its next run.
+    const res = await fetch(await this.client.sign(url, { method: "DELETE" }));
 
     if (!res.ok) {
       const text = await res.text();
+      if (res.status === 404 && text.includes("NoSuchUpload")) return;
       throw new Error(`AbortMultipartUpload failed (${res.status}): ${text}`);
     }
   }

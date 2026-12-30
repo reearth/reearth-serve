@@ -20,6 +20,10 @@ import type { MemoryCompatStore } from "./compat";
 import { ASSET_ID, fixture, memberTenancy, SINGLE_FILE_ID } from "./fixture";
 
 export const SUFFIX = ".serve.example.test";
+export const SITE_URLS = [
+  { base: `/files/${ASSET_ID}`, headers: {} },
+  { base: `http://${ASSET_ID}${SUFFIX}`, headers: { Host: `${ASSET_ID}${SUFFIX}` } },
+] as const;
 export const PROJECT_ID = "p1";
 export const WORKSPACE_ID = "ws1";
 export const USER = "u1";
@@ -98,6 +102,7 @@ export async function siteFixture(options: SiteFixtureOptions = {}) {
       async increment() {},
       async decrement() {},
       async admit() {},
+      async admitSession() { return null; },
     },
     auth: {
       issuer: ISSUER,

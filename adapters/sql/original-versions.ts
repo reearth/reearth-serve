@@ -62,7 +62,7 @@ function originalsRemoved(versionIds: string[]): EventDraft[] {
   return [
     { ...asset, type: "asset.version.deleted", data: `json_object(${ORIGINAL_REF})`, from: FROM_ORIGINALS, args },
     {
-      ...asset, type: "asset.active_version.changed",
+      ...asset, type: "asset.active_version_changed",
       data: "json_object('assetId', a.id, 'from', a.active_version_id, 'to', NULL)",
       from: `${FROM_ORIGINALS} AND a.active_version_id = a.original_version_id`, args,
     },

@@ -191,9 +191,26 @@ CI runs on push/PR to `main`:
 - TypeScript type check + unit tests
 - Production build
 - Go lint + tests for containers
+- SQL and blob tests against a libSQL server in Docker (`npm run test:libsql`)
 - Migration checks (`npm run db:check`)
 
-Deployment is triggered on push to `main`, once the `CI` job passes, which needs every other check to succeed, via `scripts/deploy.sh`:
+To compare the API locally, install oasdiff 1.46.0 and run both checks from the repository root after `npm run openapi:update`.
+
+```sh
+git fetch --no-tags origin main
+base=$(mktemp)
+git show FETCH_HEAD:docs/openapi.json > "$base"
+oasdiff breaking "$base" docs/openapi.json
+node --experimental-strip-types scripts/openapi-changes.ts "$base" docs/openapi.json
+rm "$base"
+```
+
+An oasdiff exit code of 1 indicates findings. The OpenAPI job reports possible breaking changes in the run summary and runs independently of the required `CI` job.
+
+The report can miss a removed `anyOf` alternative, a schema replaced by a plain object, or a narrower range of response values.
+Check the diff for these changes and for changes to server addresses or the meaning of a field, even when the report finds nothing.
+
+Deployment is triggered on push to `main`, once the `CI` job passes, via `scripts/deploy.sh`:
 1. `deploy.sh build` builds the code. This step does not get `CLOUDFLARE_API_TOKEN`
 2. `deploy.sh deploy` applies the D1 migrations (`--remote`) and deploys the build to Cloudflare Workers
 
@@ -234,6 +251,7 @@ Set via `npx wrangler secret put <NAME>`:
 | `R2_SCOPED_CREDENTIALS` | No | `"true"` gives each run of the archive extractor temporary R2 credentials for its own objects (ADR-012 §2). Unset or `"false"` ⇒ it gets the key above. Any other value ⇒ no such run starts. A var, set in `wrangler.toml` |
 | `OIDC_ISSUER_URL` | No | OIDC Issuer URL for JWT authentication |
 | `OIDC_AUDIENCE` | No | JWT audience claim for token validation |
+| `SERVICE_CLIENTS` | No | Programs that may sign in with a client-credentials token of the OIDC provider, as JSON; see [Programs](./README.md#programs). A listed program needs `OIDC_ISSUER_URL` and `OIDC_AUDIENCE`. Not a secret. An invalid value stops Node at startup; on Workers every `/api/` and `/files` request answers `500`. |
 | `CERBOS_ENDPOINT` | No | Cerbos PDP endpoint URL (http or https) for authorization; starting policies in `docs/examples/cerbos/`. An outage answers 503 with `Retry-After: 5`. An invalid value stops Node at startup; on Workers every `/api/` and `/files` request answers `500`. |
 | `SIGNING_SECRET` | No‡ | HMAC key for the viewer-authentication cookie of password-protected sites (ADR-013 B7), not used for delivery tokens (ADR-014 §4). Also signs GCS access tokens (ADR-019). At least 32 random characters: a shorter one is not used, which is logged. A secret (`wrangler secret put SIGNING_SECRET`), not a var |
 | `DELIVERY_TOKEN_KEYS` | No | Delivery token key ring, `{"active":"<kid>","keys":{"<kid>":"<base64 secret>"}}`, at most two keys of 32 bytes or more. Generate a secret with `openssl rand -base64 32`. An invalid value stops Node at startup; on Workers every `/api/` and `/files` request answers `500`. |
@@ -245,17 +263,18 @@ Set via `npx wrangler secret put <NAME>`:
 | `CF_ZONE_ID` | No† | The zone the custom hostnames are registered on (ADR-013 B5) |
 | `SITE_FALLBACK_ORIGIN` | No | What a customer CNAMEs their domain at — Cloudflare for SaaS's fallback origin. Unset ⇒ the host of `BASE_URL` |
 | `SITE_DNS_RESOLVER_URL` | No | DNS-over-HTTPS endpoint used for the custom-domain TXT check. Default `https://cloudflare-dns.com/dns-query` |
-| `COMPAT_GCS_HOST` | No | Host the GCS-compatible API answers on (ADR-019), e.g. `storage.example.com`. A bare `host[:port]`; a scheme or path refuses to start, as does the host of `SITE_HOST_SUFFIX` or a parent of it. Key files name it as their token endpoint. Unset ⇒ the API is off and issuing a compat credential answers 503 |
+| `COMPAT_GCS_HOST` | No | Host the GCS-compatible API answers on (ADR-019), e.g. `storage.example.com`. A bare `host[:port]`; a scheme or path refuses to start, as does the host of `SITE_HOST_SUFFIX` or a parent of it. Key files name it as their token endpoint. Unset ⇒ the API is off and issuing a GCS credential answers 501 |
 | `COMPAT_SIGNED_PATH_PREFIX` | No | Path an application puts in front of a V4 signed URL's path after signing. A signed request is checked against its path as received, then with the prefix removed (ADR-019 §4). Must start with `/` |
 | `COMPAT_OBJECTS_HOST` | No | Read-only public objects host (ADR-019 §6), e.g. `objects.example.com` with `{bucket}.objects.example.com`. A bare `host[:port]`. Needs a wildcard certificate for the virtual-host form. May not equal, sit under or sit over the `BASE_URL` host, `COMPAT_GCS_HOST` or the `SITE_HOST_SUFFIX` base |
 | `EXTERNAL_DIRECTORY_URL` | No | Optional adapter setting. Takes workspaces, members and decisions from an external directory; see [`adapters/external-directory/README.md`](./adapters/external-directory/README.md). Excludes `CERBOS_ENDPOINT` and needs `OIDC_ISSUER_URL` and `OIDC_AUDIENCE`. An invalid or blank value stops Node at startup; on Workers every `/api/` and `/files` request answers `500`. |
 | `ACCOUNTS_URL` | No | Old name of `EXTERNAL_DIRECTORY_URL`, still accepted with a warning. See [Renaming `ACCOUNTS_URL`](./adapters/external-directory/README.md#renaming-accounts_url) |
 | `REQUIRE_EXTERNAL_DIRECTORY` | No | `"true"` makes a missing external directory setting a config error, so a lost secret does not select the local directory. Releases that do not know this setting ignore it |
+| `ADMITTED_WORKSPACES` | No | Comma-separated workspace ids. Requires `EXTERNAL_DIRECTORY_URL`. People, programs and service keys can use only [listed workspaces](./docs/external-directory/README.md#limiting-serve-to-named-workspaces). Unset admits all workspaces. |
 
 \* Required for presigned URL uploads and archive extraction containers.
 
 ‡ Required only to protect a site. Unset, an asset cannot be given a password
-(`503` on the PATCH) and one that already has one answers `503` instead of
+(`501` on the PATCH) and one that already has one answers `503` instead of
 serving its bytes — fail closed, the same rule `INTERNAL_API_SECRET` follows.
 
 † Both or neither. With both, a verified custom domain is registered on the

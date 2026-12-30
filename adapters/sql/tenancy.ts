@@ -1,17 +1,18 @@
 import type { Authorizer } from "../../core/auth/authorizer";
-import type { AuthUser, VerifiedCaller } from "../../core/auth/types";
+import type { AuthUser, UserCaller } from "../../core/auth/types";
 import type { SqlClient } from "../../core/sql/port";
 import type { Tenancy, TenantScope } from "../../core/tenancy/port";
-import { SqlMemberStore, SqlWorkspaceStore } from "./stores";
+import { SqlMemberStore } from "./members";
+import { SqlWorkspaceStore } from "./stores";
 
-export class LocalTenancy implements Tenancy {
+export class LocalTenancy implements Tenancy<UserCaller> {
   private readonly workspaces: SqlWorkspaceStore;
 
   constructor(private readonly sql: SqlClient, private readonly authorizer: Authorizer) {
     this.workspaces = new SqlWorkspaceStore(sql);
   }
 
-  async enter(caller: VerifiedCaller | null): Promise<{ user: AuthUser | null; scope: TenantScope }> {
+  async enter(caller: UserCaller | null): Promise<{ user: AuthUser | null; scope: TenantScope }> {
     const user = caller && { id: caller.sub, sub: caller.sub, email: caller.email, name: caller.name };
     const members = new SqlMemberStore(this.sql, user?.id ?? null);
     return {
@@ -32,17 +33,19 @@ if (import.meta.vitest) {
   const { SimpleAuthorizer } = await import("../../core/auth/permissions");
   const { BearerCredential } = await import("../../core/auth/types");
 
-  const caller: VerifiedCaller = {
+  const caller: UserCaller = {
     kind: "user", sub: "u1", email: { address: "u1@example.test", verified: false }, name: "U1", credential: new BearerCredential("t"),
   };
 
   async function seeded(memberships: number) {
     const sql = createSqliteClient();
-    const writer = new SqlMemberStore(sql, null);
+    const workspaces = new SqlWorkspaceStore(sql);
+    const members = new SqlMemberStore(sql, null);
     for (let i = 0; i < memberships; i++) {
-      await writer.save({ workspaceId: `ws${i}`, userId: "u1", role: "viewer", createdAt: i, updatedAt: i });
+      const joined = { workspaceId: `ws${i}`, createdAt: i, updatedAt: i };
+      await workspaces.create({ id: joined.workspaceId, name: "W", createdAt: i, updatedAt: i }, "u2");
+      await members.insert({ ...joined, userId: "u1", role: "viewer" }, { ...joined, userId: "u2", role: "owner" });
     }
-    await writer.save({ workspaceId: "ws0", userId: "u2", role: "owner", createdAt: 0, updatedAt: 0 });
     return new LocalTenancy(sql, new SimpleAuthorizer());
   }
 

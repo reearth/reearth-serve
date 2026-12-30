@@ -273,6 +273,8 @@ describe("the room that a presigned session holds", () => {
         : (await Promise.allSettled([complete(), sweep()])).reverse();
       expect(completed.status).toBe(first === "sweep" ? "rejected" : "fulfilled");
       expect(swept).toMatchObject({ value: first === "sweep" ? [session(id).key] : [] });
+      expect(await room(usage)).toBe(before);
+      if (first === "sweep") await blobs.finishDeleting([session(id).key], [], 3000);
       expect(await room(usage)).toBe(first === "sweep" ? before + 30 : before);
     }
   });
@@ -315,6 +317,29 @@ describe("the room that a presigned session holds", () => {
     await writes.createAsset({ asset: asset("a1", 60), usageScopes: SCOPES, original: { kind: "classic", key: session("a1").key } });
     expect(await room(usage)).toBe(40);
   });
+
+  test("a deleted file does not count again when the sweep takes its key while no quota is set", async () => {
+    const { blobs, usage, writes } = stores({ project: 100 });
+    await blobs.reserve(session("a1"), 1000, reservation(30));
+    await writes.createAsset({ asset: asset("a1", 30), usageScopes: SCOPES, original: { kind: "classic", key: session("a1").key } });
+    await writes.deleteAsset({ asset: asset("a1", 30), usageScopes: SCOPES, cleanupPrefix: "assets/a1/" });
+    const { zeroSince } = (await blobs.find(session("a1").key))!;
+    expect(await stores({}).blobs.markDeleting([session("a1").key], zeroSince!, 3000)).toEqual([session("a1").key]);
+    expect(await room(usage)).toBe(100);
+  });
+
+  test("the expired ones are those that hold room, are open, and whose links are over", async () => {
+    const { blobs, writes } = stores({ project: 100 });
+    for (const [id, expiresAt] of [["late", 2001], ["due", 2000], ["older", 1000], ["done", 900], ["given-up", 800]] as const) {
+      await blobs.reserve(session(id), expiresAt, reservation(10));
+    }
+    await blobs.reserve(session("no-room"), 500);
+    await writes.createAsset({ asset: asset("done", 10), usageScopes: SCOPES, original: { kind: "classic", key: session("done").key } });
+    await blobs.giveUp([session("given-up").key], "given-up", 800);
+    const due = await blobs.listExpiredUploads(2000, 10);
+    expect(due.sort((a, b) => a.expiredAt - b.expiredAt)).toEqual([{ key: "assets/older/f", expiredAt: 1000 }, { key: "assets/due/f", expiredAt: 2000 }]);
+    expect(await blobs.listExpiredUploads(2000, 1)).toHaveLength(1);
+  });
 });
 
 test("without a quota no statement is added", async () => {
@@ -327,6 +352,8 @@ test("without a quota no statement is added", async () => {
   const { blobs, compat, usage, writes } = stores({});
   expect(await counted(() => blobs.reserve({ key: "assets/s1/f", rowId: "s1" }, 1000, { usageScopes: SCOPES, bytes: 1, exact: true }))).toBe(1);
   expect(await counted(() => usage.admit(SCOPES, 1))).toBe(0);
+  expect(await counted(() => usage.admitSession(SCOPES, 1))).toBe(0);
+  expect(await counted(() => blobs.listExpiredUploads(2000, 10))).toBe(0);
   expect(await counted(() => compat.createUpload(upload("u1"), 0, SCOPES))).toBe(1);
   expect(await counted(() => compat.updateUpload("u1" as UploadId, 0, open(1)))).toBe(1);
   expect(await counted(() => compat.createUpload(upload("u2", "s3"), 0, SCOPES))).toBe(1);

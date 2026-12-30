@@ -3,6 +3,7 @@
     "DELETE /api/v1/assets/:id": "asset-role",
     "DELETE /api/v1/assets/:id/hosts/:hostname": "asset-role",
     "DELETE /api/v1/assets/:id/versions/:versionId": "asset-role",
+    "DELETE /api/v1/assets/uploads/:id": "project-role",
     "DELETE /api/v1/projects/:id": "project-role",
     "DELETE /api/v1/projects/:id/compat/buckets/:bucket": "project-role",
     "DELETE /api/v1/projects/:id/compat/credentials/:credentialId": "project-role",

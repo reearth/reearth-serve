@@ -1,5 +1,5 @@
 import type { EventActor, EventData, EventRecord, EventType } from "../../core/event/model";
-import { EVENT_TYPES, matchesFilter } from "../../core/event/model";
+import { currentEventName, STORED_EVENT_TYPES, matchesFilter } from "../../core/event/model";
 import type { EventQuery, EventStore } from "../../core/event/repository";
 import type { Row, SqlClient, SqlStatement, SqlValue } from "../../core/sql/port";
 import { queryAll, queryFirst } from "./helpers";
@@ -50,7 +50,7 @@ export function eventListStatement(query: EventQuery): Required<SqlStatement> {
   if (query.assetId !== undefined) where.push(`asset_id = ${bind(query.assetId)}`);
   if (query.type !== undefined && query.type !== "*") {
     const filter = query.type;
-    const types = EVENT_TYPES.filter((type) => matchesFilter(filter, type));
+    const types = STORED_EVENT_TYPES.filter((type) => matchesFilter(filter, type));
     where.push(`type IN (SELECT value FROM json_each(${bind(JSON.stringify(types))}))`);
   }
   if (query.after !== undefined) where.push(`timestamp >= ${bind(query.after)}`);
@@ -64,7 +64,7 @@ export function toEvent(row: Row): EventRecord {
   return {
     seq: row.seq as number,
     id: row.id as string,
-    type: row.type as EventType,
+    type: currentEventName(String(row.type)) as EventType,
     schemaVersion: row.schema_version as number,
     projectId: row.project_id as string,
     timestamp: row.timestamp as number,

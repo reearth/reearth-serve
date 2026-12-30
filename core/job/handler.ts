@@ -1,8 +1,8 @@
 import { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
-import { validator as zValidator } from "hono-openapi";
+import { param, query } from "../request";
 import type { AppEnv } from "../types";
-import { accessCtx, authorizeJob, authorizeProject, authorizeWorkspace, deniedResponse } from "../auth/access";
+import { accessCtx, authorizeJob, authorizeProject, authorizeWorkspace, deniedResponse, ownerIdOf } from "../auth/access";
 import {
   jobResponseSchema, jobListResponseSchema, idParamSchema, scopedListQuerySchema,
 } from "../../shared/openapi";
@@ -18,6 +18,7 @@ import { applyVersionVerificationResult, versionVerificationMessageForJob } from
 import { isSha256Hex } from "../asset/integrity";
 import type { Context } from "hono";
 import { startOf } from "../container/grant";
+import { problem } from "../errors";
 import { jsonError, jsonResponse } from "../openapi";
 import { classify, failMirror } from "./failure-class";
 import type { Job } from "./model";
@@ -41,7 +42,7 @@ jobRoutes.get("/",
       404: jsonError("Scope not accessible"),
     },
   }),
-  zValidator("query", scopedListQuerySchema),
+  query(scopedListQuerySchema),
   async (c) => {
     const jobs = c.get("jobs");
     const user = c.get("user");
@@ -57,20 +58,20 @@ jobRoutes.get("/",
 
     if (projectId) {
       const access = await authorizeProject(accessCtx(c), projectId, "read_job");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found" });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found" });
       const result = await jobs.list({ limit, cursor, scope: { kind: "project", projectId } });
       return c.json({ jobs: result.items, cursor: result.cursor });
     }
 
     if (workspaceId) {
       const access = await authorizeWorkspace(accessCtx(c), workspaceId, "read");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Workspace not found" });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "workspace_not_found" });
       const result = await jobs.list({ limit, cursor, scope: { kind: "workspace", workspaceId } });
       return c.json({ jobs: result.items, cursor: result.cursor });
     }
 
     const workspaceIds = (await c.get("tenancy").members.listForCaller()).map((m) => m.workspaceId);
-    const result = await jobs.list({ limit, cursor, scope: { kind: "visible", workspaceIds, ownerId: user.id } });
+    const result = await jobs.list({ limit, cursor, scope: { kind: "visible", workspaceIds, ownerId: ownerIdOf(user) } });
     return c.json({ jobs: result.items, cursor: result.cursor });
   },
 );
@@ -84,17 +85,15 @@ jobRoutes.get("/:id",
       404: jsonError("Job not found"),
     },
   }),
-  zValidator("param", idParamSchema),
+  param(idParamSchema),
   async (c) => {
     const jobs = c.get("jobs");
     const { id } = c.req.valid("param");
     const access = await authorizeJob(accessCtx(c), await jobs.find(id), "read_job");
-    if (!access.ok) return deniedResponse(c, access, { notFound: "Job not found" });
+    if (!access.ok) return deniedResponse(c, access, { notFound: "job_not_found" });
     return c.json(access.value);
   },
 );
-
-const JOB_CHANGED = "The job changed meanwhile";
 
 jobRoutes.post("/:id/retry",
   describeRoute({
@@ -102,27 +101,26 @@ jobRoutes.post("/:id/retry",
     summary: "Retry a stalled job",
     responses: {
       200: jsonResponse("Job restarted", jobSchema),
-      400: jsonError("Job already completed, or nothing left to run"),
       404: jsonError("Job not found"),
-      409: jsonError("The job changed meanwhile"),
+      409: jsonError("Job already completed, nothing left to run, or the job changed meanwhile"),
       429: tooManyStartsSpec("job"),
     },
   }),
-  zValidator("param", idParamSchema),
+  param(idParamSchema),
   async (c) => {
     const jobs = c.get("jobs");
     const { id } = c.req.valid("param");
     const access = await authorizeJob(accessCtx(c), await jobs.find(id), "retry_job");
-    if (!access.ok) return deniedResponse(c, access, { notFound: "Job not found" });
+    if (!access.ok) return deniedResponse(c, access, { notFound: "job_not_found" });
     const job = access.value;
     if (job.status === "completed") {
-      return c.json({ error: "Job already completed" }, 400);
+      return problem(c, "job_completed", "Job already completed");
     }
     const restarted: Job = { ...job, status: "pending", retryCount: 0, restarts: 0, updatedAt: Date.now() };
     const refuseOrSave = async () => {
       const start = await startOver(c.get("requestLimits"), job.id, () => jobs.replace(job, restarted));
       if (start.ok) return null;
-      return start.reason === "limited" ? tooManyStarts(c, start.retryAfterSeconds) : c.json({ error: JOB_CHANGED }, 409);
+      return start.reason === "limited" ? tooManyStarts(c, start.retryAfterSeconds) : problem(c, "concurrent_change", "The job changed meanwhile");
     };
 
     if (job.type === VERIFICATION_JOB_TYPE) {
@@ -131,7 +129,7 @@ jobRoutes.post("/:id/retry",
       const message = job.versionId
         ? await versionVerificationMessageForJob(job, c.get("versions"))
         : await verificationMessageForJob(job, c.get("metadata"));
-      if (!message) return c.json({ error: "Nothing left to verify" }, 400);
+      if (!message) return problem(c, "nothing_to_run", "Nothing left to verify");
       const refused = await refuseOrSave();
       if (refused) return refused;
       await c.get("verificationQueue")?.send(message);
@@ -142,7 +140,7 @@ jobRoutes.post("/:id/retry",
       // A row that is gone or already hashed has nothing to backfill. A job
       // closed because the object was missing can be re-armed here.
       const message = await backfillMessageForJob(job, c.get("metadata"), c.get("versions"));
-      if (!message) return c.json({ error: "Nothing left to verify" }, 400);
+      if (!message) return problem(c, "nothing_to_run", "Nothing left to verify");
       const refused = await refuseOrSave();
       if (refused) return refused;
       await c.get("backfillQueue")?.send(message);
@@ -150,7 +148,7 @@ jobRoutes.post("/:id/retry",
     }
 
     const message = await extractionMessageForJob(job, c.get("metadata"), c.get("versions"));
-    if (!message) return c.json({ error: "Nothing left to extract" }, 400);
+    if (!message) return problem(c, "nothing_to_run", "Nothing left to extract");
     const refused = await refuseOrSave();
     if (refused) return refused;
     await c.get("extractionQueue")?.send(message);

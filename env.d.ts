@@ -20,6 +20,10 @@ interface Env {
   // REEARTH_SERVE_CLIENT_ID / `reearth-serve config set clientId`.
   OIDC_ISSUER_URL?: string;
   OIDC_AUDIENCE?: string;
+  // Programs that may sign in with a token of their own (ADR-016 decision 11):
+  // {"<client id>":{"sub":"<subject>","workspaces":["<id>"],"role":"viewer"}}.
+  // Not a secret. Needs both settings above.
+  SERVICE_CLIENTS?: string;
   // JWKS cache TTL (default: 3600s)
   JWKS_CACHE_TTL_SECONDS?: string;
   // Authorization
@@ -28,6 +32,8 @@ interface Env {
   // Old name of EXTERNAL_DIRECTORY_URL
   ACCOUNTS_URL?: string;
   REQUIRE_EXTERNAL_DIRECTORY?: string;
+  // Comma-separated workspace ids to admit from the external directory.
+  ADMITTED_WORKSPACES?: string;
   // Logs each authorization decision that takes at least this many milliseconds
   // (ADR-016). Unset logs none, "0" logs all.
   AUTHORIZATION_SLOW_LOG_MS?: string;

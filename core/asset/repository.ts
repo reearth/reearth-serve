@@ -76,7 +76,7 @@ export type ListScope =
   | { kind: "session"; sessionId: string }
   | { kind: "project"; projectId: string }
   | { kind: "workspace"; workspaceId: string }
-  | { kind: "visible"; workspaceIds: readonly string[]; ownerId: string };
+  | { kind: "visible"; workspaceIds: readonly string[]; ownerId: string | null };
 
 export interface ListOptions {
   scope: ListScope;
@@ -302,8 +302,8 @@ export interface AtomicWrites {
    * the answer is false once the job has another state or is gone. Null
    * stands for no job: then the answer is false once there is one.
    *
-   * `needsOriginal` is for a job that is about to read the asset's first
-   * upload: the answer is also false once the asset or that file is gone.
+   * With `needsOriginal`, the write also requires the asset and its first
+   * upload to still exist. Otherwise nothing is written and the answer is false.
    */
   saveJob(input: { job: Job; asset?: AssetMetadata; version?: AssetVersion } & (
     | { seen?: Pick<Job, "status" | "updatedAt"> | null; needsOriginal?: undefined }
@@ -354,6 +354,8 @@ export interface AtomicWrites {
     queuedAt?: number;
     releasedAt?: number;
     ifExpiredAt?: number;
+    /** Like createVersion.replaces, throw NotCurrent unless this version is still served. */
+    ifCurrent?: string;
   }): Promise<{ releasedSiteHosts: SiteHost[] }>;
   /**
    * Change the user metadata of an asset, or of its later version `versionId`,
@@ -390,6 +392,8 @@ export interface StorageUsageStore {
    * session reserved: what it holds itself is then not counted a second time.
    */
   admit(scopes: string[], sizeBytes: number, upload?: string): Promise<void>;
+  /** The same for a presigned session that declares `sizeBytes`. Returns the most that it can hold, null without a quota. */
+  admitSession(scopes: string[], sizeBytes: number): Promise<number | null>;
   /** `assetCount` is the number of assets added or removed: 0 for a version. */
   increment(scope: string, sizeBytes: number, assetCount: number): Promise<void>;
   decrement(scope: string, sizeBytes: number, assetCount: number): Promise<void>;
@@ -465,6 +469,13 @@ export interface PresignedPutOptions {
   createOnly?: boolean;
 }
 
+export class InvalidPartsError extends Error {
+  constructor() {
+    super("Check the uploaded parts, their order and their ETags, then complete the upload again.");
+    this.name = "InvalidPartsError";
+  }
+}
+
 export interface PresignedUrlGenerator {
   /**
    * `options.sha256` (lowercase hex) asks the store to verify the upload
@@ -479,5 +490,6 @@ export interface PresignedUrlGenerator {
   createMultipartUpload(key: string, contentType: string, options?: { contentEncoding?: string }): Promise<string>;
   generateUploadPartUrl(key: string, uploadId: string, partNumber: number, expiresInSeconds: number): Promise<string>;
   completeMultipartUpload(key: string, uploadId: string, parts: UploadPart[]): Promise<void>;
+  /** Afterwards the store takes no more parts. An upload that is over already is no error. */
   abortMultipartUpload(key: string, uploadId: string): Promise<void>;
 }

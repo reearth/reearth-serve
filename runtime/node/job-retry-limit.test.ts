@@ -1,3 +1,4 @@
+import { withDetail } from "../../core/errors.testing";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createApp } from "../../core/app";
 import type { Job } from "../../core/job/model";
@@ -47,7 +48,7 @@ describe("starting a failed job again", () => {
     vi.setSystemTime(Date.now() + 10 * 60 * 1000);
     const refused = await post(path);
     expect([refused.status, refused.headers.get("Retry-After")]).toEqual([429, String(50 * 60)]);
-    expect(await refused.json()).toEqual({ error: "The job was started again too often; wait for Retry-After" });
+    expect(await refused.json()).toEqual(withDetail("The job was started again too often; wait for Retry-After", 429, "rate_limited"));
     expect(starts).toBe(3);
     expect((await runtime.deps.jobs.find("a1"))?.status).toBe("failed");
 
@@ -55,6 +56,24 @@ describe("starting a failed job again", () => {
     vi.setSystemTime(Date.now() + 50 * 60 * 1000);
     expect((await post(path)).ok).toBe(true);
     expect(starts).toBe(5);
+  });
+
+  test("a completed job cannot restart", async () => {
+    await runtime.deps.jobs.save({ ...(await runtime.deps.jobs.find("a1"))!, status: "completed" });
+    const res = await post("/jobs/a1/retry");
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual(withDetail("Job already completed", 409, "job_completed"));
+  });
+
+  test.each([
+    ["archive-extraction", "Nothing left to extract"],
+    ["integrity-verification", "Nothing left to verify"],
+    ["integrity-backfill", "Nothing left to verify"],
+  ] as const)("a %s job without its asset has nothing to run", async (type, detail) => {
+    await runtime.deps.jobs.save({ ...(await runtime.deps.jobs.find("a1"))!, type, assetId: "gone" });
+    const res = await post("/jobs/a1/retry");
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual(withDetail(detail, 409, "nothing_to_run"));
   });
 
   test("counts both routes together", async () => {
@@ -94,7 +113,11 @@ describe("starting a failed job again", () => {
   test.each(PATHS)("POST %s does not count when the job changed meanwhile", async (path) => {
     const { jobs, writes } = runtime.deps;
     const lost = [vi.spyOn(jobs, "replace").mockResolvedValue(false), vi.spyOn(writes, "saveJob").mockResolvedValue(false)];
-    for (let i = 0; i < 4; i++) expect((await post(path)).status).toBe(409);
+    for (let i = 0; i < 4; i++) {
+      const res = await post(path);
+      expect(res.status).toBe(409);
+      if (path === "/jobs/a1/retry") expect(await res.json()).toEqual(withDetail("The job changed meanwhile", 409, "concurrent_change"));
+    }
     for (const spy of lost) spy.mockRestore();
     expect((await post(path)).ok).toBe(true);
   });

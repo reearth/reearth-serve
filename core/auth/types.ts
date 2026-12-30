@@ -33,7 +33,7 @@ export class BearerCredential {
  */
 export type CallerEmail = { address: string; verified: boolean };
 
-export type VerifiedCaller = {
+export type UserCaller = {
   kind: "user";
   sub: string;
   email?: CallerEmail;
@@ -41,11 +41,20 @@ export type VerifiedCaller = {
   credential: BearerCredential;
 };
 
+/** Carries no credential, so no directory is handed a program's token. */
+export type ServiceCaller = { kind: "service"; client: ServiceClient };
+
+export type VerifiedCaller = UserCaller | ServiceCaller;
+
 export interface AuthUser {
   id: string;
   sub: string;
   email?: CallerEmail;
   name?: string;
+  /** Set for a program only: its OIDC client id. */
+  clientId?: string;
+  /** Projects without a workspace are out of reach. */
+  workspacesOnly?: true;
 }
 
 export const SERVICE_ROLES = ["viewer", "editor"] as const satisfies readonly Role[];
@@ -55,10 +64,14 @@ export function isServiceRole(role: string): role is ServiceRole {
   return (SERVICE_ROLES as readonly string[]).includes(role);
 }
 
+/** A program the operator lists in `SERVICE_CLIENTS` (ADR-016 decision 11). `id` is its OIDC client id. */
+export type ServiceClient = { id: string; sub: string; workspaces: readonly string[]; role: ServiceRole };
+
+export type ServiceClients = ReadonlyMap<string, ServiceClient>;
+
 /**
  * A role on exactly one project, optionally narrowed to one bucket of it.
- * `bucket: null` reaches the whole project, as ADR-016 decision 11 service
- * clients would.
+ * `bucket: null` reaches the whole project.
  */
 export type ProjectGrant = { projectId: string; bucket: string | null; role: ServiceRole };
 

@@ -1,9 +1,10 @@
+import { withDetail } from "../errors.testing";
 import { describe, expect, test, vi } from "vitest";
-import { PROJECT_ID, siteFixture } from "../../adapters/memory/site-fixture";
+import { PROJECT_ID, siteFixture, USER } from "../../adapters/memory/site-fixture";
 import { MemoryCompatStore } from "../../adapters/memory/compat";
 import type { Role } from "../../shared/api";
-import type { BucketName, CompatBucket } from "./model";
-import type { CompatS3Config } from "./s3/app";
+import { parseBucketName, parseObjectKey, type BucketName, type CompatBucket } from "./model";
+import type { Deps } from "../types";
 import { parseS3Settings } from "./s3/settings";
 
 class DeletesAfterRead extends MemoryCompatStore {
@@ -18,8 +19,8 @@ class DeletesAfterRead extends MemoryCompatStore {
   }
 }
 
-async function compatApp(role: Role, compat = new MemoryCompatStore(), compatS3: CompatS3Config | null = null) {
-  const f = await siteFixture({ role, deps: { compat, compatApiHost: "storage.example.test", compatS3 } });
+async function compatApp(role: Role, compat = new MemoryCompatStore(), apis: Partial<Pick<Deps, "compatApiHost" | "compatS3">> = {}) {
+  const f = await siteFixture({ role, deps: { compat, compatApiHost: "storage.example.test", ...apis } });
   const call = (method: string, path: string, body?: unknown) =>
     f.app.request(`/api/v1/projects/${PROJECT_ID}${path}`, {
       method,
@@ -37,7 +38,7 @@ describe("S3 access keys", () => {
 
   test("one is issued with its secret once, then listed and revoked beside the key files, and logged without the secret", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
-    const { call, compat } = await compatApp("admin", new MemoryCompatStore(), { ...compatS3, deletesPerRequest: 1000 });
+    const { call, compat } = await compatApp("admin", new MemoryCompatStore(), { compatS3: { ...compatS3, deletesPerRequest: 1000 } });
     await call("POST", "/compat/buckets", { name: "media" });
     const res = await call("POST", "/compat/credentials", { bucket: "media", role: "viewer", protocol: "s3", label: "backup" });
     expect(res.status).toBe(201);
@@ -73,24 +74,70 @@ describe("S3 access keys", () => {
     log.mockRestore();
   });
 
-  test("one is refused where the S3 API is off, for an unknown protocol, for a role above editor and to an editor", async () => {
+  test("one is refused where the S3 API is off, for an unknown protocol and to an editor", async () => {
     const off = await compatApp("admin");
     await off.call("POST", "/compat/buckets", { name: "media" });
     const body = { bucket: "media", role: "viewer", protocol: "s3" };
-    expect((await off.call("POST", "/compat/credentials", body)).status).toBe(503);
+    const unavailable = await off.call("POST", "/compat/credentials", body);
+    expect(unavailable.status).toBe(501);
+    expect(await unavailable.json()).toEqual(withDetail("The S3 API is not configured", unavailable.status, "storage_api_unavailable"));
     expect((await off.call("POST", "/compat/credentials", { ...body, protocol: "azure" })).status).toBe(400);
-    expect((await off.call("POST", "/compat/credentials", { ...body, role: "admin" })).status).toBe(400);
-    const editor = await compatApp("editor", off.compat, { ...compatS3, deletesPerRequest: 1000 });
+
+    const editor = await compatApp("editor", off.compat, { compatS3: { ...compatS3, deletesPerRequest: 1000 } });
     expect((await editor.call("POST", "/compat/credentials", body)).status).toBe(403);
     expect(await off.compat.accessKeys.list(PROJECT_ID)).toEqual([]);
   });
 });
 
 describe("compat management routes", () => {
+  test("a credential needs a project in a workspace", async () => {
+    const { call, projects } = await compatApp("admin");
+    await projects.save({ id: PROJECT_ID, name: "P", ownerId: USER, createdAt: 0, updatedAt: 0 });
+    const res = await call("POST", "/compat/credentials", { bucket: "media", role: "viewer" });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual(withDetail("Credentials need a project in a workspace", 400, "project_without_workspace"));
+  });
+
+  test("a credential accepts only viewer and editor roles", async () => {
+    const { call } = await compatApp("admin");
+    await call("POST", "/compat/buckets", { name: "media" });
+    const res = await call("POST", "/compat/credentials", { bucket: "media", role: "admin", protocol: "s3" });
+    expect(res.status).toBe(400);
+    const detail = "role must be viewer or editor";
+    expect(await res.json()).toMatchObject({ code: "invalid_request", detail, errors: [{ field: "role", code: "invalid_value", detail }] });
+  });
+
+  test("a Google key file needs the storage API", async () => {
+    const { call } = await compatApp("admin", new MemoryCompatStore(), { compatApiHost: undefined });
+    expect((await call("POST", "/compat/buckets", { name: "media" })).status).toBe(201);
+    const res = await call("POST", "/compat/credentials", { bucket: "media", role: "viewer" });
+    expect(res.status).toBe(501);
+    expect(await res.json()).toEqual(withDetail("Storage compatibility API is not configured", res.status, "storage_api_unavailable"));
+  });
+
+  test("a bucket name must be free", async () => {
+    const { call } = await compatApp("admin");
+    await call("POST", "/compat/buckets", { name: "media" });
+    const res = await call("POST", "/compat/buckets", { name: "media" });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual(withDetail("Bucket name is taken", 409, "name_taken"));
+  });
+
+  test("a bucket with a key cannot be deleted", async () => {
+    const { call, compat } = await compatApp("admin");
+    await call("POST", "/compat/buckets", { name: "media" });
+    await compat.claim(parseBucketName("media")!, parseObjectKey("file")!, "object", 1, 0);
+    const res = await call("DELETE", "/compat/buckets/media");
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual(withDetail("Bucket is not empty", 409, "bucket_not_empty"));
+  });
+
   test.each(["storage", "upload", "download", "batch"])("a new bucket named %s, an API path prefix, is refused", async (name) => {
     const { call, compat } = await compatApp("admin");
     const res = await call("POST", "/compat/buckets", { name });
     expect(res.status).toBe(400);
+    const detail = "Invalid bucket name";
+    expect(await res.json()).toMatchObject({ code: "invalid_request", detail, errors: [{ field: "name", code: "invalid_value", detail }] });
     expect(compat.buckets.size).toBe(0);
   });
 
@@ -137,12 +184,12 @@ describe("compat management routes", () => {
     expect((await call("POST", "/compat/buckets", { name: "media", mount: { prefix: "assets/", depth: 1, strip: "none" } })).status).toBe(201);
   });
 
-  test("a project's 21st bucket is refused with 400, also of two asked for at once", async () => {
+  test("a project's 21st bucket is refused with 409, also of two asked for at once", async () => {
     const { call } = await compatApp("admin");
     for (let i = 0; i < 19; i++) expect((await call("POST", "/compat/buckets", { name: `media-${i}` })).status).toBe(201);
     const last = await Promise.all(["media-a", "media-b"].map((name) => call("POST", "/compat/buckets", { name })));
-    expect(last.map((res) => res.status).sort()).toEqual([201, 400]);
-    expect(await last.find((res) => res.status === 400)!.json()).toEqual({ error: "Project has reached its limit of 20 buckets" });
+    expect(last.map((res) => res.status).sort()).toEqual([201, 409]);
+    expect(await last.find((res) => res.status === 409)!.json()).toEqual(withDetail("Project has reached its limit of 20 buckets", 409, "limit_reached"));
   });
 
   test("a bucket defaults new objects to restricted unless it is created or changed to public, and shows its default", async () => {

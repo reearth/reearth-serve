@@ -1,9 +1,10 @@
+import { notFoundResponse, problem } from "../errors";
 import { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
-import { validator as zValidator } from "hono-openapi";
+import { param, query, jsonBody } from "../request";
 import type { AppEnv } from "../types";
 import { createProject, listProjects } from "./usecase";
-import { accessCtx, authorizeProject, authorizeWorkspace, deniedResponse } from "../auth/access";
+import { accessCtx, authorizeProject, authorizeWorkspace, deniedResponse, ownerIdOf } from "../auth/access";
 import { WorkspaceGone } from "../workspace/repository";
 import {
   projectResponseSchema, projectDetailResponseSchema, projectListResponseSchema, idParamSchema, projectListQuerySchema, createProjectBodySchema,
@@ -38,23 +39,24 @@ projectRoutes.get("/",
       404: jsonError("Workspace not found"),
     },
   }),
-  zValidator("query", projectListQuerySchema),
+  query(projectListQuerySchema),
   async (c) => {
     const user = c.get("user");
     if (!user) {
-      return c.json({ error: "Authentication required. Run `login` to access project commands." }, 401);
+      return problem(c, "authentication_required", "Authentication required");
     }
 
     const projects = c.get("projects");
     const { workspaceId } = c.req.valid("query");
     if (workspaceId) {
       const access = await authorizeWorkspace(accessCtx(c), workspaceId, "read");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Workspace not found" });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "workspace_not_found" });
       const list = await listProjects(projects, { kind: "workspace", workspaceId });
       return c.json({ projects: list });
     }
+    if (user.clientId) return c.json({ projects: [] });
     const memberOf = (await c.get("tenancy").members.listForCaller()).map((m) => m.workspaceId);
-    const list = await listProjects(projects, { kind: "created", ownerId: user.id, memberOf });
+    const list = await listProjects(projects, { kind: "created", ownerId: user.id, withoutWorkspace: ownerIdOf(user) !== null, memberOf });
     return c.json({ projects: list });
   },
 );
@@ -71,20 +73,20 @@ projectRoutes.post("/",
       404: jsonError("Workspace not found"),
     },
   }),
-  zValidator("json", createProjectBodySchema),
+  jsonBody(createProjectBodySchema),
   async (c) => {
     const user = c.get("user");
     if (!user) {
-      return c.json({ error: "Authentication required" }, 401);
+      return problem(c, "authentication_required", "Authentication required");
     }
 
     const body = c.req.valid("json");
     if (!body.workspaceId && !c.get("tenancy").admin) {
-      return c.json({ error: "workspaceId is required" }, 400);
+      return problem(c, "workspace_required", "workspaceId is required");
     }
     if (body.workspaceId) {
       const access = await authorizeWorkspace(accessCtx(c), body.workspaceId, "create_project");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Workspace not found", forbiddenAs: 403 });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "workspace_not_found", forbiddenAs: 403 });
     }
 
     const projects = c.get("projects");
@@ -94,7 +96,7 @@ projectRoutes.post("/",
       const project = await createProject(projects, body.name, user.id, body.workspaceId, { workspaceMustExist });
       return c.json({ project }, 201);
     } catch (e) {
-      if (e instanceof WorkspaceGone) return c.json({ error: "Workspace not found" }, 404);
+      if (e instanceof WorkspaceGone) return notFoundResponse(c, "workspace_not_found");
       throw e;
     }
   },
@@ -110,11 +112,11 @@ projectRoutes.get("/:id",
       404: jsonError("Project not found"),
     },
   }),
-  zValidator("param", idParamSchema),
+  param(idParamSchema),
   async (c) => {
     const user = c.get("user");
     if (!user) {
-      return c.json({ error: "Authentication required" }, 401);
+      return problem(c, "authentication_required", "Authentication required");
     }
 
     const { id } = c.req.valid("param");
@@ -123,7 +125,7 @@ projectRoutes.get("/:id",
       authorizeProject(accessCtx(c), id, "read"),
       c.get("storageUsage").get(projectUsageScope(id)),
     ]);
-    if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found" });
+    if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found" });
     return c.json({ project: { ...access.value, storageUsage } });
   },
 );
@@ -139,17 +141,17 @@ projectRoutes.delete("/:id",
       409: jsonError("Project still has assets"),
     },
   }),
-  zValidator("param", idParamSchema),
+  param(idParamSchema),
   async (c) => {
     const user = c.get("user");
     if (!user) {
-      return c.json({ error: "Authentication required" }, 401);
+      return problem(c, "authentication_required", "Authentication required");
     }
 
     const access = await authorizeProject(accessCtx(c), c.req.valid("param").id, "delete");
-    if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found or not authorized" });
+    if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found" });
     if ((await c.get("projects").delete(access.value.id)) === "has_assets") {
-      return c.json({ error: "Project still has assets" }, 409);
+      return problem(c, "project_not_empty", "Project still has assets");
     }
     return c.body(null, 204);
   },

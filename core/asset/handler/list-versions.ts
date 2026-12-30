@@ -1,6 +1,6 @@
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
-import { validator as zValidator } from "hono-openapi";
+import { param, query } from "../../request";
 import type { AppEnv } from "../../types";
 import { toVersionResponse } from "../response";
 import { getAssetMetadata, listVersions } from "../usecase";
@@ -18,8 +18,8 @@ export function registerListVersionsRoute(app: Hono<AppEnv>) {
         404: jsonError("Asset not found"),
       },
     }),
-    zValidator("param", idParamSchema),
-    zValidator("query", paginationQuerySchema),
+    param(idParamSchema),
+    query(paginationQuerySchema),
     async (c) => {
       const metadata = c.get("metadata");
       const versions = c.get("versions");
@@ -27,7 +27,7 @@ export function registerListVersionsRoute(app: Hono<AppEnv>) {
       const { limit: limitStr, cursor } = c.req.valid("query");
 
       const access = await authorizeAsset(accessCtx(c), await getAssetMetadata(metadata, id), "read_asset");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "asset_not_found" });
       const asset = access.value;
 
       const limit = parseInt(limitStr || "20", 10);

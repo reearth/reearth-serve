@@ -6,6 +6,8 @@
  * typed: the log outlives what it describes, and part of it cannot be edited.
  */
 
+import type { AuthUser } from "../auth/types";
+
 export const EVENT_SCHEMA_VERSION = 1;
 
 type AssetRef = { assetId: string };
@@ -23,8 +25,8 @@ export type EventData = {
   "asset.updated": AssetRef & { fields: AssetField[] };
   "asset.deleted": AssetRef;
   "asset.status_changed": AssetRef & { from: string | null; to: string | null };
-  "asset.access.changed": AssetRef & { from: string; to: string };
-  "asset.active_version.changed": AssetRef & { from: string | null; to: string | null };
+  "asset.access_changed": AssetRef & { from: string; to: string };
+  "asset.active_version_changed": AssetRef & { from: string | null; to: string | null };
   "asset.version.created": VersionRef & { version: number; size: number; contentType: string | null; status: string | null };
   "asset.version.updated": VersionRef & { version: number; fields: VersionField[] };
   "asset.version.status_changed": VersionRef & { version: number; from: string | null; to: string | null };
@@ -48,8 +50,8 @@ const EVENT_TYPE_SET: Record<EventType, true> = {
   "asset.updated": true,
   "asset.deleted": true,
   "asset.status_changed": true,
-  "asset.access.changed": true,
-  "asset.active_version.changed": true,
+  "asset.access_changed": true,
+  "asset.active_version_changed": true,
   "asset.version.created": true,
   "asset.version.updated": true,
   "asset.version.status_changed": true,
@@ -81,6 +83,11 @@ export type Actor =
   | { type: "service"; id: string }
   | { type: "system" };
 
+/** A program's ID is prefixed, because a compatibility credential is a `service` actor too. */
+export function actorOf(user: AuthUser): Actor {
+  return user.clientId ? { type: "service", id: `client:${user.clientId}` } : { type: "user", userId: user.id };
+}
+
 export const SYSTEM_ACTOR: Actor = { type: "system" };
 
 /** The actor as an event stores and sends it. `id` is null for the system. */
@@ -102,17 +109,32 @@ export type EventRecord<T extends EventType = EventType> = {
 /** `asset.version.created`, or a prefix ending in `.*`, or `*` for everything. */
 export type EventFilter = string;
 
+export const EVENT_RENAMES: ReadonlyMap<string, EventType> = new Map([
+  ["asset.access.changed", "asset.access_changed"],
+  ["asset.active_version.changed", "asset.active_version_changed"],
+]);
+
+export const STORED_EVENT_TYPES = [...EVENT_TYPES, ...EVENT_RENAMES.keys()];
+
+export function currentEventName(name: string): string {
+  return EVENT_RENAMES.get(name) ?? name;
+}
+
+function matchesName(filter: EventFilter, name: string): boolean {
+  return filter.endsWith(".*") ? name.startsWith(filter.slice(0, -1)) : filter === name;
+}
+
 export function isEventFilter(value: string): boolean {
-  if (value === "*" || isEventType(value)) return true;
-  if (!value.endsWith(".*")) return false;
-  const prefix = value.slice(0, -1);
-  return EVENT_TYPES.some((type) => type.startsWith(prefix));
+  return value === "*" || STORED_EVENT_TYPES.some((name) => matchesName(value, name));
 }
 
 export function matchesFilter(filter: EventFilter, type: string): boolean {
-  if (filter === "*") return true;
-  if (filter.endsWith(".*")) return type.startsWith(filter.slice(0, -1));
-  return filter === type;
+  if (filter === "*" || matchesName(filter, type)) return true;
+  for (const [old, current] of EVENT_RENAMES) {
+    if (type === current) return matchesName(filter, old);
+    if (type === old) return matchesName(filter, current);
+  }
+  return false;
 }
 
 export function newActorId(): string {
@@ -154,8 +176,8 @@ const SAMPLE_DATA: EventData = {
   "asset.updated": { ...SAMPLE_ASSET, fields: ["description"] },
   "asset.deleted": SAMPLE_ASSET,
   "asset.status_changed": { ...SAMPLE_ASSET, from: "extracting", to: "ready" },
-  "asset.access.changed": { ...SAMPLE_ASSET, from: "public", to: "restricted" },
-  "asset.active_version.changed": { ...SAMPLE_ASSET, from: null, to: SAMPLE_VERSION.versionId },
+  "asset.access_changed": { ...SAMPLE_ASSET, from: "public", to: "restricted" },
+  "asset.active_version_changed": { ...SAMPLE_ASSET, from: null, to: SAMPLE_VERSION.versionId },
   "asset.version.created": { ...SAMPLE_VERSION, size: 1024, contentType: "application/zip", status: "pending" },
   "asset.version.updated": { ...SAMPLE_VERSION, fields: ["userMeta"] },
   "asset.version.status_changed": { ...SAMPLE_VERSION, from: "extracting", to: "ready" },

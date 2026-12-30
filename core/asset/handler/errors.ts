@@ -1,61 +1,45 @@
-import type { ErrorCode } from "../../../shared/api";
+import type { Refusal } from "../../errors";
+import { InvalidPartsError } from "../repository";
 import { NotGzipError } from "../compression";
 import { ChecksumMismatchError, DeclaredSizeExceededError, UPLOAD_UNDER_VERIFICATION_MESSAGE, UploadUnderVerificationError, VerificationStoppedError } from "../integrity";
 import { BLOB_UNAVAILABLE_MESSAGE, BlobUnavailableError } from "../../blob/usecase";
 
 export const CHECKSUM_MISMATCH_MESSAGE = "Declared SHA-256 does not match the uploaded bytes; nothing was stored";
 
-/**
- * The response for an upload error a client acts on (ADR-017 P5): a status, a
- * message for people, and a stable `code` for programs that would act on it. `undefined` for any
- * other error, which the route handles (or rethrows) itself.
- *
- * One place for the upload routes so the same error never gets two codes. The
- * code is what the CLI branches on — retry or wait — so the message can be
- * reworded without breaking it.
- */
-export function uploadErrorResponse(
-  e: unknown,
-): { status: 400 | 409 | 422; body: { error: string; code?: ErrorCode } } | undefined {
-  if (e instanceof NotGzipError) return { status: 400, body: { error: e.message } };
-  if (e instanceof ChecksumMismatchError) {
-    return { status: 422, body: { error: CHECKSUM_MISMATCH_MESSAGE, code: "checksum_mismatch" } };
-  }
-  if (e instanceof DeclaredSizeExceededError) return { status: 422, body: { error: e.message } };
+/** Upload errors a client can act on. The route handles or rethrows everything else. */
+export function uploadErrorResponse(e: unknown): Refusal | undefined {
+  if (e instanceof InvalidPartsError) return { ok: false, code: "invalid_parts", detail: e.message };
+  if (e instanceof NotGzipError) return { ok: false, code: "not_gzip", detail: e.message };
+  if (e instanceof ChecksumMismatchError) return { ok: false, code: "checksum_mismatch", detail: CHECKSUM_MISMATCH_MESSAGE };
+  if (e instanceof DeclaredSizeExceededError) return { ok: false, code: "declared_size_exceeded", detail: e.message };
   if (e instanceof UploadUnderVerificationError) {
-    return { status: 409, body: { error: UPLOAD_UNDER_VERIFICATION_MESSAGE, code: "upload_under_verification" } };
+    return { ok: false, code: "upload_under_verification", detail: UPLOAD_UNDER_VERIFICATION_MESSAGE };
   }
-  if (e instanceof VerificationStoppedError) {
-    return { status: 409, body: { error: e.message, code: "verification_stopped" } };
-  }
-  if (e instanceof BlobUnavailableError) {
-    return { status: 409, body: { error: BLOB_UNAVAILABLE_MESSAGE, code: "blob_unavailable" } };
-  }
-  return undefined;
+  if (e instanceof VerificationStoppedError) return { ok: false, code: "verification_stopped", detail: e.message };
+  if (e instanceof BlobUnavailableError) return { ok: false, code: "blob_unavailable", detail: BLOB_UNAVAILABLE_MESSAGE };
 }
 
 if (import.meta.vitest) {
   const { test, expect } = import.meta.vitest;
 
-  test("each upload error has its own status and code", () => {
-    expect(uploadErrorResponse(new ChecksumMismatchError("a".repeat(64)))).toEqual({
-      status: 422, body: { error: CHECKSUM_MISMATCH_MESSAGE, code: "checksum_mismatch" },
-    });
-    expect(uploadErrorResponse(new UploadUnderVerificationError("a1"))?.body.code).toBe("upload_under_verification");
-    expect(uploadErrorResponse(new BlobUnavailableError("blobs/ws/x"))).toMatchObject({ status: 409, body: { code: "blob_unavailable" } });
+  test("each upload error has its own status and code", async () => {
+    const { ERROR_CODES } = await import("../../../shared/api");
+    for (const [error, code, status] of [
+      [new InvalidPartsError(), "invalid_parts", 400],
+      [new NotGzipError(), "not_gzip", 400],
+      [new ChecksumMismatchError("a".repeat(64)), "checksum_mismatch", 422],
+      [new DeclaredSizeExceededError(), "declared_size_exceeded", 422],
+      [new UploadUnderVerificationError("a1"), "upload_under_verification", 409],
+      [new VerificationStoppedError("j1"), "verification_stopped", 409],
+      [new BlobUnavailableError("blobs/ws/x"), "blob_unavailable", 409],
+    ] as const) {
+      expect(uploadErrorResponse(error)?.code).toBe(code);
+      expect(ERROR_CODES[code]).toBe(status);
+    }
   });
 
   test("other errors are left to the route", () => {
     expect(uploadErrorResponse(new Error("exceeds storage capacity"))).toBeUndefined();
     expect(uploadErrorResponse("boom")).toBeUndefined();
-  });
-
-  test("every code the mapper emits is in the published ErrorCode enum", async () => {
-    const { errorCodeSchema } = await import("../../../shared/api");
-    const codes = [
-      new ChecksumMismatchError("a".repeat(64)), new UploadUnderVerificationError("a1"),
-      new VerificationStoppedError("j1"), new BlobUnavailableError("k"),
-    ].map((e) => uploadErrorResponse(e)!.body.code);
-    for (const code of codes) expect(errorCodeSchema.options).toContain(code);
   });
 }

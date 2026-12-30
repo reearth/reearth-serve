@@ -8,6 +8,7 @@
 set -euo pipefail
 
 PORT="${E2E_PORT:-8788}"
+ORIGINAL_VERSIONS="${ORIGINAL_VERSIONS:-on}"
 ENDPOINT="http://localhost:${PORT}"
 MOCK_OIDC_PORT="${MOCK_OIDC_PORT:-18998}"
 # Mock DNS-over-HTTPS resolver, so custom-domain verification (ADR-013 B5) can
@@ -40,58 +41,31 @@ COMPAT_S3_HOST="${COMPAT_S3_HOST:-s3.serve-e2e.test:${PORT}}"
 E2E_COMPAT_SECRET_KEYS='{"active":"e2e","keys":{"e2e":"ZTJlLWNvbXBhdC1zZWNyZXQta2V5LTMyLWJ5dGVzISE="}}'
 COMPAT_SECRET_KEYS="${COMPAT_SECRET_KEYS:-$E2E_COMPAT_SECRET_KEYS}"
 
+. scripts/e2e-servers.sh
+
 cleanup() {
-  if [ -n "${SERVER_PID:-}" ]; then
-    echo "Stopping Node runtime (PID $SERVER_PID)..."
-    kill "$SERVER_PID" 2>/dev/null || true
-    wait "$SERVER_PID" 2>/dev/null || true
-  fi
-  if [ -n "${OIDC_PID:-}" ]; then
-    echo "Stopping mock OIDC server (PID $OIDC_PID)..."
-    kill "$OIDC_PID" 2>/dev/null || true
-    wait "$OIDC_PID" 2>/dev/null || true
-  fi
-  if [ -n "${DOH_PID:-}" ]; then
-    echo "Stopping mock DoH server (PID $DOH_PID)..."
-    kill "$DOH_PID" 2>/dev/null || true
-    wait "$DOH_PID" 2>/dev/null || true
-  fi
+  set +e
+  stop_servers "${SERVER_PID:-}" "${OIDC_PID:-}" "${DOH_PID:-}"
 }
 trap cleanup EXIT
 
+refuse_taken "mock OIDC server" "$MOCK_OIDC_PORT"
+refuse_taken "mock DoH resolver" "$MOCK_DOH_PORT"
+refuse_taken "Node runtime" "$PORT"
+
 echo "Starting mock OIDC server on port ${MOCK_OIDC_PORT}..."
-MOCK_OIDC_PORT="${MOCK_OIDC_PORT}" npx tsx e2e/mock-oidc.ts &
+MOCK_OIDC_PORT="${MOCK_OIDC_PORT}" npx tsx e2e/mock-oidc.ts < /dev/null &
 OIDC_PID=$!
 
-for _ in $(seq 1 20); do
-  if curl -sf "http://localhost:${MOCK_OIDC_PORT}/.well-known/openid-configuration" > /dev/null 2>&1; then
-    echo "Mock OIDC server is ready."
-    break
-  fi
-  if ! kill -0 "$OIDC_PID" 2>/dev/null; then
-    echo "Mock OIDC server exited unexpectedly."
-    exit 1
-  fi
-  sleep 0.5
-done
+wait_ready "mock OIDC server" "$OIDC_PID" "$MOCK_OIDC_PORT" /.well-known/openid-configuration 10
 
 OIDC_ISSUER="http://localhost:${MOCK_OIDC_PORT}/"
 
 echo "Starting mock DoH resolver on port ${MOCK_DOH_PORT}..."
-MOCK_DOH_PORT="${MOCK_DOH_PORT}" npx tsx e2e/mock-doh.ts &
+MOCK_DOH_PORT="${MOCK_DOH_PORT}" npx tsx e2e/mock-doh.ts < /dev/null &
 DOH_PID=$!
 
-for _ in $(seq 1 20); do
-  if curl -sf "http://localhost:${MOCK_DOH_PORT}/dns-query?name=x&type=TXT" > /dev/null 2>&1; then
-    echo "Mock DoH resolver is ready."
-    break
-  fi
-  if ! kill -0 "$DOH_PID" 2>/dev/null; then
-    echo "Mock DoH resolver exited unexpectedly."
-    exit 1
-  fi
-  sleep 0.5
-done
+wait_ready "mock DoH resolver" "$DOH_PID" "$MOCK_DOH_PORT" "/dns-query?name=x&type=TXT" 10
 
 DOH_URL="http://localhost:${MOCK_DOH_PORT}/dns-query"
 
@@ -105,9 +79,11 @@ SIGNING_SECRET="${SIGNING_SECRET}" \
 DELIVERY_TOKEN_KEYS="${DELIVERY_TOKEN_KEYS}" \
 WEBHOOK_SECRET_KEYS="${WEBHOOK_SECRET_KEYS}" \
 ANONYMOUS_UPLOAD_ENABLED="true" \
+ORIGINAL_VERSIONS="${ORIGINAL_VERSIONS}" \
 BLOB_STORAGE_ENABLED="${BLOB_STORAGE_ENABLED:-true}" \
 OIDC_ISSUER_URL="${OIDC_ISSUER}" \
 OIDC_AUDIENCE="e2e-audience" \
+SERVICE_CLIENTS='{"e2e-program":{"sub":"e2e-program@clients","workspaces":["e2e-workspace"],"role":"editor"}}' \
 CONTAINER_LAUNCHER="none" \
 SITE_HOST_SUFFIX="${SITE_HOST_SUFFIX}" \
 SITE_REGISTRABLE_DOMAIN="localhost" \
@@ -118,26 +94,11 @@ COMPAT_SIGNED_PATH_PREFIX="${COMPAT_SIGNED_PATH_PREFIX}" \
 COMPAT_OBJECTS_HOST="${COMPAT_OBJECTS_HOST}" \
 COMPAT_S3_HOST="${COMPAT_S3_HOST}" \
 COMPAT_SECRET_KEYS="${COMPAT_SECRET_KEYS}" \
-  npm run start:node &
+  npm run start:node < /dev/null &
 SERVER_PID=$!
 
-echo "Waiting for server at ${ENDPOINT}..."
-for _ in $(seq 1 30); do
-  if curl -sf "${ENDPOINT}/api/v1/health" > /dev/null 2>&1; then
-    echo "Server is ready."
-    break
-  fi
-  if ! kill -0 "$SERVER_PID" 2>/dev/null; then
-    echo "Node runtime exited unexpectedly."
-    exit 1
-  fi
-  sleep 1
-done
-
-if ! curl -sf "${ENDPOINT}/api/v1/health" > /dev/null 2>&1; then
-  echo "Server did not become ready within 30 seconds."
-  exit 1
-fi
+wait_ready "Node runtime" "$SERVER_PID" "$PORT" /api/v1/health 30
+require_servers "$OIDC_PID" "$MOCK_OIDC_PORT" "$DOH_PID" "$MOCK_DOH_PORT" "$SERVER_PID" "$PORT"
 
 echo "Running E2E tests against the Node runtime..."
 # Features this run does not have: presigned uploads need an S3-compatible
@@ -146,6 +107,7 @@ echo "Running E2E tests against the Node runtime..."
 # E2E_NODE_RUNTIME marks what only this runtime shows end to end: under
 # wrangler dev the Vite dev server answers preflights itself, and a
 # client-sent CF-Connecting-IP passes through where the edge would overwrite it.
+E2E_ORIGINAL_VERSIONS="${ORIGINAL_VERSIONS}" \
 E2E_ENDPOINT="${ENDPOINT}" \
 E2E_MOCK_OIDC="http://localhost:${MOCK_OIDC_PORT}" \
 E2E_INTERNAL_API_SECRET="${INTERNAL_API_SECRET}" \

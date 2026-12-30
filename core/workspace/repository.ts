@@ -1,3 +1,4 @@
+import type { Member } from "../member/model";
 import type { Workspace } from "./model";
 
 export interface WorkspaceStore {
@@ -13,11 +14,16 @@ export class WorkspaceGone extends Error {
   }
 }
 
-export type DeleteWorkspaceResult = "deleted" | "has_projects";
+export type DeleteWorkspaceResult = "deleted" | "not_found" | "changed" | "has_projects";
 
 export interface WorkspaceAdmin {
-  find(id: string): Promise<Workspace | null>;
-  save(workspace: Workspace): Promise<void>;
-  /** Remove the workspace and its members, all or nothing. A workspace that still has a project is left alone. */
-  delete(id: string): Promise<DeleteWorkspaceResult>;
+  /** Store a new workspace and its first owner, all or nothing. */
+  create(workspace: Required<Workspace>, ownerId: string): Promise<void>;
+  /**
+   * Remove the workspace, its members and its usage, all or nothing. `by` is the
+   * membership of the caller. Nothing is removed when the workspace does not
+   * exist, when the role of the caller is not the stored one (`changed`), or
+   * while the workspace has a project.
+   */
+  delete(id: string, by: Member): Promise<DeleteWorkspaceResult>;
 }

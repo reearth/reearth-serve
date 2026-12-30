@@ -201,7 +201,7 @@ describe("reconciliation", () => {
   });
 
   test("an empty local workspace keeps its counter, corrected to zero", async () => {
-    await new SqlWorkspaceStore(sql).save({ id: "w9", name: "W", createdAt: 1, updatedAt: 1 });
+    await new SqlWorkspaceStore(sql).create({ id: "w9", name: "W", createdAt: 1, updatedAt: 1 }, "u1");
     await setCounter("workspace:w9", 50, 1);
     await tick(DAY);
     expect(await counters()).toEqual({ "workspace:w9": [0, 0] });

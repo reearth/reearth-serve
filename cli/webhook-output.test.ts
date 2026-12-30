@@ -42,3 +42,38 @@ it("listen does not print a secret that came from the environment", async () => 
   vi.stubEnv("REEARTH_SERVE_WEBHOOK_SECRET", SECRET);
   expect(await run(403, { error: "Forbidden" }, "webhook", "listen", "--project", "p1", "--forward-to", "http://127.0.0.1:9/")).not.toContain(SECRET);
 });
+
+it.each([undefined, null, 0, 1000])("webhook dates at %s", async (at) => {
+  const webhook = {
+    id: "wh", events: ["*"], enabled: true, url: "https://example.com", createdAt: 1000,
+    failingSince: at, previousSecretUntil: at, consecutiveFailures: 2,
+  };
+  const text = at === null || at === 0
+    ? await run(200, { webhook }, "webhook", "get", "wh", "--project", "p1")
+    : await run(200, { webhooks: [webhook] }, "webhook", "list", "--project", "p1");
+  expect(text).toContain("ID:          wh");
+  if (at == null) expect(text).not.toMatch(/Failing:|Old secret:/);
+  else {
+    expect(text).toContain("2 in a row since " + new Date(at).toISOString());
+    expect(text).toContain("also signs until " + new Date(at).toISOString());
+  }
+});
+
+it("deliveries print only the result fields and retry dates that are present", async () => {
+  const base = { eventType: "asset.created", eventId: "e", status: "pending", attempts: 1, createdAt: 0, updatedAt: 0 };
+  const deliveries = [
+    base, { ...base, httpStatus: null, error: null, nextAttemptAt: null },
+    { ...base, httpStatus: 503, nextAttemptAt: 0 }, { ...base, error: "timeout", nextAttemptAt: 1000 },
+    { ...base, httpStatus: 503, error: "http_status" },
+    { ...base, leftOut: 1 }, { ...base, leftOut: 1, error: null }, { ...base, leftOut: 1, error: "project_limit" },
+  ];
+  const lines = (await run(200, { deliveries }, "webhook", "deliveries", "wh", "--project", "p1")).split("\n");
+  const prefix = "1970-01-01T00:00:00.000Z  asset.created  e  pending";
+  const omitted = "1970-01-01T00:00:00.000Z  1 deliveries left out until 1970-01-01T00:00:00.000Z, from e on";
+  expect(lines).toEqual([
+    prefix + "  attempts 1", prefix + "  attempts 1",
+    prefix + " (503)  attempts 1  next 1970-01-01T00:00:00.000Z",
+    prefix + " (timeout)  attempts 1  next 1970-01-01T00:00:01.000Z",
+    prefix + " (503 http_status)  attempts 1", omitted, omitted, omitted + " (project_limit)",
+  ]);
+});

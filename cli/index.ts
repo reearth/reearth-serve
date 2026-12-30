@@ -1,7 +1,7 @@
-import { Command } from "commander";
+import { Command, CommanderError } from "commander";
 import { PATHS } from "../shared/paths";
 import type { AssetMetadata, AssetVersion, CreateSignedUrlBody, Job, SignedUrl } from "../shared/api";
-import { apiGet, apiPost, apiPatch, apiPut, apiDelete, output, formatAsset, formatJob, formatVersion, formatBytes, lostFiles, freshCredentials, parseDuration, parseOnOff, printError, promptPasswordTwice } from "./helpers";
+import { apiGet, apiPost, apiPatch, apiPut, apiDelete, CliError, output, formatAsset, formatExpiry, formatJob, formatVersion, formatBytes, lostFiles, freshCredentials, parseDuration, parseOnOff, printError, promptPasswordTwice } from "./helpers";
 import { doUpload, doUploadVersion } from "./upload";
 import { registerFileCommands } from "./file";
 import { registerHostCommands } from "./host";
@@ -11,6 +11,10 @@ import { registerProjectCommands } from "./project";
 import { registerWorkspaceCommands } from "./workspace";
 import { registerEventCommands } from "./event";
 import { registerWebhookCommands } from "./webhook";
+
+process.stdout.on("error", (error: NodeJS.ErrnoException) => {
+  if (error.code !== "EPIPE") throw error;
+});
 
 const DEFAULT_ENDPOINT = process.env.REEARTH_SERVE_ENDPOINT || "http://localhost:8787";
 
@@ -22,6 +26,14 @@ const program = new Command()
   .version("0.1.0")
   .option("--endpoint <url>", "Server endpoint", DEFAULT_ENDPOINT)
   .option("--json", "Output JSON", false);
+
+program.exitOverride().configureOutput({
+  // Format argument errors after parsing so neither output mode echoes option values.
+  outputError: () => {},
+  writeErr: (message) => {
+    if (!program.opts().json) process.stderr.write(message);
+  },
+});
 
 /**
  * `upload <path>`, and its `asset create` alias (ADR-013 C2).
@@ -41,16 +53,9 @@ function registerUploadCommand(parent: Command, name: string, description: strin
     .option("--password", "Password-protect the site (prompts; never pass it on the command line)")
     .action(async (
       path: string,
-      cmdOpts: { direct?: boolean; extract?: boolean; site?: boolean; name?: string; password?: boolean | string },
+      cmdOpts: { direct?: boolean; extract?: boolean; site?: boolean; name?: string; password?: boolean },
     ) => {
       const globalOpts = program.opts<{ endpoint: string; json: boolean }>();
-      if (typeof cmdOpts.password === "string") {
-        console.error(
-          "Error: --password takes no value. A password on the command line is visible in `ps`, " +
-          "in shell history and in CI logs; pass --password on its own and type it at the prompt.",
-        );
-        process.exit(1);
-      }
       await doUpload(path, {
         endpoint: globalOpts.endpoint,
         direct: !!cmdOpts.direct,
@@ -136,11 +141,7 @@ asset
   .action(async (id: string) => {
     const opts = program.opts<{ endpoint: string; json: boolean }>();
     const data = await apiPost<{ job: Job }>(opts.endpoint, PATHS.assetExtract(id));
-    if (opts.json) {
-      output(data, true);
-    } else {
-      console.log(formatJob(data.job));
-    }
+    printJob(data, opts.json);
   });
 
 asset
@@ -159,14 +160,21 @@ asset
     const opts = program.opts<{ endpoint: string; json: boolean }>();
     const waitMinutes = Number(cmdOpts.wait);
     if (!Number.isFinite(waitMinutes) || waitMinutes < 0) {
-      console.error("Error: --wait takes a number of minutes (0 or more)");
-      process.exit(1);
+      throw new Error("--wait takes a number of minutes (0 or more)");
     }
     await doUploadVersion(id, file, {
       endpoint: opts.endpoint, json: opts.json, direct: cmdOpts.direct ?? false,
       skipExtraction: cmdOpts.extract === false, waitMinutes,
     });
   });
+
+function parseUserMeta(value: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    throw new Error("--user-meta requires valid JSON");
+  }
+}
 
 asset
   .command("update")
@@ -179,7 +187,7 @@ asset
     const opts = program.opts<{ endpoint: string; json: boolean }>();
     const body: Record<string, unknown> = {};
     if (cmdOpts.description !== undefined) body.description = cmdOpts.description;
-    if (cmdOpts.userMeta !== undefined) body.userMeta = JSON.parse(cmdOpts.userMeta);
+    if (cmdOpts.userMeta !== undefined) body.userMeta = parseUserMeta(cmdOpts.userMeta);
     if (cmdOpts.spa !== undefined) body.spa = parseOnOff(cmdOpts.spa, "--spa");
     const data = await apiPatch<{ asset: AssetMetadata }>(opts.endpoint, PATHS.asset(id), body);
     if (opts.json) {
@@ -205,19 +213,11 @@ asset
   .option("--password", "Prompt for a new password (never pass it on the command line)")
   .option("--restricted", "Only project members who send their login token may read the files")
   .option("--off", "Remove the protection: the asset becomes public again")
-  .action(async (id: string, cmdOpts: { password?: boolean | string; restricted?: boolean; off?: boolean }) => {
+  .action(async (id: string, cmdOpts: { password?: boolean; restricted?: boolean; off?: boolean }) => {
     const opts = program.opts<{ endpoint: string; json: boolean }>();
 
-    if (typeof cmdOpts.password === "string") {
-      console.error(
-        "Error: --password takes no value. A password on the command line is visible in `ps`, " +
-        "in shell history and in CI logs; run `asset protect <id> --password` and type it at the prompt.",
-      );
-      process.exit(1);
-    }
     if ([cmdOpts.password, cmdOpts.restricted, cmdOpts.off].filter(Boolean).length !== 1) {
-      console.error("Error: pass exactly one of --password, --restricted or --off");
-      process.exit(1);
+      throw new Error("pass exactly one of --password, --restricted or --off");
     }
 
     const body = cmdOpts.off
@@ -263,7 +263,7 @@ asset
       output(data, true);
     } else {
       console.log(`Token:      ${data.token}`);
-      console.log(`Expires at: ${new Date(data.expiresAt).toISOString()}`);
+      console.log(`Expires at: ${formatExpiry(data.expiresAt)}`);
       console.log(`URL:        ${data.urlTemplate}`);
       console.log("Replace {path} with a path inside the asset, or send the token as the X-Serve-Token header.");
     }
@@ -371,7 +371,7 @@ version
   .action(async (assetId: string, versionId: string, cmdOpts: { userMeta?: string }) => {
     const opts = program.opts<{ endpoint: string; json: boolean }>();
     const body: Record<string, unknown> = {};
-    if (cmdOpts.userMeta !== undefined) body.userMeta = JSON.parse(cmdOpts.userMeta);
+    if (cmdOpts.userMeta !== undefined) body.userMeta = parseUserMeta(cmdOpts.userMeta);
     const data = await apiPatch<{ version: AssetVersion }>(opts.endpoint, PATHS.assetVersion(assetId, versionId), body);
     if (opts.json) {
       output(data, true);
@@ -400,6 +400,13 @@ asset
       console.log(`Active version: ${active}`);
     }
   });
+
+type JobResponse = Job | { job: Job };
+
+function printJob(response: JobResponse, json: boolean) {
+  const data = "job" in response ? response : { job: response };
+  output(json ? data : formatJob(data.job), json);
+}
 
 // job
 const job = program
@@ -440,12 +447,8 @@ job
   .argument("<id>", "Job ID")
   .action(async (id: string) => {
     const opts = program.opts<{ endpoint: string; json: boolean }>();
-    const data = await apiGet<Job>(opts.endpoint, PATHS.job(id));
-    if (opts.json) {
-      output(data, true);
-    } else {
-      console.log(formatJob(data));
-    }
+    const data = await apiGet<JobResponse>(opts.endpoint, PATHS.job(id));
+    printJob(data, opts.json);
   });
 
 job
@@ -454,18 +457,18 @@ job
   .argument("<id>", "Job ID")
   .action(async (id: string) => {
     const opts = program.opts<{ endpoint: string; json: boolean }>();
-    const data = await apiPost<Job>(opts.endpoint, PATHS.jobRetry(id));
-    if (opts.json) {
-      output(data, true);
-    } else {
-      console.log(formatJob(data));
-    }
+    const data = await apiPost<JobResponse>(opts.endpoint, PATHS.jobRetry(id));
+    printJob(data, opts.json);
   });
 
 // file
 const file = program
   .command("file")
-  .description("Manage asset files");
+  .description("Manage asset files")
+  .hook("preAction", () => {
+    process.once("SIGINT", () => process.exit(130));
+    process.once("SIGTERM", () => process.exit(143));
+  });
 
 registerFileCommands(program, file);
 
@@ -497,7 +500,7 @@ program
   .option("--client-id <id>", "OAuth2 client ID")
   .option("--audience <value>", "API audience to request, the server's OIDC_AUDIENCE")
   .action(async (cmdOpts: LoginFlags) => {
-    await login(cmdOpts);
+    await login(cmdOpts, { progress: program.opts().json ? console.error : console.log });
   });
 
 // config
@@ -534,8 +537,9 @@ program
   .action(async () => {
     const opts = program.opts<{ endpoint: string; json: boolean }>();
     const data = await apiGet<{ ok: boolean; anonymousUploadEnabled?: boolean }>(opts.endpoint, PATHS.health);
+    if (!data.ok) process.exitCode = 1;
     if (opts.json) {
-      output(data, true);
+      console.log(JSON.stringify(data));
     } else {
       console.log(data.ok ? "OK" : "UNHEALTHY");
       if (data.anonymousUploadEnabled === false) {
@@ -544,8 +548,23 @@ program
     }
   });
 
-program.parseAsync().catch((e: unknown) => {
-  printError(e);
-  // Exit at once: a failed upload may still have other parts in flight.
+function argumentErrorText(error: CommanderError): string {
+  if (error.code === "commander.help") return "Missing or unknown command";
+  const text = error.message.replace(/^error: /, "");
+  return error.code === "commander.unknownOption" ? text.replace(/=.*/s, "'") : text;
+}
+
+program.parseAsync().catch(async (e: unknown) => {
+  const { json } = program.opts<{ json: boolean }>();
+  if (e instanceof CommanderError) {
+    process.exitCode = e.exitCode;
+    if (e.exitCode === 0) return;
+    const message = argumentErrorText(e);
+    if (json) await printError(new CliError(message, {}), true);
+    else if (e.code !== "commander.help") console.error(`error: ${message}`);
+    return;
+  }
+  await printError(e, json);
+  // A failed upload may still have other parts in flight.
   process.exit(1);
 });

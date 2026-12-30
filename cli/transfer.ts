@@ -26,7 +26,7 @@ import { PATHS } from "../shared/paths";
 import type {
   AssetMetadata, AssetUploadResult, AssetVersion, ErrorCode, MultipartUploadResult, PresignedUploadResult, UploadEncoding,
 } from "../shared/api";
-import { adoptSessionId, commonHeaders, formatBytes } from "./helpers";
+import { adoptSessionId, ApiError, CliError, apiError as failure, commonHeaders, formatBytes } from "./helpers";
 import { progressLine, sha256Bytes, sha256File } from "./hash";
 
 const MIB = 1024 * 1024;
@@ -49,28 +49,8 @@ export function shouldCompress(filename: string, size: number): boolean {
   return isCompressiblePath(filename);
 }
 
-/** A failed request, with the server's machine-readable `code` when it sent one. */
-export class UploadError extends Error {
-  constructor(message: string, readonly status: number, readonly code?: ErrorCode) {
-    super(message);
-    this.name = "UploadError";
-  }
-}
-
-export function hasCode(e: unknown, code: ErrorCode): e is UploadError {
-  return e instanceof UploadError && e.code === code;
-}
-
-async function failure(res: Response, what: string): Promise<UploadError> {
-  const text = await res.text();
-  let code: ErrorCode | undefined;
-  try {
-    const parsed = JSON.parse(text) as { code?: unknown };
-    if (typeof parsed.code === "string") code = parsed.code as ErrorCode;
-  } catch {
-    // not JSON: no code
-  }
-  return new UploadError(`${what} failed (${res.status}): ${text}`, res.status, code);
+function hasCode(e: unknown, code: ErrorCode): e is ApiError {
+  return e instanceof ApiError && e.code === code;
 }
 
 /** What the transfer functions need from the outside world; tests replace it. */
@@ -209,7 +189,7 @@ async function onceVerified<T>(
       return await send(caller);
     } catch (e) {
       if (!hasCode(e, "upload_under_verification")) throw e;
-      await waitForVerification(endpoint, assetId, deadline, waitMs, deps, caller);
+      await waitForVerification(endpoint, assetId, deadline, waitMs, deps, caller, e);
     }
   }
 }
@@ -237,13 +217,14 @@ async function waitForVerification(
   waitMs: number,
   deps: TransferDeps,
   caller: Caller,
+  pending: ApiError,
 ): Promise<void> {
-  const stillPending = () => new Error(
-    `The first upload of asset ${assetId} is still being verified against its declared SHA-256 ` +
-    `(integrity: pending)${waitMs > 0 ? ` after waiting ${Math.round(waitMs / 60_000)} min` : ""}. ` +
-    `A version can be added once it is verified; check with \`asset show ${assetId}\` and run this command again.`,
-  );
-  if (deps.now() >= deadline) throw stillPending();
+  if (deps.now() >= deadline) {
+    const message = `The first upload of asset ${assetId} is still being verified against its declared SHA-256 ` +
+      `(integrity: pending)${waitMs > 0 ? ` after waiting ${Math.round(waitMs / 60_000)} min` : ""}. ` +
+      `A version can be added once it is verified; check with \`asset show ${assetId}\` and run this command again.`;
+    throw new CliError(message, pending.fields);
+  }
   deps.log(`The first upload of asset ${assetId} is still being verified (integrity: pending); waiting up to ${Math.max(1, Math.round((deadline - deps.now()) / 60_000))} min...`);
   let delay = VERIFICATION_POLL_MIN_MS;
   for (;;) {
@@ -255,11 +236,11 @@ async function waitForVerification(
     const res = await fetch(`${endpoint}${PATHS.asset(assetId)}`, { headers });
     adoptSessionId(res, headers);
     if (res.status === 404) {
-      await res.text().catch(() => {});
-      throw new Error(
+      const gone = await failure(res);
+      const message =
         `Asset ${assetId} is gone: its first upload failed verification (the stored bytes did not match ` +
-        "their declared SHA-256) and was deleted, so there is nothing to add a version to. Upload the file again as a new asset.",
-      );
+        "their declared SHA-256) and was deleted, so there is nothing to add a version to. Upload the file again as a new asset.";
+      throw new CliError(message, gone.fields);
     }
     if (!res.ok) throw await failure(res, "Checking the asset");
     const { asset } = await res.json() as { asset: AssetMetadata };
@@ -293,9 +274,9 @@ export interface SessionUpload {
   source: ByteSource;
 }
 
-async function uploadPartWithRetry(url: string, data: Uint8Array, retries = 2): Promise<string> {
+async function uploadPartWithRetry(url: string, data: Uint8Array, signal: AbortSignal, retries = 2): Promise<string> {
   for (let attempt = 0; attempt <= retries; attempt++) {
-    const res = await fetch(url, { method: "PUT", body: data as BodyInit });
+    const res = await fetch(url, { method: "PUT", body: data as BodyInit, signal });
     if (res.ok) {
       const etag = res.headers.get("ETag");
       if (!etag) throw new Error("Missing ETag in part upload response");
@@ -303,7 +284,7 @@ async function uploadPartWithRetry(url: string, data: Uint8Array, retries = 2): 
     }
     if (attempt === retries) {
       const body = await res.text();
-      throw new Error(`Part upload failed (${res.status}): ${body}`);
+      throw new CliError(`Part upload failed (${res.status}): ${body}`, { status: res.status });
     }
   }
   throw new Error("Unreachable");
@@ -319,17 +300,18 @@ const mayRetryPut = (status: number) => (status >= 500 && status !== 501) || sta
  * as "the bytes arrived"; the completion checks them where it knows their hash.
  * Any other 412 means that somebody else used the URL.
  */
-async function putWithRetry(url: string, headers: Record<string, string>, data: Uint8Array, deps: TransferDeps): Promise<void> {
+async function putWithRetry(url: string, headers: Record<string, string>, data: Uint8Array, deps: TransferDeps, signal: AbortSignal): Promise<void> {
   let mayBeStored = false;
   for (let attempt = 0; ; attempt++) {
     const last = attempt === PUT_RETRY_DELAYS_MS.length;
-    const res = await fetch(url, { method: "PUT", headers, body: data as BodyInit }).catch((e: unknown) => {
-      if (last) throw e;
+    const res = await fetch(url, { method: "PUT", headers, body: data as BodyInit, signal }).catch((e: unknown) => {
+      if (last || signal.aborted) throw e;
       return null;
     });
     if (res?.ok || (res?.status === 412 && mayBeStored)) return;
     if (res && (last || !mayRetryPut(res.status))) {
-      throw new Error(`Direct upload to storage failed (${res.status}): ${await res.text()}\nTo send the file through the server instead, use --direct.`);
+      const message = `Direct upload to storage failed (${res.status}): ${await res.text()}\nTo send the file through the server instead, use --direct.`;
+      throw new CliError(message, { status: res.status });
     }
     if (!res || res.status >= 500) mayBeStored = true;
     await res?.body?.cancel().catch(() => {});
@@ -338,16 +320,52 @@ async function putWithRetry(url: string, headers: Record<string, string>, data: 
 }
 
 /** `owner` is the anonymous session that started the upload. Another command may have signed in since, or saved another session. */
-async function complete<T>(endpoint: string, uploadId: string, caller: Caller, owner: string | undefined, parts?: { partNumber: number; etag: string }[]): Promise<T> {
-  const headers = owner ? { "X-Session-Id": owner } : await caller();
+const ownerHeaders = async (caller: Caller, owner: string | undefined): Promise<Record<string, string>> => (owner ? { "X-Session-Id": owner } : caller());
+
+async function complete<T>(endpoint: string, uploadId: string, caller: Caller, owner: string | undefined, signal: AbortSignal, parts?: { partNumber: number; etag: string }[]): Promise<T> {
+  const headers = await ownerHeaders(caller, owner);
   const res = await fetch(`${endpoint}${PATHS.completeUpload(uploadId)}`, {
     method: "POST",
     headers: { ...(parts && { "Content-Type": "application/json" }), ...headers },
     ...(parts && { body: JSON.stringify({ parts }) }),
+    signal,
   });
   adoptSessionId(res, headers);
   if (!res.ok) throw await failure(res, "Upload completion");
   return res.json() as Promise<T>;
+}
+
+const CANCEL_TIMEOUT_MS = 5000;
+
+/**
+ * Runs `upload`, and cancels the session when that fails or Ctrl-C stops it, so
+ * that it does not hold room under a quota for longer than it must. The server
+ * ends such a session later by itself, so a failed cancel is not reported.
+ */
+async function cancelUnlessDone<T>(cancel: (signal: AbortSignal) => Promise<unknown>, upload: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const interrupted = new AbortController();
+  let cancelled: Promise<unknown> | undefined;
+  const cancelOnce = () => cancelled ??= within(CANCEL_TIMEOUT_MS, cancel).catch(() => {});
+  // Once: a second Ctrl-C ends the command at once.
+  const stop = () => {
+    interrupted.abort();
+    void cancelOnce().then(() => process.exit(130));
+  };
+  process.once("SIGINT", stop);
+  try {
+    return await upload(interrupted.signal);
+  } catch (e) {
+    await cancelOnce();
+    throw e;
+  } finally {
+    process.off("SIGINT", stop);
+  }
+}
+
+/** `run`, given up after `ms` also while it waits for something that takes no signal. */
+function within<T>(ms: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const signal = AbortSignal.timeout(ms);
+  return Promise.race([run(signal), new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)))]);
 }
 
 /**
@@ -375,10 +393,24 @@ async function runSession<T>(endpoint: string, path: string, u: SessionUpload, d
   const owner = initRes.headers.get("X-Session-Id") ?? asked["X-Session-Id"];
   if (initRes.status === 501) return null;
   // A server without this route answers 404 too, but not with this API's error body.
-  if (initRes.status === 404 && !(initRes.headers.get("Content-Type") ?? "").includes("application/json")) return null;
-  if (!initRes.ok) throw await failure(initRes, "Upload session creation");
+  if (!initRes.ok) {
+    const error = await failure(initRes, "Upload session creation");
+    if (error.status === 404 && !error.refusal) return null;
+    throw error;
+  }
 
   const session = await initRes.json() as PresignedUploadResult | MultipartUploadResult;
+  return cancelUnlessDone(
+    async (signal) => fetch(`${endpoint}${PATHS.upload(session.uploadId)}`, { method: "DELETE", headers: await ownerHeaders(caller, owner), signal }),
+    (signal) => sendAndComplete<T>(endpoint, session, u, deps, caller, owner, signal),
+  );
+}
+
+async function sendAndComplete<T>(
+  endpoint: string, session: PresignedUploadResult | MultipartUploadResult, u: SessionUpload, deps: TransferDeps, caller: Caller, owner: string | undefined,
+  signal: AbortSignal,
+): Promise<T> {
+  const { source } = u;
   // A server that predates stated encodings decides for itself; if it decided
   // otherwise, the declared hash names other bytes than it expects.
   const answered = session.contentEncoding ?? "identity";
@@ -401,17 +433,17 @@ async function runSession<T>(endpoint: string, path: string, u: SessionUpload, d
       const results = await Promise.all(batch.map(async (part) => {
         const start = (part.partNumber - 1) * PART_SIZE;
         const chunk = await source.read(start, Math.min(PART_SIZE, source.size - start));
-        return { partNumber: part.partNumber, etag: await uploadPartWithRetry(part.url, chunk) };
+        return { partNumber: part.partNumber, etag: await uploadPartWithRetry(part.url, chunk, signal) };
       }));
       etags.push(...results);
       if (showProgress) process.stderr.write(`\ruploaded ${Math.min(i + MAX_CONCURRENCY, parts.length)}/${parts.length} parts`);
     }
     if (showProgress) process.stderr.write("\n");
-    return complete(endpoint, session.uploadId, caller, owner, etags);
+    return complete(endpoint, session.uploadId, caller, owner, signal, etags);
   }
 
-  await putWithRetry(session.url, session.headers, await source.read(0, source.size), deps);
-  return complete(endpoint, session.uploadId, caller, owner);
+  await putWithRetry(session.url, session.headers, await source.read(0, source.size), deps, signal);
+  return complete(endpoint, session.uploadId, caller, owner, signal);
 }
 
 /**

@@ -18,7 +18,7 @@ import type { MemoryFileStorage } from "../../adapters/memory/storage";
 import { writeZip } from "../../adapters/memory/zip";
 import { EMPTY_SHA256 } from "../../core/asset/integrity";
 import { BLOB_GRACE_MS } from "../../core/blob/model";
-import { MAX_UPLOAD_EXPIRY_SECONDS } from "../../core/asset/usecase/create-upload-session";
+import { SINGLE_UPLOAD_EXPIRY_SECONDS } from "../../core/asset/usecase/create-upload-session";
 import { sweepBlobs } from "../../core/blob/usecase";
 import { SubrequestBudget } from "../../core/cleanup/usecase";
 import { runCron } from "./cron";
@@ -27,7 +27,7 @@ import { buildNodeRuntime, type NodeRuntime } from "./deps";
 const sha256 = (data: Uint8Array | string) => createHash("sha256").update(data).digest("hex");
 const bytes = (s: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(s);
 
-const URL_LIFETIME_MS = MAX_UPLOAD_EXPIRY_SECONDS * 1000;
+const URL_LIFETIME_MS = SINGLE_UPLOAD_EXPIRY_SECONDS * 1000;
 
 let runtime: NodeRuntime;
 let app: ReturnType<typeof createApp>;
@@ -165,7 +165,7 @@ describe("direct uploads of bytes already stored", () => {
   test("Content-Length: 0 naming bytes this workspace does not hold is 422, the natural answer for an empty body", async () => {
     const res = await upload("/api/v1/assets", new Uint8Array(0), "data.txt", { "X-Content-SHA256": sha256("never uploaded") });
     expect(res.status).toBe(422);
-    expect(((await res.json()) as { error: string }).error).toBe("Declared SHA-256 does not match the uploaded bytes; nothing was stored");
+    expect(((await res.json()) as { detail: string }).detail).toBe("Declared SHA-256 does not match the uploaded bytes; nothing was stored");
     expect((await storage().list("blobs/")).keys).toEqual([]);
   });
 

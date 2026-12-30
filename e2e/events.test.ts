@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { BASE, EVENT_ERASURE_SECRET, internalHeaders, signToken } from "./helpers";
+import { BASE, EVENT_ERASURE_SECRET, ORIGINAL_VERSIONS, internalHeaders, signToken } from "./helpers";
 
 async function api(token: string, method: string, path: string, body?: unknown) {
   return fetch(`${BASE}/api/v1${path}`, {
@@ -32,6 +32,8 @@ async function projectWithAnAsset() {
 type Page = { events: { id: string; type: string; actor: { userId?: string } }[]; cursor?: string };
 
 describe("event log", () => {
+  const uploadEvents = ORIGINAL_VERSIONS ? ["asset.version.created", "asset.created"] : ["asset.created"];
+
   test("an upload and a change are in the project's log, with who made them, for an admin only", async () => {
     const p = await projectWithAnAsset();
     expect((await api(p.owner, "PATCH", `/assets/${p.asset}`, { description: "private words" })).status).toBe(200);
@@ -40,9 +42,20 @@ describe("event log", () => {
     const text = await res.text();
     expect(text).not.toContain("private");
     const { events } = JSON.parse(text) as Page;
-    expect(events.map(({ type }) => type)).toEqual(["asset.updated", "asset.created"]);
-    expect(events.map(({ actor }) => actor.userId)).toEqual([p.user, p.user]);
+    expect(events.map(({ type }) => type)).toEqual(["asset.updated", ...uploadEvents]);
+    if (ORIGINAL_VERSIONS) expect(events[1]).toMatchObject({ data: { version: 0 } });
+    for (const event of events) expect(event.actor.userId).toBe(p.user);
     expect((await api(p.viewer, "GET", `/projects/${p.project}/events`)).status).toBe(403);
+  });
+
+  test("an access change is listed under either spelling", async () => {
+    const p = await projectWithAnAsset();
+    expect((await api(p.owner, "PATCH", `/assets/${p.asset}`, { access: "restricted" })).status).toBe(200);
+    for (const type of ["asset.access_changed", "asset.access.changed", "asset.access.*"]) {
+      const res = await api(p.owner, "GET", `/projects/${p.project}/events?type=${type}`);
+      expect(res.status).toBe(200);
+      expect((await res.json() as Page).events).toMatchObject([{ type: "asset.access_changed" }]);
+    }
   });
 
   test("a follower sees only what comes after its cursor", async () => {
@@ -67,8 +80,8 @@ describe("event log", () => {
     expect(erased.status).toBe(200);
     expect(await erased.json()).toEqual({ changed: 1, complete: true });
     const { events } = await (await api(p.owner, "GET", `/projects/${p.project}/events`)).json() as Page;
-    expect(events).toHaveLength(1);
-    expect(events[0].actor.userId).toBeUndefined();
+    expect(events.map(({ type }) => type)).toEqual(uploadEvents);
+    for (const event of events) expect(event.actor.userId).toBeUndefined();
   });
 
   test("the CLI lists events", async () => {
