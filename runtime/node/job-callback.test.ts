@@ -198,7 +198,7 @@ describe("a client that reads the job", () => {
     await sql.execute("UPDATE jobs SET type = 'future-job', status = 'failed', meta = ?1 WHERE id = ?2", [JSON.stringify(meta), assetId]);
     const expected = {
       id: assetId, assetId, type: "future-job", status: "failed", error: "Job failed", failureClass: "future-class",
-      createdAt: original.createdAt, updatedAt: original.updatedAt, retryCount: 0, lastRun: { startedAt: 5000 },
+      createdAt: original.createdAt, updatedAt: original.updatedAt, retryCount: 0, willRetry: false, lastRun: { startedAt: 5000 },
     };
     if (route === "show") expect(await read(`/${assetId}`)).toEqual({ job: expected });
     else expect(await read("")).toEqual({ jobs: expect.arrayContaining([expected, expect.objectContaining({ id: "other" })]) });

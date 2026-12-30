@@ -315,6 +315,10 @@ and calls every minute. On Google Cloud, Cloud Scheduler starts it as a job.
 EventBridge and Cloud Scheduler can both send a request themselves, but would need
 the secret in their configuration, and Terraform would then keep it in its state.
 
+A server cannot see whether something calls its cron, or whether its Worker has a
+trigger. `CLEANUP_SCHEDULED=true` says so, next to each cron that this repository
+ships. Without it, failed jobs answer `willRetry: false`.
+
 ### 9. Requests on one process
 
 On Cloudflare the platform limits what one request can do to others. On Node one

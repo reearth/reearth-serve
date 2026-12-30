@@ -516,6 +516,7 @@ export const jobSchema = component("Job", storedJobSchema.omit({
   startedAt: jobTime.optional(),
   completedAt: jobTime.optional().describe("End of a completed or failed job, in Unix milliseconds."),
   failureClass: failureClassSchema.optional().describe("Impact of the failure. Only present on failed jobs."),
+  willRetry: z.boolean().optional().describe("`true` means that the server will start this failed job again by itself, usually within about ten minutes. `false` means that it does not promise to. A server that does not start jobs again by itself always answers `false`. Only present on failed jobs."),
   error: z.string().optional().describe("One short reason for failure or a count of entries omitted from a completed extraction."),
   lastRun: z.object({
     startedAt: jobTime,

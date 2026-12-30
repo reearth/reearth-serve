@@ -213,6 +213,7 @@ export function buildNodeRuntime(env: Env = process.env, database?: SqlClient, p
     tenancy: buildTenancy(config.tenancy, { sql, kv }),
     containers: launcher ?? new UnavailableContainerLauncher(storage),
     extractionStuckThresholdMs: config.extractionStuckThresholdSeconds * 1000,
+    cleanupScheduled: config.cleanupScheduled,
     limits: { subrequestBudget: CLEANUP_SUBREQUEST_BUDGET },
     backfillSettings: config.backfill,
     originalVersions: { mode: config.originalVersions, store: new SqlOriginalVersionStore(sql, recorder) },
