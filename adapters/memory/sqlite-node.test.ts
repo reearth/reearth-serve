@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { spawn } from "node:child_process";
-import { appendFileSync, cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -120,11 +120,12 @@ describe("createSqliteClient migration ledger", () => {
     expect((await second.execute("SELECT value FROM kv WHERE key = ?1", ["k"])).rows).toEqual([{ value: "v" }]);
   });
 
-  test("a later boot renames stored events and records the migration once", async () => {
+  test.each(["0024_event_names.sql", "0025_finish_event_names.sql"])("%s renames stored events once on boot", async (file) => {
     const path = join(tempDir(), "events.sqlite");
     const old = copyOf(DOMAIN_MIGRATIONS);
-    const file = "0024_event_names.sql";
-    rmSync(join(old.dir, file));
+    for (const name of readdirSync(old.dir)) {
+      if (name.endsWith(".sql") && name >= file) rmSync(join(old.dir, name));
+    }
     await createSqliteClient(path, [old]).execute(`INSERT INTO events
       (id, type, schema_version, project_id, timestamp, actor_type, data)
       VALUES ('e1', 'asset.active_version.changed', 1, 'p1', 1, 'system', '{}')`);
