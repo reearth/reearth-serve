@@ -1,8 +1,9 @@
+import { pageQuery } from "../core/page";
 import { z } from "zod";
 import {
   assetMetadataSchema, assetUploadResultSchema, assetVersionSchema, jobSchema,
   projectSchema, storageUsageSchema, workspaceSchema, memberSchema, roleSchema,
-  errorResponseSchema, problemSchema, fileEntrySchema,
+  problemSchema, fileEntrySchema,
   presignedUploadResultSchema, multipartUploadResultSchema,
   createUploadSessionBodySchema, completeUploadBodySchema,
   createProjectBodySchema, createWorkspaceBodySchema,
@@ -108,11 +109,7 @@ export const siteHostParamSchema = z.object({ id: z.string(), hostname: z.string
 
 // --- Query schemas ---
 
-export const paginationQuerySchema = z.object({
-  limit: z.string().optional().describe("Page size. Default 20, maximum 100."),
-  cursor: z.string().optional().describe("Opaque cursor from the previous page's `cursor`; omit for the first page."),
-});
-
+export const paginationQuerySchema = pageQuery({ default: 20, max: 100 });
 export const scopedListQuerySchema = paginationQuerySchema.extend({
   workspaceId: z.string().optional(),
   projectId: z.string().optional(),
@@ -139,6 +136,5 @@ export {
   setActiveVersionBodySchema,
   claimSiteHostBodySchema,
   updateSiteHostBodySchema,
-  errorResponseSchema,
   fileEntrySchema,
 };

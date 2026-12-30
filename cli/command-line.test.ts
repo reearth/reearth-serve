@@ -600,3 +600,23 @@ test("cp -r checks the path that is left after the prefix", { timeout: 60_000 },
   }
   expect(readdirSync(dest).sort()).toEqual(["...", "a..b"]);
 });
+
+test("list commands send page parameters unchanged and show the server's explanation", { timeout: 60_000 }, async () => {
+  reply = { status: 400, body: JSON.stringify({
+    code: "invalid_request", detail: "Request validation failed.",
+    errors: [{ field: "limit", detail: "Choose a page size." }],
+  }) };
+  const result = await cli("asset", "list", "--limit", "05", "--cursor", "");
+  expect(result.stderr).toContain("limit: Choose a page size.");
+  await cli("asset", "versions", "a", "--cursor", "");
+  await cli("asset", "version", "list", "a", "--cursor", "");
+  await cli("job", "list", "--cursor", "");
+  await cli("webhook", "deliveries", "w", "--project", "p");
+  expect(requests).toEqual([
+    "GET /api/v1/assets?limit=05&cursor=",
+    "GET /api/v1/assets/a/versions?limit=20&cursor=",
+    "GET /api/v1/assets/a/versions?limit=20&cursor=",
+    "GET /api/v1/jobs?limit=20&cursor=",
+    "GET /api/v1/projects/p/webhooks/w/deliveries?limit=20",
+  ]);
+});

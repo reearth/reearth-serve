@@ -42,7 +42,9 @@ const manualResponses = {
 };
 
 /** Adds the routes to the app mounted at `/api/v1/projects`. `get` answers null while webhooks are off. */
-export function registerProjectWebhookRoutes(app: Hono<AppEnv>, get: (c: Context<AppEnv>) => WebhookService | null): void {
+export function registerProjectWebhookRoutes(
+  app: Hono<AppEnv>, get: (c: Context<AppEnv>) => WebhookService | null, guards = app,
+): void {
   // Ahead of the validators, so a caller without access learns nothing from a 400.
   const guard: MiddlewareHandler<AppEnv> = async (c, next) => {
     if (!get(c)) return problem(c, "webhooks_unavailable", OFF);
@@ -51,7 +53,7 @@ export function registerProjectWebhookRoutes(app: Hono<AppEnv>, get: (c: Context
     if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found", forbiddenAs: 403 });
     await next();
   };
-  app.use("/:id/webhooks/*", guard);
+  guards.use("/:id/webhooks/*", guard);
 
   const service = (c: Context<AppEnv>): WebhookService => {
     const found = get(c);
@@ -221,9 +223,8 @@ export function registerProjectWebhookRoutes(app: Hono<AppEnv>, get: (c: Context
     query(webhookDeliveryQuerySchema),
     async (c) => {
       const { id, webhookId } = c.req.valid("param");
-      const { status, limit, cursor } = c.req.valid("query");
       if (!await service(c).find(id, webhookId)) return notFound(c);
-      const page = await service(c).listDeliveries(id, webhookId, { status, cursor, limit: pageSize(limit) });
+      const page = await service(c).listDeliveries(id, webhookId, c.req.valid("query"));
       return c.json({ ...page, deliveries: page.deliveries.map(toDeliveryDto) });
     },
   );
@@ -274,11 +275,6 @@ function manualRefusal(c: Context<AppEnv>, reason: ManualRefusal) {
   if (reason === "disabled") return problem(c, "webhook_disabled", "The webhook is disabled");
   c.header("Retry-After", "60");
   return problem(c, "rate_limited", "Too many test and replay deliveries; try again in a minute");
-}
-
-function pageSize(limit: string | undefined): number {
-  const n = parseInt(limit ?? "", 10);
-  return n >= 1 ? Math.min(n, 100) : 20;
 }
 
 const STATUS: Record<WebhookDelivery["state"], DeliveryStatus> = {

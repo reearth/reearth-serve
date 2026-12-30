@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Serve API",
-    "description": "Spatial Data Delivery API",
+    "description": "Spatial Data Delivery API. Except for health and documentation, /api/v1 rejects unknown query parameters and rejects If-Match and Idempotency-Key on writes with 400 invalid_request. For lists other than events, pass each returned cursor with the same filters until a response omits it. Follow this rule even for lists that fit on one page today. Rows added or deleted between requests may appear or be missing.",
     "version": "1.0.0"
   },
   "servers": [
@@ -3036,17 +3036,19 @@
         "in": "query",
         "name": "limit",
         "schema": {
-          "type": "string"
+          "type": "string",
+          "pattern": "^[1-9]\\d*$"
         },
-        "description": "Page size. Default 20, maximum 100."
+        "description": "Page size from 1 to 100 in decimal digits without leading zeros. Default 20."
       },
       "Cursor": {
         "in": "query",
         "name": "cursor",
         "schema": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 1024
         },
-        "description": "Opaque cursor from the previous page's `cursor`; omit for the first page."
+        "description": "Omit for the first page. Pass the previous page's cursor unchanged until a page has no cursor."
       },
       "WorkspaceFilter": {
         "in": "query",
@@ -3130,6 +3132,16 @@
     "responses": {
       "BadRequest": {
         "description": "Bad request",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "UnsupportedMediaType": {
+        "description": "The request body must be JSON (`unsupported_media_type`)",
         "content": {
           "application/problem+json": {
             "schema": {
@@ -3610,6 +3622,9 @@
               }
             }
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "501": {
             "description": "Presigned uploads not available (`presigned_uploads_unavailable`)",
             "content": {
@@ -3636,7 +3651,7 @@
         "description": "Confirm the upload and create the asset, or the version when the session came from `POST /api/v1/assets/{id}/uploads`. For multipart uploads, send parts with ETags in JSON body. Repeat completion to get the same version or the current asset. An asset retry requires both create and read access. Correct the parts and retry after `400 invalid_parts`. An upload whose content is refused (`400` or `422`) cannot be completed any more. Later calls get the same answer while the server has a record of the refusal. Without one, the file is checked again if the upload is still open, and the answer is `404` if it is not. Under a storage quota, an upload in parts then gives its room back as soon as its file is deleted, and an upload of a single file from an hour after its URL expired.",
         "requestBody": {
           "required": false,
-          "description": "Only read when Content-Type is application/json. Required for multipart sessions.",
+          "description": "Required for multipart sessions. Send any parts as JSON.",
           "content": {
             "application/json": {
               "schema": {
@@ -3763,6 +3778,9 @@
               }
             }
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "422": {
             "description": "The uploaded bytes do not match the declared SHA-256 (`checksum_mismatch`), or there are more of them than the declared size (`declared_size_exceeded`). No asset or version was created",
             "content": {
@@ -3795,6 +3813,9 @@
         "responses": {
           "204": {
             "description": "Upload cancelled"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "404": {
             "$ref": "#/components/responses/UploadSessionNotFound"
@@ -3971,6 +3992,9 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "404": {
             "$ref": "#/components/responses/ScopeNotAccessible"
           },
@@ -4012,6 +4036,9 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "404": {
             "$ref": "#/components/responses/AssetNotFound"
           },
@@ -4050,6 +4077,9 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -4084,11 +4114,17 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -4123,6 +4159,9 @@
         "responses": {
           "204": {
             "description": "Version deleted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
@@ -4170,11 +4209,17 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -4215,6 +4260,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "404": {
             "$ref": "#/components/responses/AssetNotFound"
@@ -4273,6 +4321,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "429": {
             "$ref": "#/components/responses/VerificationLimit"
           },
@@ -4325,6 +4376,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "404": {
             "$ref": "#/components/responses/AssetOrHostNotFound"
@@ -4386,6 +4440,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
           }
@@ -4419,6 +4476,9 @@
         "responses": {
           "204": {
             "description": "Host released"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "404": {
             "$ref": "#/components/responses/AssetOrHostNotFound"
@@ -4503,7 +4563,7 @@
           "Assets"
         ],
         "summary": "List files in asset (NDJSON stream)",
-        "description": "Returns a stream of newline-delimited JSON (`application/x-ndjson`): one `FileEntry` object per line, each terminated by `\\n`. The schema below describes a single line. A readable list with no matches returns an empty stream. In-place entries take precedence over the manifest. After extraction, Serve checks the original if missed entries are enabled. If the reader refuses a zip or an archive without a recorded index, Serve can use the manifest alone. Refusal of another indexed format or an open reader unable to list returns 409 even for an unmatched prefix. An unrecovered storage error before streaming returns 500. Discard interrupted lists.",
+        "description": "Returns a stream of newline-delimited JSON (`application/x-ndjson`): one `FileEntry` object per line, each terminated by `\\n`. The schema below describes a single line. A readable list with no matches returns an empty stream. In-place entries take precedence over the manifest. For legacy versions served from two folders, Serve lists the older manifest only if the version folder contains no files. Otherwise even a filtered list returns 409. After extraction, Serve checks the original if missed entries are enabled. If the reader refuses a zip or an archive without a recorded index, Serve can use the manifest alone. Refusal of another indexed format or an open reader unable to list returns 409 even for an unmatched prefix. An unrecovered storage error before streaming returns 500. Discard interrupted lists.",
         "responses": {
           "200": {
             "description": "NDJSON stream of file entries",
@@ -4531,6 +4591,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "404": {
             "$ref": "#/components/responses/AssetNotFound"
@@ -4646,6 +4709,21 @@
     "/api/v1/assets/{id}/signed-urls": {
       "post": {
         "operationId": "postApiV1AssetsByIdSignedUrls",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSignedUrlRequest"
+              }
+            }
+          }
+        },
         "tags": [
           "Assets"
         ],
@@ -4673,7 +4751,7 @@
             }
           },
           "400": {
-            "description": "Malformed JSON (`invalid_json`), an invalid Content-Type or field including a `versionId` that conflicts with the URL (`invalid_request`), or a password-protected asset (`asset_password_protected`)",
+            "description": "Malformed JSON (`invalid_json`), an invalid field including a `versionId` that conflicts with the URL (`invalid_request`), or a password-protected asset (`asset_password_protected`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4695,6 +4773,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "501": {
             "description": "Delivery tokens are not configured (`delivery_tokens_unavailable`)",
             "content": {
@@ -4707,21 +4788,6 @@
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
-          }
-        },
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/Id"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateSignedUrlRequest"
-              }
-            }
           }
         }
       }
@@ -4744,6 +4810,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "description": "The caller is anonymous, and this server takes no anonymous uploads, so no new thumbnails for the asset either",
@@ -4842,6 +4911,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "description": "The caller is anonymous, and this server takes no anonymous uploads, so no new thumbnails for the version either",
@@ -5050,6 +5122,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "501": {
             "description": "Password protection is not configured (`password_protection_unavailable`)",
             "content": {
@@ -5097,6 +5172,9 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "404": {
             "$ref": "#/components/responses/AssetNotFound"
           },
@@ -5119,6 +5197,9 @@
         "responses": {
           "204": {
             "description": "Asset deleted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "404": {
             "$ref": "#/components/responses/AssetNotFound"
@@ -5293,6 +5374,9 @@
               }
             }
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "501": {
             "description": "Presigned uploads not available (`presigned_uploads_unavailable`); upload the version with `POST /api/v1/assets/{id}`",
             "content": {
@@ -5327,6 +5411,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "404": {
             "$ref": "#/components/responses/ScopeNotAccessible"
@@ -5369,6 +5456,9 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "404": {
             "$ref": "#/components/responses/JobNotFound"
           },
@@ -5400,6 +5490,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "404": {
             "$ref": "#/components/responses/JobNotFound"
@@ -5461,6 +5554,9 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -5487,6 +5583,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5522,6 +5621,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5582,6 +5684,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
           }
@@ -5637,6 +5742,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
           }
@@ -5670,6 +5778,9 @@
         "responses": {
           "204": {
             "description": "Bucket deleted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5722,6 +5833,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5788,6 +5902,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
           }
@@ -5830,6 +5947,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5890,6 +6010,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "501": {
             "description": "The host of the chosen protocol is not configured",
             "content": {
@@ -5932,6 +6055,9 @@
         "responses": {
           "204": {
             "description": "Credential revoked"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6096,6 +6222,9 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -6161,6 +6290,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "501": {
             "$ref": "#/components/responses/WebhooksNotConfigured"
           },
@@ -6203,6 +6335,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6262,6 +6397,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "501": {
             "$ref": "#/components/responses/WebhooksNotConfigured"
           },
@@ -6298,6 +6436,9 @@
         "responses": {
           "204": {
             "description": "Webhook deleted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6343,6 +6484,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6406,6 +6550,9 @@
           },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "429": {
             "$ref": "#/components/responses/WebhookManualLimit"
@@ -6535,6 +6682,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "429": {
             "$ref": "#/components/responses/WebhookManualLimit"
           },
@@ -6582,6 +6732,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6631,6 +6784,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
           }
@@ -6665,6 +6821,9 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -6690,6 +6849,9 @@
         "responses": {
           "204": {
             "description": "Project deleted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6748,6 +6910,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
           }
@@ -6782,6 +6947,9 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -6807,6 +6975,9 @@
         "responses": {
           "204": {
             "description": "Workspace deleted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6858,6 +7029,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6916,6 +7090,9 @@
           },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -6977,6 +7154,9 @@
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
           }
@@ -7009,6 +7189,9 @@
         "responses": {
           "204": {
             "description": "Member removed"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -7977,6 +8160,7 @@
     "body_incomplete": 400,
     "body_timeout": 408,
     "body_too_large": 413,
+    "unsupported_media_type": 415,
     "server_busy": 503,
     "internal_error": 500,
     "files_not_ready": 409,

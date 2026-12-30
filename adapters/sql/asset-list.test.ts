@@ -1,3 +1,4 @@
+import { paginationQuerySchema } from "../../shared/openapi";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -23,7 +24,7 @@ test("the pages of a project's list give every asset once, newest first, and by 
   const pages: string[][] = [];
   let cursor: string | undefined;
   do {
-    const page = await assets.list({ scope, limit: 2, cursor });
+    const page = await assets.list({ scope, ...paginationQuerySchema.parse({ limit: "2", cursor }) });
     pages.push(page.items.map(({ id }) => id));
     cursor = page.cursor;
   } while (cursor);
@@ -40,7 +41,7 @@ test.each([
   await sql.execute("UPDATE projects SET workspace_id = 'w1'", []);
   const asked = vi.spyOn(sql, "execute");
   const { cursor } = await assets.list({ scope, limit: 1 });
-  await assets.list({ scope, limit: 1, cursor });
+  await assets.list({ scope, ...paginationQuerySchema.parse({ limit: "1", cursor }) });
   const planner = new DatabaseSync(":memory:");
   for (const file of readdirSync(DOMAIN_MIGRATIONS.dir).filter((name) => name.endsWith(".sql")).sort()) {
     planner.exec(readFileSync(join(DOMAIN_MIGRATIONS.dir, file), "utf8"));

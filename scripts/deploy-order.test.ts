@@ -27,8 +27,10 @@ mkdir -p build/server && grep '^[a-z_]* = ' wrangler.toml > build/server/wrangle
 let root: string;
 let commits: { first: string; second: string; third: string; branch: string };
 
+// Without maintenance.auto=false, a commit can start a repack that removes loose
+// objects in the background while a test copies the repository.
 const git = (...args: string[]) =>
-  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], {
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false", ...args], {
     cwd: join(root, "repo"),
     encoding: "utf8",
   }).trim();

@@ -127,6 +127,7 @@ export const uploadCapacityDescription =
  */
 const sharedErrorResponses = {
   BadRequest: "Bad request",
+  UnsupportedMediaType: "The request body must be JSON (`unsupported_media_type`)",
   Unauthorized: "Authentication required",
   UploadUnauthorized: "Anonymous upload disabled, or invalid token / session ID",
   Forbidden: "Forbidden",
@@ -158,7 +159,9 @@ const OPENAPI_DOCUMENTATION: GenerateSpecOptions["documentation"] = {
   info: {
     title: "Serve API",
     version: "1.0.0",
-    description: "Spatial Data Delivery API",
+    description: "Spatial Data Delivery API. Except for health and documentation, /api/v1 rejects unknown query parameters and rejects If-Match and Idempotency-Key on writes with 400 invalid_request. " +
+      "For lists other than events, pass each returned cursor with the same filters until a response omits it. " +
+      "Follow this rule even for lists that fit on one page today. Rows added or deleted between requests may appear or be missing.",
   },
   servers: [{ url: "/" }],
   tags: [
