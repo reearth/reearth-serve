@@ -359,7 +359,7 @@ describe("project upload results", () => {
   beforeEach(async () => {
     await start("false");
     const { deps, members } = await siteFixture();
-    for (const role of ["editor", "viewer"] as const) {
+    for (const role of ["owner", "admin", "editor", "viewer"] as const) {
       await members.save({ workspaceId: "ws1", userId: role, role, createdAt: 0, updatedAt: 0 });
     }
     const { scope } = await deps.tenancy.enter(null);
@@ -456,6 +456,61 @@ describe("project upload results", () => {
       if (state === "readable") vi.spyOn(uploadSessions, "find").mockResolvedValueOnce(session);
     }
     expect(await missing(await finish("editor", id))).toEqual(await missing(await finish("editor", unknown)));
+  });
+
+  describe("for a new version", () => {
+    let versionId: string;
+
+    beforeEach(async () => {
+      expect((await finish("u1", id)).status).toBe(201);
+      const opened = await request("editor", `${id}/uploads`, "POST", {
+        filename: "next.tar", size: BODY.length, contentEncoding: "identity",
+        sha256: createHash("sha256").update(BODY).digest("hex"),
+      });
+      expect(opened.status).toBe(201);
+      versionId = (await opened.json() as { uploadId: string }).uploadId;
+      await runtime.deps.storage.put(versionStorageKey(id, versionId, "next.tar"), new Blob([BODY]).stream(), "application/x-tar", BODY.length);
+    });
+
+    test.each(["gone", "readable", "concurrent", "concurrent and larger"])("creation alone completes it once and cannot read it again, session %s", async (state) => {
+      const { uploadSessions, storage } = runtime.deps;
+      const session = await uploadSessions.find(versionId);
+      if (state.startsWith("concurrent")) {
+        const head = storage.head.bind(storage);
+        vi.spyOn(storage, "head").mockImplementationOnce(async (key) => {
+          expect((await finish("u1", versionId)).status).toBe(201);
+          const object = (await head(key))!;
+          return state === "concurrent" ? object : { ...object, size: object.size + 1 };
+        });
+      } else {
+        expect(await checked(await finish("editor", versionId), completedUploadResponseSchema)).toMatchObject({ version: { id: versionId } });
+        if (state === "readable") vi.spyOn(uploadSessions, "find").mockResolvedValueOnce(session);
+      }
+      expect(await missing(await finish("editor", versionId))).toEqual(await missing(await finish("editor", unknown)));
+      expect((await finish("u1", versionId)).status).toBe(201);
+    });
+
+    test("every role that may create and read gets the same version again, and nothing is written", async () => {
+      const { uploadSessions, extractionQueue, storageUsage, versions, jobs, eventLog } = runtime.deps;
+      const session = await uploadSessions.find(versionId);
+      const queue = vi.spyOn(extractionQueue!, "send");
+      const reply = await checked(await finish("u1", versionId), completedUploadResponseSchema);
+      const stored = async () => ({
+        usage: await storageUsage.get("project:p1"), versions: await versions.count(id),
+        jobs: await jobs.list({ scope: { kind: "project", projectId: "p1" } }), lastEvent: await eventLog.store.latestSeq("p1"),
+      });
+      const before = await stored();
+      for (const user of ["owner", "admin", "u1"]) {
+        for (const found of [null, session]) {
+          vi.spyOn(uploadSessions, "find").mockResolvedValueOnce(found);
+          const repeat = await finish(user, versionId);
+          expect(repeat.status).toBe(201);
+          expect(await checked(repeat, completedUploadResponseSchema)).toStrictEqual(reply);
+        }
+      }
+      expect(await stored()).toEqual(before);
+      expect(queue).toHaveBeenCalledOnce();
+    });
   });
 });
 
