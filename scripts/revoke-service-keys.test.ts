@@ -12,7 +12,8 @@ import { createSqliteClient } from "../adapters/memory/sqlite-node";
 import { SqlCompatStore } from "../adapters/sql/compat";
 import { SqlProjectStore } from "../adapters/sql/stores";
 import type { MemoryCompatStore } from "../adapters/memory/compat";
-import { execute, listKeys, openDatabase, parseCommand, UsageError, type Database, type Run } from "./revoke-service-keys";
+import { execute, listKeys, parseCommand } from "./revoke-service-keys";
+import { openDatabase, UsageError, type Database, type Run } from "./operator-database";
 
 const run = promisify(execFile);
 const dir = mkdtempSync(join(tmpdir(), "revoke-service-keys-"));

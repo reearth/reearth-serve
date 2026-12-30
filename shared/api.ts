@@ -36,8 +36,8 @@ export function component<T extends z.ZodType>(ref: string, schema: T, meta: Rec
 }
 
 /**
- * A named string enum. `x-enum-varnames` prefixes each Go constant with the
- * type name (`RoleOwner`, `ArchiveFormatTarGz`); oapi-codegen otherwise emits
+ * A named request enum. `x-enum-varnames` prefixes each Go constant with the
+ * type name (`RoleOwner`, `ContentEncodingGzip`); oapi-codegen otherwise emits
  * bare `Owner` / `Pending` constants unless two enums happen to collide.
  */
 export function enumComponent<T extends z.ZodEnum>(ref: string, schema: T): T {
@@ -47,12 +47,20 @@ export function enumComponent<T extends z.ZodEnum>(ref: string, schema: T): T {
   return component(ref, schema, { "x-enum-varnames": varnames });
 }
 
+// Only the document accepts future values. The server still checks the same Zod enum.
+export function responseEnum<T extends z.ZodEnum>(schema: T, ref?: string): T {
+  const requestRef = schema.meta()?.ref;
+  if (requestRef && (!ref || ref === requestRef)) throw new Error("A response enum needs a distinct component name");
+  const open = schema.meta({ enum: undefined, "x-enum-varnames": undefined, "x-extensible-enum": schema.options });
+  return ref ? component(ref, open) : open;
+}
+
 // --- Enums ---
 
-export const assetTypeSchema = enumComponent("AssetType", z.enum(["file", "archive"]));
-export const assetStatusSchema = enumComponent("AssetStatus", z.enum(["pending", "ready", "extracting", "failed"]));
-export const archiveFormatSchema = enumComponent("ArchiveFormat", z.enum(["zip", "tar", "tar.gz", "tar.bz2", "tar.xz", "tar.zst", "7z"]));
-export const failureClassSchema = enumComponent("FailureClass", z.enum(["missing-feature", "slower-reads", "rejected-version"]));
+export const assetTypeSchema = responseEnum(z.enum(["file", "archive"]), "AssetType");
+export const assetStatusSchema = responseEnum(z.enum(["pending", "ready", "extracting", "failed"]), "AssetStatus");
+export const archiveFormatSchema = responseEnum(z.enum(["zip", "tar", "tar.gz", "tar.bz2", "tar.xz", "tar.zst", "7z"]), "ArchiveFormat");
+export const failureClassSchema = responseEnum(z.enum(["missing-feature", "slower-reads", "rejected-version"]), "FailureClass");
 /**
  * How an asset's files are guarded (ADR-013 B7, ADR-014 §1).
  *
@@ -75,7 +83,7 @@ export const assetAccessSchema = enumComponent("AssetAccess", z.enum(["public", 
  * - `failed` — a declared hash did not match. Reserved: such an upload is
  *   deleted outright, so no row is ever served with this value today.
  */
-export const integritySchema = enumComponent("Integrity", z.enum(["verified", "pending", "failed"]));
+export const integritySchema = responseEnum(z.enum(["verified", "pending", "failed"]), "Integrity");
 /**
  * What a job does.
  *
@@ -87,7 +95,7 @@ export const integritySchema = enumComponent("Integrity", z.enum(["verified", "p
  *   and records the result as `verified` (ADR-017 P4). Nothing was declared,
  *   so there is nothing to reject: a failure leaves the row as it was.
  */
-export const jobTypeSchema = enumComponent("JobType", z.enum(["archive-extraction", "integrity-verification", "integrity-backfill"]));
+export const jobTypeSchema = responseEnum(z.enum(["archive-extraction", "integrity-verification", "integrity-backfill"]), "JobType");
 export const jobStatusSchema = z.enum(["pending", "running", "completed", "failed"]);
 
 // Upload request headers (`Content-Encoding`, `X-Skip-Extraction`). Named so
@@ -124,17 +132,21 @@ export const uploadEncodingSchema = enumComponent("UploadEncoding", z.enum(["gzi
  * already stores the bytes never changes a response (ADR-017 §4). The
  * `blob_claimed` code that P5 briefly defined is gone; it was never released.
  */
-export const errorCodeSchema = enumComponent("ErrorCode", z.enum([
+export const errorCodeSchema = responseEnum(z.enum([
   "checksum_mismatch", "upload_under_verification", "verification_stopped", "blob_unavailable",
-]));
+]), "ErrorCode");
 
 // --- Role ---
 
 export const roleSchema = enumComponent("Role", z.enum(["owner", "admin", "editor", "viewer"]));
+export const roleValueSchema = responseEnum(roleSchema, "RoleValue");
+
+// The format guides client generation. Requests still apply their own integer and range checks.
+export const int64Schema = z.number().meta({ type: "integer", format: "int64" });
 
 // --- Workspace ---
 
-const directoryTimestamp = z.number().optional().describe("Milliseconds since the epoch. Absent when an external directory keeps no timestamp.");
+const directoryTimestamp = int64Schema.optional().describe("Milliseconds since the epoch. Absent when an external directory keeps no timestamp.");
 
 export const workspaceSchema = component("Workspace", z.object({
   id: z.string(),
@@ -152,7 +164,7 @@ export const createWorkspaceBodySchema = component("CreateWorkspaceRequest", z.s
 export const memberSchema = component("Member", z.object({
   workspaceId: z.string(),
   userId: z.string(),
-  role: roleSchema,
+  role: roleValueSchema,
   createdAt: directoryTimestamp,
   updatedAt: directoryTimestamp,
 }));
@@ -173,8 +185,8 @@ export const updateMemberBodySchema = component("UpdateMemberRoleRequest", z.str
 export const projectSchema = component("Project", z.object({
   id: z.string(),
   name: z.string(),
-  createdAt: z.number(),
-  updatedAt: z.number(),
+  createdAt: int64Schema,
+  updatedAt: int64Schema,
   ownerId: z.string(),
   workspaceId: z.string().optional(),
 }));
@@ -187,9 +199,9 @@ export const createProjectBodySchema = component("CreateProjectRequest", z.stric
 // --- Storage usage (ADR-004) ---
 
 export const storageUsageSchema = component("StorageUsage", z.object({
-  totalSize: z.number().describe("Bytes of the uploaded files, every version included. Extracted files and thumbnails are not counted."),
-  assetCount: z.number(),
-  updatedAt: z.number(),
+  totalSize: int64Schema.describe("Bytes of the uploaded files, every version included. Extracted files and thumbnails are not counted."),
+  assetCount: int64Schema,
+  updatedAt: int64Schema,
 }));
 
 // --- Site hosting rules (ADR-013 C3) ---
@@ -207,7 +219,7 @@ export const siteHeaderRuleSchema = z.object({
 export const siteRedirectRuleSchema = z.object({
   from: z.string(),
   to: z.string(),
-  status: z.number(),
+  status: z.number().meta({ type: "integer" }),
   /** `!` in the file: apply even when `from` exists as a file. */
   force: z.boolean(),
 });
@@ -227,7 +239,7 @@ export const siteHostingSchema = z.object({
   warnings: z.array(z.string()),
 });
 
-const directorySpanSchema = z.object({ offset: z.number(), size: z.number() });
+const directorySpanSchema = z.object({ offset: int64Schema, size: int64Schema });
 /**
  * `skipped` says why no index was built: the central directory fits the 1 MiB
  * tail read (`small`), or it is above the build threshold (`too-large`). An
@@ -240,19 +252,19 @@ export const containerSchema = component("Container", z.union([
   z.object({ index: z.string(), directory: directorySpanSchema, rootPrefix: z.string() }),
   z.object({
     index: z.string(),
-    format: z.enum(["tar", "tar.gz", "pack"]),
+    format: responseEnum(z.enum(["tar", "tar.gz", "pack"])),
     pack: z.string().optional(),
-    entryCount: z.number(),
+    entryCount: int64Schema,
     rootPrefix: z.string(),
   }),
-  z.object({ skipped: z.enum(["small", "too-large"]), directory: directorySpanSchema, rootPrefix: z.string() }),
+  z.object({ skipped: responseEnum(z.enum(["small", "too-large"])), directory: directorySpanSchema, rootPrefix: z.string() }),
 ]));
 
-export const thumbnailSizeSchema = enumComponent("ThumbnailSize", z.enum(["xs", "sm", "md", "lg"]));
+export const thumbnailSizeSchema = responseEnum(z.enum(["xs", "sm", "md", "lg"]), "ThumbnailSize");
 
 /** The WebP thumbnails that exist. Absent until they are first generated; read-only. */
 export const thumbnailsSchema = component("Thumbnails", z.object({
-  generatedAt: z.number(),
+  generatedAt: int64Schema,
   sizes: z.array(thumbnailSizeSchema),
 }));
 
@@ -261,18 +273,18 @@ export const thumbnailsSchema = component("Thumbnails", z.object({
 export const assetVersionSchema = component("AssetVersion", z.object({
   id: z.string(),
   assetId: z.string(),
-  version: z.number(),
+  version: int64Schema,
   filename: z.string(),
   contentType: z.string(),
-  size: z.number(),
-  createdAt: z.number(),
+  size: int64Schema,
+  createdAt: int64Schema,
   contentEncoding: z.string().optional(),
-  originalSize: z.number().optional(),
+  originalSize: int64Schema.optional(),
   type: assetTypeSchema.optional(),
   status: assetStatusSchema.optional(),
   archiveFormat: archiveFormatSchema.optional(),
-  fileCount: z.number().optional(),
-  extractedSize: z.number().optional(),
+  fileCount: int64Schema.optional(),
+  extractedSize: int64Schema.optional(),
   jobId: z.string().optional(),
   /**
    * SHA-256 of the stored bytes, lowercase hex (ADR-017 §1) — after the
@@ -297,16 +309,16 @@ export const assetMetadataSchema = component("Asset", z.object({
   id: z.string(),
   filename: z.string(),
   contentType: z.string(),
-  size: z.number(),
-  createdAt: z.number(),
-  expiresAt: z.number().positive().optional().describe("Unix time in milliseconds. Omitted when the asset never expires."),
+  size: int64Schema,
+  createdAt: int64Schema,
+  expiresAt: int64Schema.positive().optional().describe("Unix time in milliseconds. Positive fractions are rounded up. The displayed time is capped at 9007199254740991. Omitted when the asset never expires."),
   contentEncoding: z.string().optional(),
-  originalSize: z.number().optional(),
+  originalSize: int64Schema.optional(),
   type: assetTypeSchema.optional(),
   status: assetStatusSchema.optional(),
   archiveFormat: archiveFormatSchema.optional(),
-  fileCount: z.number().optional(),
-  extractedSize: z.number().optional(),
+  fileCount: int64Schema.optional(),
+  extractedSize: int64Schema.optional(),
   jobId: z.string().optional(),
   /**
    * SHA-256 of the stored bytes, lowercase hex (ADR-017 §1) — after the
@@ -321,13 +333,13 @@ export const assetMetadataSchema = component("Asset", z.object({
   description: z.string().optional(),
   userMeta: z.record(z.string(), z.unknown()).optional(),
   currentVersion: assetVersionSchema.optional(),
-  versionCount: z.number().optional(),
+  versionCount: int64Schema.optional(),
   /**
    * Access mode (ADR-013 B7). Visible to the caller because it changes how the
    * asset is consumed — a protected asset needs a credentialed fetch. The
    * password hash, its salt and its version are never exposed.
    */
-  access: assetAccessSchema.optional(),
+  access: responseEnum(assetAccessSchema, "AssetAccessValue").optional(),
   /**
    * SPA fallback (ADR-013 C1). When true, a miss inside the extracted archive
    * that does not look like a request for an asset file is answered with the
@@ -372,10 +384,10 @@ export const certificateStatusSchema = z.enum(["pending", "active"]);
  */
 export const siteHostSchema = component("SiteHost", z.object({
   hostname: z.string(),
-  /** Null once the name has been released and is living out its cooldown. */
+  /** Null once the name has been released. */
   assetId: z.string().nullable(),
   projectId: z.string(),
-  kind: siteHostKindSchema,
+  kind: responseEnum(siteHostKindSchema, "SiteHostKindValue"),
   /** Whether `v{n}--` / `latest--` hosts resolve (ADR-013 B4). */
   previews: z.boolean(),
   /**
@@ -389,12 +401,12 @@ export const siteHostSchema = component("SiteHost", z.object({
    * there is nothing to verify about a name under our own suffix — and null on
    * a `custom` row that does not resolve yet.
    */
-  verifiedAt: z.number().nullable().optional(),
+  verifiedAt: int64Schema.nullable().optional(),
   /** The provisioner's last word on the certificate (ADR-013 B5). */
-  certificateStatus: z.string().nullable().optional(),
-  disabledAt: z.number().nullable().optional(),
-  releasedAt: z.number().nullable().optional(),
-  createdAt: z.number(),
+  certificateStatus: z.string().meta({ "x-extensible-enum": certificateStatusSchema.options }).nullable().optional(),
+  disabledAt: int64Schema.nullable().optional(),
+  releasedAt: int64Schema.nullable().optional(),
+  createdAt: int64Schema,
   url: z.string(),
 }));
 
@@ -449,12 +461,12 @@ export const presignedUploadResultSchema = component("PresignedUploadSession", z
   method: z.literal("PUT"),
   headers: z.record(z.string(), z.string()).describe("Send exactly these headers on the PUT, no more and no fewer. The URL is signed for them, so a different Content-Type or Content-Encoding is refused by storage."),
   contentEncoding: z.string().optional(),
-  expiresAt: z.number(),
+  expiresAt: int64Schema,
 }));
 
 /** One presigned URL per part; the client PUTs part `partNumber` to `url`. */
 export const multipartUploadPartSchema = component("MultipartUploadPart", z.object({
-  partNumber: z.number(),
+  partNumber: z.number().meta({ type: "integer" }),
   url: z.string(),
 }));
 
@@ -462,7 +474,7 @@ export const multipartUploadResultSchema = component("MultipartUploadSession", z
   uploadId: z.string(),
   parts: z.array(multipartUploadPartSchema),
   contentEncoding: z.string().optional(),
-  expiresAt: z.number(),
+  expiresAt: int64Schema,
 }));
 
 export const uploadPartSchema = component("UploadPart", z.strictObject({
@@ -478,16 +490,16 @@ const storedJobSchema = z.object({
   type: jobTypeSchema,
   status: jobStatusSchema,
   failureClass: failureClassSchema.optional(),
-  createdAt: z.number(),
-  updatedAt: z.number(),
-  completedAt: z.number().optional(),
-  startedAt: z.number().optional(),
+  createdAt: int64Schema,
+  updatedAt: int64Schema,
+  completedAt: int64Schema.optional(),
+  startedAt: int64Schema.optional(),
   error: z.string().optional(),
-  totalFiles: z.number().optional(),
-  fileCount: z.number().optional(),
-  failedFiles: z.number().optional().describe("Files of the archive that a completed extraction could not store. Absent when it stored all of them. A job that completed before this was recorded has only the `error`."),
-  extractedSize: z.number().optional(),
-  retryCount: z.number().optional(),
+  totalFiles: int64Schema.optional(),
+  fileCount: int64Schema.optional(),
+  failedFiles: int64Schema.optional().describe("Files of the archive that a completed extraction could not store. Absent when it stored all of them. A job that completed before this was recorded has only the `error`."),
+  extractedSize: int64Schema.optional(),
+  retryCount: int64Schema.optional(),
   // Progress markers captured at the last re-enqueue. The cleanup cron resets
   // retryCount when fileCount/extractedSize moved past these, so the retry
   // budget counts "died at the same point" repetitions rather than container
@@ -497,19 +509,19 @@ const storedJobSchema = z.object({
   // The container run that reported last: its start in Unix seconds, and in
   // Unix milliseconds when it reported its own end. No end when it still runs
   // or when Serve gave up on it.
-  lastRun: z.object({ startedAt: z.number(), endedAt: z.number().optional() }).optional(),
-  restarts: z.number().optional().describe("How often the server has started the job over. It stops at 100. A retry by hand counts from 0 again."),
+  lastRun: z.object({ startedAt: int64Schema, endedAt: int64Schema.optional() }).optional(),
+  restarts: int64Schema.optional().describe("How often the server has started the job over. It stops at 100. A retry by hand counts from 0 again."),
   sessionId: z.string().optional(),
   projectId: z.string().optional(),
   versionId: z.string().optional(),
 });
 
-const jobTime = z.number().describe("Unix time in milliseconds.");
+const jobTime = int64Schema.describe("Unix time in milliseconds.");
 export const jobSchema = component("Job", storedJobSchema.omit({
   sessionId: true, retryFileCount: true, retryExtractedSize: true,
 }).extend({
-  status: jobStatusSchema.describe("A `completed` job has finished. A `failed` job can restart automatically or by hand. A late report can still complete an extraction."),
-  retryCount: z.number().optional().describe("Retry counter for the current job. Progress can reset it. It does not tell you whether a failure is final."),
+  status: responseEnum(jobStatusSchema).describe("A `completed` job has finished. A `failed` job can restart automatically or by hand. A late report can still complete an extraction."),
+  retryCount: int64Schema.optional().describe("Retry counter for the current job. Progress can reset it. It does not tell you whether a failure is final."),
   createdAt: jobTime,
   updatedAt: jobTime,
   startedAt: jobTime.optional(),
@@ -527,7 +539,7 @@ export const jobSchema = component("Job", storedJobSchema.omit({
 
 export const fileEntrySchema = component("FileEntry", z.object({
   path: z.string(),
-  size: z.number(),
+  size: int64Schema,
   contentType: z.string(),
   contentEncoding: z.string().optional(),
   hash: z.string().optional().describe("For a single file, `md5:<32 hex>` only when its entity tag has the form of an MD5. Tags with a part count are left out. For an extracted entry, `md5:<32 hex>` of its uncompressed bytes when available. For an entry listed in place, `crc32:<8 hex>` and the uncompressed size are used together."),
@@ -554,8 +566,8 @@ export const MAX_CONTENT_TYPE_LENGTH = 256;
 export const createUploadSessionBodySchema = component("CreateUploadSessionRequest", z.strictObject({
   filename: filenameSchema,
   contentType: z.string().max(MAX_CONTENT_TYPE_LENGTH).optional(),
-  size: z.number().int().nonnegative(),
-  partCount: z.number().int().positive().max(MAX_UPLOAD_PARTS).optional(),
+  size: int64Schema.int().nonnegative(),
+  partCount: int64Schema.int().positive().max(MAX_UPLOAD_PARTS).optional(),
   /**
    * Declared SHA-256 of the bytes that will be uploaded, hex (ADR-017 §1) —
    * of the stored bytes, i.e. after gzip when the session answers
@@ -606,7 +618,7 @@ export const updateAssetBodySchema = component("UpdateAssetRequest", z.strictObj
   description: z.string().nullable().optional(),
   userMeta: userMetaPatch,
   activeVersionId: z.string().nullable().optional(),
-  expiresAt: z.number().int(expiryMessage).positive(expiryMessage).nullable().optional(),
+  expiresAt: int64Schema.int(expiryMessage).positive(expiryMessage).nullable().optional(),
   /**
    * Set the access mode (ADR-013 B7, ADR-014 §1). `password` requires
    * `password`; `public` and `restricted` forbid it, so neither can be typed
@@ -653,14 +665,14 @@ export const createSignedUrlBodySchema = component("CreateSignedUrlRequest", z.s
   versionId: z.string().min(1).optional().meta({
     description: "Pin the token to this version of the asset. Must match the version ID in the URL when `id` is one",
   }),
-  expiresIn: z.number().int().min(SIGNED_URL_MIN_EXPIRES_IN).max(SIGNED_URL_MAX_EXPIRES_IN)
+  expiresIn: int64Schema.int().min(SIGNED_URL_MIN_EXPIRES_IN).max(SIGNED_URL_MAX_EXPIRES_IN)
     .default(SIGNED_URL_DEFAULT_EXPIRES_IN)
     .meta({ description: "Token lifetime in seconds" }),
 }));
 
 export const signedUrlSchema = component("SignedUrl", z.object({
   token: z.string().meta({ description: "Send as the `serve_token` query parameter or the `X-Serve-Token` header" }),
-  expiresAt: z.number().meta({ description: "Unix milliseconds" }),
+  expiresAt: int64Schema.meta({ description: "Unix milliseconds" }),
   urlTemplate: z.string().meta({
     description: "`<base>/files/<id>/{path}?serve_token=<token>`; `{path}` is the whole path inside the asset, each segment percent-encoded",
   }),
@@ -702,10 +714,15 @@ export const ERROR_CODES = {
 
 export const MAX_FIELD_ERRORS = 20;
 
+const problemCodeSchema = component("ProblemCode",
+  z.string().describe("Only codes listed in x-error-codes are stable. New codes can appear."),
+  { "x-extensible-enum": Object.keys(ERROR_CODES) },
+);
+
 export const problemSchema = component("Problem", z.object({
   title: z.string(),
-  status: z.number().int(),
-  code: z.string().describe("Only codes listed in x-error-codes are stable. New codes can appear."),
+  status: z.number().int().meta({ minimum: undefined, maximum: undefined }),
+  code: problemCodeSchema,
   detail: z.string(),
   errors: z.array(z.object({ field: z.string(), code: z.string(), detail: z.string() })).max(MAX_FIELD_ERRORS).optional(),
 }));

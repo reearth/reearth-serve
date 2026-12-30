@@ -83,6 +83,8 @@ export type Actor =
   | { type: "service"; id: string }
   | { type: "system" };
 
+export const ACTOR_TYPES = Object.keys({ user: true, service: true, system: true } satisfies Record<Actor["type"], true>);
+
 /** A program's ID is prefixed, because a compatibility credential is a `service` actor too. */
 export function actorOf(user: AuthUser): Actor {
   return user.clientId ? { type: "service", id: `client:${user.clientId}` } : { type: "user", userId: user.id };

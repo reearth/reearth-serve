@@ -3,7 +3,7 @@ import { cleanupExpiredAssets, drainPendingCleanups, SubrequestBudget } from "./
 import { endExpiredUploads, EXPIRED_UPLOADS_RESERVE } from "../asset/usecase/end-upload";
 import { deleteResent, RESENT_RESERVE, SWEEP_RESERVE, sweepBlobs } from "../blob/usecase";
 import { hostingOnExtractionComplete } from "../site/hosting";
-import { purgeReleasedSiteHosts, releaseOutstandingCertificates } from "../site/usecase";
+import { purgeReleasedCustomDomains, releaseOutstandingCertificates } from "../site/usecase";
 import { reconcileUsage } from "../usage/reconcile";
 import type { Job } from "../job/model";
 import type { Deps } from "../types";
@@ -149,9 +149,6 @@ export async function handleScheduled(deps: Deps): Promise<void> {
 
   await step("maintaining version 0", () => maintainOriginalVersions(deps.originalVersions, budget));
 
-  // Released site names whose 30-day cooldown has run out (ADR-013 B3). One
-  // indexed DELETE; the name becomes claimable again only here, which is what
-  // makes the cooldown a real window rather than a suggestion.
   const siteHostDeps = {
     hosts: deps.siteHosts, cache: deps.cache, suffix: deps.siteHostSuffix, provisioner: deps.customHostnames,
   };
@@ -162,9 +159,9 @@ export async function handleScheduled(deps: Deps): Promise<void> {
   if (certificates && certificates.length > 0) {
     console.log(`Cleanup: released ${certificates.length} outstanding custom-domain certificates`);
   }
-  const purged = await step("purging released site hosts", () => purgeReleasedSiteHosts(siteHostDeps));
+  const purged = await step("purging released custom domains", () => purgeReleasedCustomDomains(siteHostDeps));
   if (purged && purged.length > 0) {
-    console.log(`Cleanup: purged ${purged.length} released site hosts past their cooldown`);
+    console.log(`Cleanup: purged ${purged.length} released custom domains past their cooldown`);
   }
 
   budget.hold(afterRecount);

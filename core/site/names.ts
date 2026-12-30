@@ -4,7 +4,7 @@
  * Everything the table cannot tell us lives here: DNS-label shape, the `--`
  * ban that keeps B4's preview separator unambiguous, the ID shape that lets
  * the resolver answer ID hosts without touching the table (B6), and the
- * reserved list. Uniqueness and the release cooldown need the table and are
+ * reserved list. Uniqueness and ownership need the table and are
  * checked in the use case.
  */
 

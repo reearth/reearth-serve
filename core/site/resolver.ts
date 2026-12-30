@@ -146,9 +146,6 @@ async function resolveRow(deps: ComposedResolverDeps, hostname: string): Promise
   // registered it.
   const resolution: CachedResolution = !row || (row.kind === "custom" && row.verifiedAt === null)
     ? { t: "miss" }
-    // A released row holds the name for its cooldown and must answer 410, not
-    // 404: a stale link should say the site is gone, not that the name is free
-    // (ADR-013 B3).
     : row.releasedAt !== null || row.assetId === null
       ? { t: "gone" }
       // Disabled is held-but-not-serving: 503, not 404, so it does not read as

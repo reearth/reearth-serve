@@ -32,6 +32,7 @@ CONTAINER="$(docker create \
   --publish 127.0.0.1::8080 \
   --tmpfs /var/lib/sqld \
   --env SQLD_AUTH_JWT_KEY="$PUBLIC_KEY" \
+  --env SQLD_CHECKPOINT_INTERVAL_S=10 \
   "$IMAGE")"
 docker start "$CONTAINER" > /dev/null
 ENDPOINT="http://$(docker port "$CONTAINER" 8080/tcp | head -n 1)"

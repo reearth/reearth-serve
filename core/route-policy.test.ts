@@ -10,6 +10,7 @@ import { MAX_BODY_BYTES } from "./body-limit";
 import { encodeEventCursor } from "./event/cursor";
 import { checkApiErrors, expectRegisteredProblem, expectProblem as expectHttpProblem, withDetail } from "./errors.testing";
 import { admitOnly, AdmittedAuthorizer } from "./tenancy/admitted";
+import { routeContracts } from "./openapi.testing";
 import { createApp, siteApp } from "./app";
 import { gcsApp } from "./compat/gcs/app";
 import { s3App } from "./compat/s3/app";
@@ -573,6 +574,7 @@ describe("route policy probe", () => {
         expect(met, `${caller} ${broke} ${route}: ${res.status} ${res.text.slice(0, 200)}`).toBe(true);
       }
       if (call.path.startsWith("/api/v1/")) {
+        expectDeclared(route, res, caller === "anonymous" && !w.deps.anonymousUploadEnabled);
         if (res.status === 401) expectProblem(res, 401, "authentication_required");
         if (res.status === 403) {
           expect(caller).toBe("viewer");
@@ -607,6 +609,7 @@ describe("route policy probe", () => {
 
     expectOffList(call, rule.callers["other tenant"], offList, w.ids);
     const owner = await asOwner(w.onList);
+    if (call.path.startsWith("/api/v1/")) expectDeclared(route, owner);
     expect(meetsControl(control, owner.status), `owner on the list for ${route}: ${owner.status} ${owner.text.slice(0, 200)}`).toBe(true);
   });
 });
@@ -616,29 +619,23 @@ test("API errors across every route class", async () => {
   await checkApiErrors(async (path, init) => apps.api.request(BASE_URL + path, init), credentials.owner, ids.project);
 });
 
-type Parameter = { in: string; name: string };
-type Operation = {
-  parameters?: (Parameter | { $ref: string })[];
-  requestBody?: { required?: boolean; content: Record<string, unknown> };
-  responses: Record<string, unknown>;
-};
-const doc: {
-  paths: Record<string, Record<string, Operation>>;
-  components: { parameters: Record<string, Parameter> };
-} = JSON.parse(readFileSync(new URL("../docs/openapi.json", import.meta.url), "utf8"));
+const { doc, operations, parameters, expectDeclared } = routeContracts();
 
-const operations = Object.entries(doc.paths)
-  .filter(([path]) => path.startsWith("/api/v1/") && path !== "/api/v1/health")
-  .flatMap(([path, methods]) => Object.entries(methods).map(([method, op]) => ({
-    route: method.toUpperCase() + " " + path.replace(/\{(\w+)\}/g, ":$1"), op,
-  })));
-
-function parameters(op: Operation) {
-  return op.parameters?.map((p) => "$ref" in p ? doc.components.parameters[p.$ref.split("/").pop()!] : p) ?? [];
-}
-
-test("every operation that validates query names documents a 400 response", () => {
-  expect(operations.filter(({ op }) => !op.responses[400]).map(({ route }) => route)).toEqual([]);
+test("the sign-in requirement matches the route class and anonymous response", async () => {
+  const { apps, ids } = await world(true);
+  for (const { route, op } of operations) {
+    const cls = policy.api[route];
+    const signedIn = cls === "signed-in" || cls === "workspace-role" || (cls === "project-role" && !route.includes("/assets"));
+    const call = PROBES.api[route].call(ids);
+    const res = await send(apps.api, call);
+    expect(res.status === 401, route).toBe(signedIn);
+    expect(op.responses, route).toHaveProperty("400");
+    expectDeclared(route, res);
+    expect(op.security ?? doc.security, route).toEqual(signedIn ? [{ bearerAuth: [] }] : [{ bearerAuth: [] }, { sessionId: [] }, {}]);
+    const malformed = await send(apps.api, { ...call, headers: { ...call.headers, "X-Session-Id": "bad" } });
+    expectProblem(malformed, 401, "invalid_session");
+    expectDeclared(route, malformed);
+  }
 });
 
 test("each operation accepts its documented query parameters", async () => {
@@ -646,6 +643,7 @@ test("each operation accepts its documented query parameters", async () => {
   const examples: Record<string, string> = {
     projectId: ids.project, workspaceId: ids.workspace, assetId: ids.file, type: "asset.created", order: "desc",
     limit: "1", after: "2025-01-01T00:00:00Z", before: "2026-01-01T00:00:00Z", status: "failed", prefix: "dir",
+    released: "true",
   };
   for (const { route, op } of operations) {
     const call = PROBES.api[route].call(ids);
@@ -666,12 +664,14 @@ test.each(operations)("$route refuses an unknown query name and unsupported writ
   const path = call.path.split("?")[0] + "?projectid=private-value";
   const res = await send(apps.api, { ...call, path, headers });
   expectProblem(res, 400, "invalid_request");
+  expectDeclared(route, res);
   expect(JSON.parse(res.text).errors).toEqual([{ field: "projectid", code: "unrecognized_keys", detail: "Unknown field." }]);
   expect(res.text).not.toContain("private-value");
   if (call.method === "GET") return;
   for (const field of ["If-Match", "Idempotency-Key"]) {
     const refused = await send(apps.api, { ...call, headers: { ...headers, [field]: "private-value" } });
     expectProblem(refused, 400, "invalid_request");
+    expectDeclared(route, refused);
     expect(JSON.parse(refused.text).errors).toEqual([{ field, code: "not_supported", detail: expect.stringMatching(/not.*support.*not carried out/i) }]);
     expect(refused.text).not.toContain("private-value");
   }
@@ -989,7 +989,7 @@ describe("REST request validation", () => {
   test.each(validators)("$route rejects an invalid $target", async ({ handler, target, route }) => {
     const app = new Hono<AppEnv>();
     app.post("/", handler, (c) => c.body(null, 204));
-    const res = await app.request("/?limit=x&limit=y&prefix=x&prefix=y&workspaceId=x&workspaceId=y", {
+    const res = await app.request("/?limit=x&limit=y&prefix=x&prefix=y&workspaceId=x&workspaceId=y&released=x&released=y", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: "[]",
     });
     const hint = target === "query" ? `Add a repeated query parameter from the schema for ${route}` : route;

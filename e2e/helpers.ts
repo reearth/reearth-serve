@@ -1,4 +1,4 @@
-import { request as httpRequest } from "node:http";
+import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { filenameHeader } from "../shared/filename-header";
 export const BASE = process.env.E2E_ENDPOINT ?? "http://localhost:8787";
 export const ORIGINAL_VERSIONS = process.env.E2E_ORIGINAL_VERSIONS === "on";
@@ -139,9 +139,16 @@ export async function createProjectForAuth(token: string, name = "e2e-project"):
   return project.id;
 }
 
+type RawAnswer = { status: number; headers: IncomingHttpHeaders; body: Uint8Array };
+let observeRaw: ((url: string, headers: Record<string, string>, answer: RawAnswer) => Promise<void>) | undefined;
+
+export function observeRawGet(observer: typeof observeRaw) {
+  observeRaw = observer;
+}
+
 /** A GET whose body is the bytes on the wire: fetch would decode a gzip body. */
-export function rawGet(url: string, headers: Record<string, string> = {}): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: Uint8Array }> {
-  return new Promise((resolve, reject) => {
+export async function rawGet(url: string, headers: Record<string, string> = {}): Promise<RawAnswer> {
+  const result = await new Promise<RawAnswer>((resolve, reject) => {
     const req = httpRequest(url, { headers }, (res) => {
       const parts: Buffer[] = [];
       res.on("data", (chunk: Buffer) => parts.push(chunk));
@@ -151,6 +158,8 @@ export function rawGet(url: string, headers: Record<string, string> = {}): Promi
     req.on("error", reject);
     req.end();
   });
+  await observeRaw?.(url, headers, result);
+  return result;
 }
 
 /**

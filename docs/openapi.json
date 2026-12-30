@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Serve API",
-    "description": "Spatial Data Delivery API. Except for health and documentation, /api/v1 rejects unknown query parameters and rejects If-Match and Idempotency-Key on writes with 400 invalid_request. For lists other than events, pass each returned cursor with the same filters until a response omits it. Follow this rule even for lists that fit on one page today. Rows added or deleted between requests may appear or be missing.",
+    "description": "Spatial Data Delivery API. Except for health and documentation, /api/v1 rejects unknown query parameters and rejects If-Match and Idempotency-Key on writes with 400 invalid_request. Response fields marked with x-extensible-enum can gain new values, so clients must accept values they do not recognize. For lists other than events, pass each returned cursor with the same filters until a response omits it. Follow this rule even for lists that fit on one page today. Rows added or deleted between requests may appear or be missing.",
     "version": "1.0.0"
   },
   "servers": [
@@ -78,33 +78,23 @@
     "schemas": {
       "AssetType": {
         "type": "string",
-        "enum": [
+        "x-extensible-enum": [
           "file",
           "archive"
-        ],
-        "x-enum-varnames": [
-          "AssetTypeFile",
-          "AssetTypeArchive"
         ]
       },
       "AssetStatus": {
         "type": "string",
-        "enum": [
+        "x-extensible-enum": [
           "pending",
           "ready",
           "extracting",
           "failed"
-        ],
-        "x-enum-varnames": [
-          "AssetStatusPending",
-          "AssetStatusReady",
-          "AssetStatusExtracting",
-          "AssetStatusFailed"
         ]
       },
       "ArchiveFormat": {
         "type": "string",
-        "enum": [
+        "x-extensible-enum": [
           "zip",
           "tar",
           "tar.gz",
@@ -112,29 +102,15 @@
           "tar.xz",
           "tar.zst",
           "7z"
-        ],
-        "x-enum-varnames": [
-          "ArchiveFormatZip",
-          "ArchiveFormatTar",
-          "ArchiveFormatTarGz",
-          "ArchiveFormatTarBz2",
-          "ArchiveFormatTarXz",
-          "ArchiveFormatTarZst",
-          "ArchiveFormat7z"
         ]
       },
       "FailureClass": {
         "description": "Impact of the failure. Only present on failed jobs.",
         "type": "string",
-        "enum": [
+        "x-extensible-enum": [
           "missing-feature",
           "slower-reads",
           "rejected-version"
-        ],
-        "x-enum-varnames": [
-          "FailureClassMissingFeature",
-          "FailureClassSlowerReads",
-          "FailureClassRejectedVersion"
         ]
       },
       "AssetAccess": {
@@ -152,28 +128,18 @@
       },
       "Integrity": {
         "type": "string",
-        "enum": [
+        "x-extensible-enum": [
           "verified",
           "pending",
           "failed"
-        ],
-        "x-enum-varnames": [
-          "IntegrityVerified",
-          "IntegrityPending",
-          "IntegrityFailed"
         ]
       },
       "JobType": {
         "type": "string",
-        "enum": [
+        "x-extensible-enum": [
           "archive-extraction",
           "integrity-verification",
           "integrity-backfill"
-        ],
-        "x-enum-varnames": [
-          "JobTypeArchiveExtraction",
-          "JobTypeIntegrityVerification",
-          "JobTypeIntegrityBackfill"
         ]
       },
       "ContentEncoding": {
@@ -207,17 +173,11 @@
       },
       "ErrorCode": {
         "type": "string",
-        "enum": [
+        "x-extensible-enum": [
           "checksum_mismatch",
           "upload_under_verification",
           "verification_stopped",
           "blob_unavailable"
-        ],
-        "x-enum-varnames": [
-          "ErrorCodeChecksumMismatch",
-          "ErrorCodeUploadUnderVerification",
-          "ErrorCodeVerificationStopped",
-          "ErrorCodeBlobUnavailable"
         ]
       },
       "Role": {
@@ -235,6 +195,15 @@
           "RoleViewer"
         ]
       },
+      "RoleValue": {
+        "type": "string",
+        "x-extensible-enum": [
+          "owner",
+          "admin",
+          "editor",
+          "viewer"
+        ]
+      },
       "Workspace": {
         "type": "object",
         "properties": {
@@ -246,11 +215,13 @@
           },
           "createdAt": {
             "description": "Milliseconds since the epoch. Absent when an external directory keeps no timestamp.",
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "updatedAt": {
             "description": "Milliseconds since the epoch. Absent when an external directory keeps no timestamp.",
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           }
         },
         "required": [
@@ -282,15 +253,17 @@
             "type": "string"
           },
           "role": {
-            "$ref": "#/components/schemas/Role"
+            "$ref": "#/components/schemas/RoleValue"
           },
           "createdAt": {
             "description": "Milliseconds since the epoch. Absent when an external directory keeps no timestamp.",
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "updatedAt": {
             "description": "Milliseconds since the epoch. Absent when an external directory keeps no timestamp.",
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           }
         },
         "required": [
@@ -338,10 +311,12 @@
             "type": "string"
           },
           "createdAt": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "updatedAt": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "ownerId": {
             "type": "string"
@@ -379,14 +354,17 @@
         "type": "object",
         "properties": {
           "totalSize": {
-            "type": "number",
+            "type": "integer",
+            "format": "int64",
             "description": "Bytes of the uploaded files, every version included. Extracted files and thumbnails are not counted."
           },
           "assetCount": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "updatedAt": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           }
         },
         "required": [
@@ -407,10 +385,12 @@
                 "type": "object",
                 "properties": {
                   "offset": {
-                    "type": "number"
+                    "type": "integer",
+                    "format": "int64"
                   },
                   "size": {
-                    "type": "number"
+                    "type": "integer",
+                    "format": "int64"
                   }
                 },
                 "required": [
@@ -436,7 +416,7 @@
               },
               "format": {
                 "type": "string",
-                "enum": [
+                "x-extensible-enum": [
                   "tar",
                   "tar.gz",
                   "pack"
@@ -446,7 +426,8 @@
                 "type": "string"
               },
               "entryCount": {
-                "type": "number"
+                "type": "integer",
+                "format": "int64"
               },
               "rootPrefix": {
                 "type": "string"
@@ -464,7 +445,7 @@
             "properties": {
               "skipped": {
                 "type": "string",
-                "enum": [
+                "x-extensible-enum": [
                   "small",
                   "too-large"
                 ]
@@ -473,10 +454,12 @@
                 "type": "object",
                 "properties": {
                   "offset": {
-                    "type": "number"
+                    "type": "integer",
+                    "format": "int64"
                   },
                   "size": {
-                    "type": "number"
+                    "type": "integer",
+                    "format": "int64"
                   }
                 },
                 "required": [
@@ -498,24 +481,19 @@
       },
       "ThumbnailSize": {
         "type": "string",
-        "enum": [
+        "x-extensible-enum": [
           "xs",
           "sm",
           "md",
           "lg"
-        ],
-        "x-enum-varnames": [
-          "ThumbnailSizeXs",
-          "ThumbnailSizeSm",
-          "ThumbnailSizeMd",
-          "ThumbnailSizeLg"
         ]
       },
       "Thumbnails": {
         "type": "object",
         "properties": {
           "generatedAt": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "sizes": {
             "type": "array",
@@ -539,7 +517,8 @@
             "type": "string"
           },
           "version": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "filename": {
             "type": "string"
@@ -548,16 +527,19 @@
             "type": "string"
           },
           "size": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "createdAt": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "contentEncoding": {
             "type": "string"
           },
           "originalSize": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "type": {
             "$ref": "#/components/schemas/AssetType"
@@ -569,10 +551,12 @@
             "$ref": "#/components/schemas/ArchiveFormat"
           },
           "fileCount": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "extractedSize": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "jobId": {
             "type": "string"
@@ -629,7 +613,7 @@
                       "type": "string"
                     },
                     "status": {
-                      "type": "number"
+                      "type": "integer"
                     },
                     "force": {
                       "type": "boolean"
@@ -673,6 +657,14 @@
           "createdAt"
         ]
       },
+      "AssetAccessValue": {
+        "type": "string",
+        "x-extensible-enum": [
+          "public",
+          "password",
+          "restricted"
+        ]
+      },
       "Asset": {
         "type": "object",
         "properties": {
@@ -686,21 +678,25 @@
             "type": "string"
           },
           "size": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "createdAt": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "expiresAt": {
-            "description": "Unix time in milliseconds. Omitted when the asset never expires.",
-            "type": "number",
-            "exclusiveMinimum": 0
+            "description": "Unix time in milliseconds. Positive fractions are rounded up. The displayed time is capped at 9007199254740991. Omitted when the asset never expires.",
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "format": "int64"
           },
           "contentEncoding": {
             "type": "string"
           },
           "originalSize": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "type": {
             "$ref": "#/components/schemas/AssetType"
@@ -712,10 +708,12 @@
             "$ref": "#/components/schemas/ArchiveFormat"
           },
           "fileCount": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "extractedSize": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "jobId": {
             "type": "string"
@@ -746,10 +744,11 @@
             "$ref": "#/components/schemas/AssetVersion"
           },
           "versionCount": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "access": {
-            "$ref": "#/components/schemas/AssetAccess"
+            "$ref": "#/components/schemas/AssetAccessValue"
           },
           "spa": {
             "type": "boolean"
@@ -793,7 +792,7 @@
                       "type": "string"
                     },
                     "status": {
-                      "type": "number"
+                      "type": "integer"
                     },
                     "force": {
                       "type": "boolean"
@@ -864,6 +863,13 @@
           "SiteHostKindCustom"
         ]
       },
+      "SiteHostKindValue": {
+        "type": "string",
+        "x-extensible-enum": [
+          "subdomain",
+          "custom"
+        ]
+      },
       "SiteHost": {
         "type": "object",
         "properties": {
@@ -880,7 +886,7 @@
             "type": "string"
           },
           "kind": {
-            "$ref": "#/components/schemas/SiteHostKind"
+            "$ref": "#/components/schemas/SiteHostKindValue"
           },
           "previews": {
             "type": "boolean"
@@ -889,31 +895,55 @@
             "type": "boolean"
           },
           "verifiedAt": {
-            "type": [
-              "number",
-              "null"
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "certificateStatus": {
-            "type": [
-              "string",
-              "null"
+            "anyOf": [
+              {
+                "type": "string",
+                "x-extensible-enum": [
+                  "pending",
+                  "active"
+                ]
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "disabledAt": {
-            "type": [
-              "number",
-              "null"
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "releasedAt": {
-            "type": [
-              "number",
-              "null"
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "createdAt": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "url": {
             "type": "string"
@@ -983,7 +1013,8 @@
             "type": "string"
           },
           "expiresAt": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           }
         },
         "required": [
@@ -998,7 +1029,7 @@
         "type": "object",
         "properties": {
           "partNumber": {
-            "type": "number"
+            "type": "integer"
           },
           "url": {
             "type": "string"
@@ -1025,7 +1056,8 @@
             "type": "string"
           },
           "expiresAt": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           }
         },
         "required": [
@@ -1066,7 +1098,7 @@
           },
           "status": {
             "type": "string",
-            "enum": [
+            "x-extensible-enum": [
               "pending",
               "running",
               "completed",
@@ -1078,19 +1110,23 @@
             "$ref": "#/components/schemas/FailureClass"
           },
           "createdAt": {
-            "type": "number",
+            "type": "integer",
+            "format": "int64",
             "description": "Unix time in milliseconds."
           },
           "updatedAt": {
-            "type": "number",
+            "type": "integer",
+            "format": "int64",
             "description": "Unix time in milliseconds."
           },
           "completedAt": {
             "description": "End of a completed or failed job, in Unix milliseconds.",
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "startedAt": {
-            "type": "number",
+            "type": "integer",
+            "format": "int64",
             "description": "Unix time in milliseconds."
           },
           "error": {
@@ -1098,33 +1134,40 @@
             "type": "string"
           },
           "totalFiles": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "fileCount": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "failedFiles": {
             "description": "Files of the archive that a completed extraction could not store. Absent when it stored all of them. A job that completed before this was recorded has only the `error`.",
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "extractedSize": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "retryCount": {
             "description": "Retry counter for the current job. Progress can reset it. It does not tell you whether a failure is final.",
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "lastRun": {
             "description": "The most recent container run to report.",
             "type": "object",
             "properties": {
               "startedAt": {
-                "type": "number",
+                "type": "integer",
+                "format": "int64",
                 "description": "Unix time in milliseconds."
               },
               "endedAt": {
                 "description": "End reported by the run, in Unix milliseconds. Absent while the job is pending or running.",
-                "type": "number"
+                "type": "integer",
+                "format": "int64"
               }
             },
             "required": [
@@ -1133,7 +1176,8 @@
           },
           "restarts": {
             "description": "How often the server has started the job over. It stops at 100. A retry by hand counts from 0 again.",
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "projectId": {
             "type": "string"
@@ -1162,7 +1206,8 @@
             "type": "string"
           },
           "size": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "contentType": {
             "type": "string"
@@ -1201,12 +1246,14 @@
           "size": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 9007199254740991
+            "maximum": 9007199254740991,
+            "format": "int64"
           },
           "partCount": {
             "type": "integer",
             "exclusiveMinimum": 0,
-            "maximum": 10000
+            "maximum": 10000,
+            "format": "int64"
           },
           "sha256": {
             "type": "string",
@@ -1278,7 +1325,8 @@
               {
                 "type": "integer",
                 "exclusiveMinimum": 0,
-                "maximum": 9007199254740991
+                "maximum": 9007199254740991,
+                "format": "int64"
               },
               {
                 "type": "null"
@@ -1351,7 +1399,8 @@
             "description": "Token lifetime in seconds",
             "type": "integer",
             "minimum": 60,
-            "maximum": 604800
+            "maximum": 604800,
+            "format": "int64"
           }
         },
         "additionalProperties": false
@@ -1364,7 +1413,8 @@
             "description": "Send as the `serve_token` query parameter or the `X-Serve-Token` header"
           },
           "expiresAt": {
-            "type": "number",
+            "type": "integer",
+            "format": "int64",
             "description": "Unix milliseconds"
           },
           "urlTemplate": {
@@ -1378,6 +1428,98 @@
           "urlTemplate"
         ]
       },
+      "ProblemCode": {
+        "type": "string",
+        "description": "Only codes listed in x-error-codes are stable. New codes can appear.",
+        "x-extensible-enum": [
+          "project_required",
+          "content_length_mismatch",
+          "not_gzip",
+          "asset_password_protected",
+          "asset_not_archive",
+          "asset_without_project",
+          "already_extracted",
+          "original_deleted",
+          "concurrent_change",
+          "last_usable_version",
+          "extraction_in_progress",
+          "storage_capacity_exceeded",
+          "declared_size_exceeded",
+          "presigned_uploads_unavailable",
+          "delivery_tokens_unavailable",
+          "password_protection_unavailable",
+          "upload_cancel_unconfirmed",
+          "workspace_required",
+          "project_not_empty",
+          "workspace_not_empty",
+          "member_exists",
+          "last_owner",
+          "managed_externally",
+          "not_for_service_clients",
+          "job_completed",
+          "nothing_to_run",
+          "rate_limited",
+          "thumbnails_unavailable",
+          "thumbnail_unsupported",
+          "source_missing",
+          "thumbnail_queue_unavailable",
+          "limit_reached",
+          "name_taken",
+          "cursor_ahead",
+          "webhooks_unavailable",
+          "webhook_url_refused",
+          "webhook_disabled",
+          "host_lookup_failed",
+          "unknown_upstream",
+          "bucket_not_empty",
+          "bucket_without_upstream",
+          "project_without_workspace",
+          "storage_api_unavailable",
+          "site_hosts_unavailable",
+          "name_invalid",
+          "name_reserved",
+          "name_released",
+          "domain_not_verified",
+          "previews_unavailable",
+          "not_custom_domain",
+          "authentication_required",
+          "invalid_token",
+          "unknown_account",
+          "invalid_session",
+          "permission_denied",
+          "address_blocked",
+          "asset_not_found",
+          "version_not_found",
+          "upload_not_found",
+          "project_not_found",
+          "workspace_not_found",
+          "member_not_found",
+          "job_not_found",
+          "host_not_found",
+          "webhook_not_found",
+          "bucket_not_found",
+          "credential_not_found",
+          "storage_quota_exceeded",
+          "authorization_unavailable",
+          "invalid_parts",
+          "checksum_mismatch",
+          "upload_under_verification",
+          "verification_stopped",
+          "blob_unavailable",
+          "route_not_found",
+          "method_not_allowed",
+          "invalid_json",
+          "invalid_request",
+          "body_incomplete",
+          "body_timeout",
+          "body_too_large",
+          "unsupported_media_type",
+          "server_busy",
+          "internal_error",
+          "files_not_ready",
+          "files_not_readable"
+        ]
+      },
       "Problem": {
         "type": "object",
         "properties": {
@@ -1385,13 +1527,10 @@
             "type": "string"
           },
           "status": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
+            "type": "integer"
           },
           "code": {
-            "type": "string",
-            "description": "Only codes listed in x-error-codes are stable. New codes can appear."
+            "$ref": "#/components/schemas/ProblemCode"
           },
           "detail": {
             "type": "string"
@@ -1521,10 +1660,12 @@
                 "type": "string"
               },
               "createdAt": {
-                "type": "number"
+                "type": "integer",
+                "format": "int64"
               },
               "updatedAt": {
-                "type": "number"
+                "type": "integer",
+                "format": "int64"
               },
               "ownerId": {
                 "type": "string"
@@ -1600,11 +1741,13 @@
               },
               "createdAt": {
                 "description": "Milliseconds since the epoch. Absent when an external directory keeps no timestamp.",
-                "type": "number"
+                "type": "integer",
+                "format": "int64"
               },
               "updatedAt": {
                 "description": "Milliseconds since the epoch. Absent when an external directory keeps no timestamp.",
-                "type": "number"
+                "type": "integer",
+                "format": "int64"
               },
               "storageUsage": {
                 "anyOf": [
@@ -1690,14 +1833,16 @@
                 },
                 "createdAt": {
                   "description": "Milliseconds since the epoch. Absent when an external directory keeps no timestamp.",
-                  "type": "number"
+                  "type": "integer",
+                  "format": "int64"
                 },
                 "updatedAt": {
                   "description": "Milliseconds since the epoch. Absent when an external directory keeps no timestamp.",
-                  "type": "number"
+                  "type": "integer",
+                  "format": "int64"
                 },
                 "role": {
-                  "$ref": "#/components/schemas/Role"
+                  "$ref": "#/components/schemas/RoleValue"
                 }
               },
               "required": [
@@ -1735,7 +1880,8 @@
             "type": "string"
           },
           "requestedAt": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           }
         },
         "required": [
@@ -1827,13 +1973,10 @@
             "type": "string"
           },
           "status": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
+            "type": "integer"
           },
           "code": {
-            "type": "string",
-            "description": "Only codes listed in x-error-codes are stable. New codes can appear."
+            "$ref": "#/components/schemas/ProblemCode"
           },
           "detail": {
             "type": "string"
@@ -1966,6 +2109,13 @@
           "CompatStripRuleSkipTop"
         ]
       },
+      "CompatStripRuleValue": {
+        "type": "string",
+        "x-extensible-enum": [
+          "none",
+          "skip-top"
+        ]
+      },
       "CompatMountRule": {
         "type": "object",
         "properties": {
@@ -1978,7 +2128,7 @@
             "maximum": 8
           },
           "strip": {
-            "$ref": "#/components/schemas/CompatStripRule"
+            "$ref": "#/components/schemas/CompatStripRuleValue"
           }
         },
         "required": [
@@ -2012,6 +2162,14 @@
           "CompatProtocolS3"
         ]
       },
+      "CompatObjectAccessValue": {
+        "type": "string",
+        "description": "The access a new object in the bucket gets when its write names no ACL. Applied when the object is created: changing it never changes an existing object.",
+        "x-extensible-enum": [
+          "public",
+          "restricted"
+        ]
+      },
       "CompatBucket": {
         "type": "object",
         "properties": {
@@ -2032,10 +2190,11 @@
             ]
           },
           "createdAt": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "defaultObjectAccess": {
-            "$ref": "#/components/schemas/CompatObjectAccess"
+            "$ref": "#/components/schemas/CompatObjectAccessValue"
           },
           "upstream": {
             "description": "The operator's upstream profile that is read for a key this bucket has nothing under.",
@@ -2158,19 +2317,24 @@
             "type": "object",
             "properties": {
               "queued": {
-                "type": "number"
+                "type": "integer",
+                "format": "int64"
               },
               "running": {
-                "type": "number"
+                "type": "integer",
+                "format": "int64"
               },
               "done": {
-                "type": "number"
+                "type": "integer",
+                "format": "int64"
               },
               "skipped": {
-                "type": "number"
+                "type": "integer",
+                "format": "int64"
               },
               "failed": {
-                "type": "number"
+                "type": "integer",
+                "format": "int64"
               }
             },
             "required": [
@@ -2197,10 +2361,12 @@
                   ]
                 },
                 "attempts": {
-                  "type": "number"
+                  "type": "integer",
+                  "format": "int64"
                 },
                 "updatedAt": {
-                  "type": "number"
+                  "type": "integer",
+                  "format": "int64"
                 }
               },
               "required": [
@@ -2345,6 +2511,14 @@
         ],
         "description": "A key file for `gcs`, an access key for `s3`."
       },
+      "CompatProtocolValue": {
+        "type": "string",
+        "description": "The API a credential signs for: the GCS-compatible one or the S3-compatible one.",
+        "x-extensible-enum": [
+          "gcs",
+          "s3"
+        ]
+      },
       "CompatCredential": {
         "type": "object",
         "properties": {
@@ -2358,10 +2532,10 @@
             "type": "string"
           },
           "role": {
-            "$ref": "#/components/schemas/Role"
+            "$ref": "#/components/schemas/RoleValue"
           },
           "protocol": {
-            "$ref": "#/components/schemas/CompatProtocol"
+            "$ref": "#/components/schemas/CompatProtocolValue"
           },
           "clientEmail": {
             "description": "The service account of a `gcs` credential; null for an `s3` one.",
@@ -2380,12 +2554,18 @@
             "type": "string"
           },
           "createdAt": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "revokedAt": {
-            "type": [
-              "number",
-              "null"
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "null"
+              }
             ]
           }
         },
@@ -2465,21 +2645,16 @@
       },
       "WebhookDisabledReason": {
         "type": "string",
-        "enum": [
+        "description": "`manual`: turned off through the API. `failures`: 50 failed attempts in a row over at least 24 hours. `gone`: the receiver answered 410.",
+        "x-extensible-enum": [
           "manual",
           "failures",
           "gone"
-        ],
-        "description": "`manual`: turned off through the API. `failures`: 50 failed attempts in a row over at least 24 hours. `gone`: the receiver answered 410.",
-        "x-enum-varnames": [
-          "WebhookDisabledReasonManual",
-          "WebhookDisabledReasonFailures",
-          "WebhookDisabledReasonGone"
         ]
       },
       "WebhookDeliveryError": {
         "type": "string",
-        "enum": [
+        "x-extensible-enum": [
           "http_status",
           "redirect",
           "timeout",
@@ -2494,35 +2669,14 @@
           "event_missing",
           "secret_unavailable",
           "project_limit"
-        ],
-        "x-enum-varnames": [
-          "WebhookDeliveryErrorHttpStatus",
-          "WebhookDeliveryErrorRedirect",
-          "WebhookDeliveryErrorTimeout",
-          "WebhookDeliveryErrorDns",
-          "WebhookDeliveryErrorRefusedAddress",
-          "WebhookDeliveryErrorRefusedUrl",
-          "WebhookDeliveryErrorConnection",
-          "WebhookDeliveryErrorTls",
-          "WebhookDeliveryErrorLeaseExpired",
-          "WebhookDeliveryErrorExpired",
-          "WebhookDeliveryErrorEndpointDisabled",
-          "WebhookDeliveryErrorEventMissing",
-          "WebhookDeliveryErrorSecretUnavailable",
-          "WebhookDeliveryErrorProjectLimit"
         ]
       },
       "WebhookDeliveryKind": {
         "type": "string",
-        "enum": [
+        "x-extensible-enum": [
           "event",
           "replay",
           "test"
-        ],
-        "x-enum-varnames": [
-          "WebhookDeliveryKindEvent",
-          "WebhookDeliveryKindReplay",
-          "WebhookDeliveryKindTest"
         ]
       },
       "WebhookDeliveryStatus": {
@@ -2577,26 +2731,39 @@
             ]
           },
           "consecutiveFailures": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "failingSince": {
-            "type": [
-              "number",
-              "null"
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "previousSecretUntil": {
-            "description": "Until then, deliveries carry a signature from the old secret as well.",
-            "type": [
-              "number",
-              "null"
-            ]
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Until then, deliveries carry a signature from the old secret as well."
           },
           "createdAt": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "updatedAt": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           }
         },
         "required": [
@@ -2614,6 +2781,40 @@
           "updatedAt"
         ]
       },
+      "EventTypeValue": {
+        "type": "string",
+        "x-extensible-enum": [
+          "asset.created",
+          "asset.updated",
+          "asset.deleted",
+          "asset.status_changed",
+          "asset.access_changed",
+          "asset.active_version_changed",
+          "asset.version.created",
+          "asset.version.updated",
+          "asset.version.status_changed",
+          "asset.version.deleted",
+          "site_host.claimed",
+          "site_host.verified",
+          "site_host.disabled",
+          "site_host.enabled",
+          "site_host.previews_changed",
+          "site_host.released",
+          "webhook.created",
+          "webhook.updated",
+          "webhook.disabled",
+          "webhook.deleted"
+        ]
+      },
+      "WebhookDeliveryStatusValue": {
+        "type": "string",
+        "description": "`failed` is final: no attempt is left. A failed attempt that will be repeated is `pending`.",
+        "x-extensible-enum": [
+          "pending",
+          "succeeded",
+          "failed"
+        ]
+      },
       "WebhookDelivery": {
         "type": "object",
         "properties": {
@@ -2625,30 +2826,37 @@
             "type": "string"
           },
           "eventType": {
-            "$ref": "#/components/schemas/EventType"
+            "$ref": "#/components/schemas/EventTypeValue"
           },
           "kind": {
             "$ref": "#/components/schemas/WebhookDeliveryKind"
           },
           "replay": {
-            "type": "number",
+            "type": "integer",
+            "format": "int64",
             "description": "0 for the first delivery of an event to this endpoint, then 1, 2 and so on."
           },
           "status": {
-            "$ref": "#/components/schemas/WebhookDeliveryStatus"
+            "$ref": "#/components/schemas/WebhookDeliveryStatusValue"
           },
           "attempts": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "nextAttemptAt": {
-            "type": [
-              "number",
-              "null"
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "httpStatus": {
             "type": [
-              "number",
+              "integer",
               "null"
             ]
           },
@@ -2664,20 +2872,28 @@
             "description": "Why the last attempt failed. The response body is never kept."
           },
           "durationMs": {
-            "type": [
-              "number",
-              "null"
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "leftOut": {
-            "type": "number",
+            "type": "integer",
+            "format": "int64",
             "description": "0 for a delivery. Else, with the error `project_limit`, how many deliveries were never made between `createdAt` and `updatedAt`, because the project was owed too many. `eventId` is the first of their events; the event log has the others."
           },
           "createdAt": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           },
           "updatedAt": {
-            "type": "number"
+            "type": "integer",
+            "format": "int64"
           }
         },
         "required": [
@@ -2881,13 +3097,17 @@
             "properties": {
               "status": {
                 "type": "string",
-                "const": "failed"
+                "const": "failed",
+                "x-enum-varnames": [
+                  "ReplayWebhookRequestFilterStatusFailed"
+                ]
               },
               "after": {
                 "description": "Unix milliseconds. Only deliveries created then or later.",
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 9007199254740991
+                "maximum": 9007199254740991,
+                "format": "int64"
               }
             },
             "required": [
@@ -2907,12 +3127,32 @@
           },
           "type": {
             "type": "string",
+            "x-extensible-enum": [
+              "asset.created",
+              "asset.updated",
+              "asset.deleted",
+              "asset.status_changed",
+              "asset.access_changed",
+              "asset.active_version_changed",
+              "asset.version.created",
+              "asset.version.updated",
+              "asset.version.status_changed",
+              "asset.version.deleted",
+              "site_host.claimed",
+              "site_host.verified",
+              "site_host.disabled",
+              "site_host.enabled",
+              "site_host.previews_changed",
+              "site_host.released",
+              "webhook.created",
+              "webhook.updated",
+              "webhook.disabled",
+              "webhook.deleted"
+            ],
             "description": "Such as `asset.version.created`. New types can be added."
           },
           "schemaVersion": {
             "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991,
             "description": "Fields can be added within a version. Removing or changing one takes a new version."
           },
           "timestamp": {
@@ -2927,7 +3167,11 @@
             "properties": {
               "type": {
                 "type": "string",
-                "description": "`user`, `service` or `system`."
+                "x-extensible-enum": [
+                  "user",
+                  "service",
+                  "system"
+                ]
               },
               "id": {
                 "description": "For a user, a random ID used only in this project's events. Null for the system.",
@@ -3129,7 +3373,8 @@
         "in": "header",
         "required": true,
         "schema": {
-          "type": "integer"
+          "type": "integer",
+          "format": "int64"
         },
         "description": "File size in bytes. 0 (or no body) only with `X-Content-SHA256`, which must then be the SHA-256 of zero bytes (an empty file); any other hash answers 422. With `Content-Encoding: gzip` it answers 400, because an empty body is not gzip data."
       },
@@ -3140,14 +3385,16 @@
         "schema": {
           "$ref": "#/components/schemas/ContentEncoding"
         },
-        "description": "Set to 'gzip' for pre-compressed uploads"
+        "description": "Only `gzip` is supported. Omit this header for uncompressed bytes. Clients must not send other values."
       },
       "OriginalSizeHeader": {
         "name": "X-Original-Size",
         "in": "header",
         "required": false,
         "schema": {
-          "type": "integer"
+          "type": "integer",
+          "format": "int64",
+          "maximum": 9007199254740991
         },
         "description": "Original uncompressed size (when Content-Encoding: gzip). Without it, or when gzip cannot hold that much in the uploaded bytes, a Range request for the file is answered with the whole file"
       },
@@ -3173,7 +3420,7 @@
     },
     "responses": {
       "BadRequest": {
-        "description": "Bad request",
+        "description": "Invalid field, header or parameter (`invalid_request`).",
         "content": {
           "application/problem+json": {
             "schema": {
@@ -3193,7 +3440,7 @@
         }
       },
       "Unauthorized": {
-        "description": "Authentication required",
+        "description": "Sign-in required (`authentication_required`). Invalid bearer token (`invalid_token`), unknown account (`unknown_account`), or malformed session ID without a bearer token (`invalid_session`).",
         "content": {
           "application/problem+json": {
             "schema": {
@@ -3203,7 +3450,7 @@
         }
       },
       "UploadUnauthorized": {
-        "description": "Anonymous upload disabled, or invalid token / session ID",
+        "description": "Anonymous uploads disabled (`authentication_required`). Invalid bearer token (`invalid_token`), unknown account (`unknown_account`), or malformed session ID without a bearer token (`invalid_session`).",
         "content": {
           "application/problem+json": {
             "schema": {
@@ -3213,7 +3460,7 @@
         }
       },
       "Forbidden": {
-        "description": "Forbidden",
+        "description": "Permission denied (`permission_denied`). On Node, the server blocks requests from this address (`address_blocked`).",
         "content": {
           "application/problem+json": {
             "schema": {
@@ -3423,7 +3670,7 @@
         }
       },
       "WebhookChangeUnavailable": {
-        "description": "The server is busy, access could not be checked, or the host of a given url could not be looked up. The code says which",
+        "description": "Authorization is unavailable or the webhook host lookup failed. On Node, a write can also return `server_busy` when too many bodies arrive at once.",
         "content": {
           "application/problem+json": {
             "schema": {
@@ -3442,17 +3689,48 @@
           }
         }
       },
-      "TenancyUnavailable": {
-        "description": "Authorization service unavailable (`authorization_unavailable`)",
-        "headers": {
-          "Retry-After": {
-            "description": "Seconds to wait before retrying",
+      "AddressBlocked": {
+        "description": "On Node, the server blocks requests from this address (`address_blocked`).",
+        "content": {
+          "application/problem+json": {
             "schema": {
-              "type": "integer",
-              "const": 5
+              "$ref": "#/components/schemas/Problem"
             }
           }
-        },
+        }
+      },
+      "BadWriteRequest": {
+        "description": "Invalid field, header or parameter (`invalid_request`). The request body ended early (`body_incomplete`).",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "BadJsonRequest": {
+        "description": "Invalid field, header or parameter (`invalid_request`). Malformed JSON (`invalid_json`). The request body ended early (`body_incomplete`).",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "InvalidCredentials": {
+        "description": "Invalid bearer token (`invalid_token`), unknown account (`unknown_account`), or malformed session ID without a bearer token (`invalid_session`).",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "BodyTimeout": {
+        "description": "The request body took too long to arrive (`body_timeout` on Node).",
         "content": {
           "application/problem+json": {
             "schema": {
@@ -3467,6 +3745,54 @@
           "application/problem+json": {
             "schema": {
               "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "InternalError": {
+        "description": "Internal server error (`internal_error`).",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "TenancyUnavailable": {
+        "description": "Authorization service unavailable (`authorization_unavailable`).",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        },
+        "headers": {
+          "Retry-After": {
+            "description": "Seconds to wait before retrying when authorization is unavailable",
+            "schema": {
+              "type": "integer",
+              "const": 5
+            }
+          }
+        }
+      },
+      "WriteUnavailable": {
+        "description": "Authorization service unavailable (`authorization_unavailable`). On Node, a write can also return `server_busy` when too many bodies arrive at once.",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        },
+        "headers": {
+          "Retry-After": {
+            "description": "Seconds to wait before retrying when authorization is unavailable",
+            "schema": {
+              "type": "integer",
+              "const": 5
             }
           }
         }
@@ -3511,6 +3837,12 @@
                 }
               }
             }
+          },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           }
         }
       }
@@ -3648,7 +3980,7 @@
             }
           },
           "400": {
-            "description": "Invalid JSON (`invalid_json`), invalid fields including a missing single PUT hash (`invalid_request`), or missing X-Project-Id (`project_required`)",
+            "description": "Invalid JSON (`invalid_json`), invalid fields including a missing single PUT hash (`invalid_request`), or missing X-Project-Id (`project_required`). Invalid parameters also return `invalid_request`. The request body ended early (`body_incomplete`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3660,8 +3992,14 @@
           "401": {
             "$ref": "#/components/responses/UploadUnauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
+          },
           "404": {
             "$ref": "#/components/responses/ProjectNotFound"
+          },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
           },
           "413": {
             "description": "The request body is too large, or the declared size exceeds a storage quota",
@@ -3676,6 +4014,9 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "501": {
             "description": "Presigned uploads not available (`presigned_uploads_unavailable`)",
             "content": {
@@ -3687,7 +4028,7 @@
             }
           },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         }
       }
@@ -3790,7 +4131,7 @@
             }
           },
           "400": {
-            "description": "Malformed JSON (`invalid_json`), an invalid body field (`invalid_request`), rejected parts (`invalid_parts`), or invalid gzip data (`not_gzip`). Invalid gzip data ends the upload.",
+            "description": "Malformed JSON (`invalid_json`), an invalid body field (`invalid_request`), rejected parts (`invalid_parts`), or invalid gzip data (`not_gzip`). Invalid gzip data ends the upload. Invalid parameters also return `invalid_request`. The request body ended early (`body_incomplete`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3798,6 +4139,12 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/InvalidCredentials"
+          },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
           },
           "404": {
             "description": "Upload session not found, the caller may not complete it, or the file has not arrived (`upload_not_found`)",
@@ -3808,6 +4155,9 @@
                 }
               }
             }
+          },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
           },
           "409": {
             "description": "Version session: the asset's first upload is still being verified (`code: upload_under_verification`; complete again later), or that verification has stopped (`code: verification_stopped`)",
@@ -3842,8 +4192,11 @@
               }
             }
           },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         },
         "parameters": [
@@ -3866,13 +4219,28 @@
             "description": "Upload cancelled"
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/BadWriteRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/InvalidCredentials"
+          },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
           },
           "404": {
             "$ref": "#/components/responses/UploadSessionNotFound"
           },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "503": {
-            "description": "The object store did not confirm that it ended the upload (`upload_cancel_unconfirmed`). Cancel it again later or let it expire. Authorization may also be unavailable (`authorization_unavailable`)",
+            "description": "The object store did not confirm that it ended the upload (`upload_cancel_unconfirmed`). Cancel it again later or let it expire. Authorization may also be unavailable (`authorization_unavailable`). On Node, a write can also return `server_busy` when too many bodies arrive at once.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3998,7 +4366,7 @@
             }
           },
           "400": {
-            "description": "Invalid headers or body (`invalid_request`), missing X-Project-Id (`project_required`), wrong body length (`content_length_mismatch`), or invalid gzip data (`not_gzip`)",
+            "description": "Invalid headers or body (`invalid_request`), missing X-Project-Id (`project_required`), wrong body length (`content_length_mismatch`), or invalid gzip data (`not_gzip`). Invalid parameters also return `invalid_request`.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4009,6 +4377,9 @@
           },
           "401": {
             "$ref": "#/components/responses/UploadUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
           },
           "404": {
             "$ref": "#/components/responses/ProjectNotFound"
@@ -4028,6 +4399,9 @@
           },
           "422": {
             "$ref": "#/components/responses/ChecksumMismatch"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -4055,8 +4429,17 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
+          "401": {
+            "$ref": "#/components/responses/InvalidCredentials"
+          },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
+          },
           "404": {
             "$ref": "#/components/responses/ScopeNotAccessible"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -4099,8 +4482,17 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
+          "401": {
+            "$ref": "#/components/responses/InvalidCredentials"
+          },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
+          },
           "404": {
             "$ref": "#/components/responses/AssetNotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -4140,8 +4532,17 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
+          "401": {
+            "$ref": "#/components/responses/InvalidCredentials"
+          },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -4175,10 +4576,19 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/BadJsonRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/InvalidCredentials"
+          },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
           },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
@@ -4186,8 +4596,11 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         },
         "parameters": [
@@ -4221,10 +4634,19 @@
             "description": "Version deleted"
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/BadWriteRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/InvalidCredentials"
+          },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
           },
           "409": {
             "description": "No other version can take its place yet (`last_usable_version`), or extraction of the first upload is queued or running (`extraction_in_progress`)",
@@ -4236,8 +4658,14 @@
               }
             }
           },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         },
         "parameters": [
@@ -4270,10 +4698,19 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/BadJsonRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/InvalidCredentials"
+          },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
           },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
@@ -4281,8 +4718,11 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         },
         "parameters": [
@@ -4324,8 +4764,17 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
+          "401": {
+            "$ref": "#/components/responses/InvalidCredentials"
+          },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
+          },
           "404": {
             "$ref": "#/components/responses/AssetNotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -4343,7 +4792,7 @@
           "Assets"
         ],
         "summary": "Claim a site host for an asset",
-        "description": "Claims a name (ADR-013 B2) or registers a custom domain (B5). For `subdomain`, `hostname` may be the bare label or the full host. For `custom` it is the whole hostname the customer owns; the response carries the TXT record to publish and the CNAME target, and the host does not resolve until `POST …/verify` passes. A domain that another project claimed but did not verify can be claimed once this project's TXT record is published. Until then the 409 names that record. Project archive assets only; editor or above; 20 active names per project.",
+        "description": "Claims a name (ADR-013 B2) or registers a custom domain (B5). For `subdomain`, `hostname` may be the bare label or the full host. Only the same project can reclaim a released subdomain. For `custom` it is the whole hostname the customer owns; the response carries the TXT record to publish and the CNAME target, and the host does not resolve until `POST …/verify` passes. A domain that another project claimed but did not verify can be claimed once this project's TXT record is published. Until then the 409 names that record. Project archive assets only; editor or above; 20 active names per project. A new subdomain requires fewer than 100 released subdomains and fewer than 20 active hosts. Reclaiming moves a released subdomain to active. Releasing it does the reverse. At 119 subdomains in total, an operator must free at least one before the project can claim a new name.",
         "responses": {
           "201": {
             "description": "Host claimed",
@@ -4356,7 +4805,7 @@
             }
           },
           "400": {
-            "description": "Invalid or reserved name, or the asset is not an archive in a project",
+            "description": "Name invalid (`name_invalid`) or reserved (`name_reserved`), or the asset is not an archive (`asset_not_archive`) or has no project (`asset_without_project`). Invalid field, header or parameter (`invalid_request`). Malformed JSON (`invalid_json`). The request body ended early (`body_incomplete`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4365,11 +4814,20 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/InvalidCredentials"
+          },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
+          },
           "404": {
             "$ref": "#/components/responses/AssetNotFound"
           },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
+          },
           "409": {
-            "description": "Name taken, on cooldown, or project name limit reached",
+            "description": "Name taken, custom domain on cooldown, or project name limit reached",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4387,6 +4845,9 @@
           "429": {
             "$ref": "#/components/responses/VerificationLimit"
           },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "501": {
             "description": "Site hosts are not enabled on this server",
             "content": {
@@ -4398,7 +4859,7 @@
             }
           },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         },
         "parameters": [
@@ -4440,8 +4901,17 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
+          "401": {
+            "$ref": "#/components/responses/InvalidCredentials"
+          },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
+          },
           "404": {
             "$ref": "#/components/responses/AssetOrHostNotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -4475,7 +4945,7 @@
             }
           },
           "400": {
-            "description": "Neither field was given, or previews were asked for on a custom domain",
+            "description": "Neither field was given, or previews were asked for on a custom domain (`previews_unavailable`). Invalid field, header or parameter (`invalid_request`). Malformed JSON (`invalid_json`). The request body ended early (`body_incomplete`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4484,8 +4954,17 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/InvalidCredentials"
+          },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
+          },
           "404": {
             "$ref": "#/components/responses/AssetOrHostNotFound"
+          },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
           },
           "409": {
             "description": "The name has been released",
@@ -4503,8 +4982,11 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         },
         "parameters": [
@@ -4532,19 +5014,34 @@
           "Assets"
         ],
         "summary": "Release a site host",
-        "description": "Releases the name (ADR-013 B3). The host answers 410 for 30 days and the name cannot be claimed again until that cooldown ends. A custom domain that was never verified has no cooldown.",
+        "description": "A released subdomain answers 410 until the same project claims it again. A verified custom domain is held for 30 days. An unverified one is free immediately.",
         "responses": {
           "204": {
             "description": "Host released"
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/BadWriteRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/InvalidCredentials"
+          },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
           },
           "404": {
             "$ref": "#/components/responses/AssetOrHostNotFound"
           },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         },
         "parameters": [
@@ -4577,7 +5074,7 @@
             }
           },
           "400": {
-            "description": "Not a custom domain",
+            "description": "Not a custom domain (`not_custom_domain`). Invalid field, header or parameter (`invalid_request`). The request body ended early (`body_incomplete`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4586,8 +5083,17 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/InvalidCredentials"
+          },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
+          },
           "404": {
             "$ref": "#/components/responses/AssetOrHostNotFound"
+          },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
           },
           "409": {
             "description": "The verification record was not found",
@@ -4599,11 +5105,17 @@
               }
             }
           },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
           "429": {
             "$ref": "#/components/responses/VerificationLimit"
           },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         },
         "parameters": [
@@ -4655,6 +5167,12 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
+          "401": {
+            "$ref": "#/components/responses/InvalidCredentials"
+          },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
+          },
           "404": {
             "$ref": "#/components/responses/AssetNotFound"
           },
@@ -4667,6 +5185,9 @@
                 }
               }
             }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -4715,7 +5236,7 @@
             }
           },
           "400": {
-            "description": "The asset's first upload is not an archive (`asset_not_archive`)",
+            "description": "The asset's first upload is not an archive (`asset_not_archive`). Invalid field, header or parameter (`invalid_request`). The request body ended early (`body_incomplete`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4724,8 +5245,17 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/UploadUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
+          },
           "404": {
             "$ref": "#/components/responses/AssetNotFound"
+          },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
           },
           "409": {
             "description": "The asset or its job changed during the request (`concurrent_change`), the asset's first upload was already extracted (`already_extracted`), or the first upload was deleted (`original_deleted`)",
@@ -4736,6 +5266,9 @@
                 }
               }
             }
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
           },
           "429": {
             "description": "The extraction job was already started again 3 times this hour",
@@ -4755,8 +5288,11 @@
               }
             }
           },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         },
         "parameters": [
@@ -4811,7 +5347,7 @@
             }
           },
           "400": {
-            "description": "Malformed JSON (`invalid_json`), an invalid field including a `versionId` that conflicts with the URL (`invalid_request`), or a password-protected asset (`asset_password_protected`)",
+            "description": "Malformed JSON (`invalid_json`), an invalid field including a `versionId` that conflicts with the URL (`invalid_request`), or a password-protected asset (`asset_password_protected`). Invalid parameters also return `invalid_request`. The request body ended early (`body_incomplete`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4819,6 +5355,12 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/InvalidCredentials"
+          },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
           },
           "404": {
             "description": "Asset not found (`asset_not_found`) or the requested `versionId` does not belong to this asset (`version_not_found`)",
@@ -4830,11 +5372,17 @@
               }
             }
           },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
+          },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           },
           "501": {
             "description": "Delivery tokens are not configured (`delivery_tokens_unavailable`)",
@@ -4847,7 +5395,7 @@
             }
           },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         }
       }
@@ -4872,10 +5420,10 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/BadWriteRequest"
           },
           "401": {
-            "description": "The caller is anonymous, and this server takes no anonymous uploads, so no new thumbnails for the asset either",
+            "description": "Sign in to request thumbnails for this asset when anonymous uploads are disabled (`authentication_required`). Invalid bearer token (`invalid_token`), unknown account (`unknown_account`), or malformed session ID without a bearer token (`invalid_session`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4884,8 +5432,14 @@
               }
             }
           },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
+          },
           "404": {
             "$ref": "#/components/responses/AssetNotFound"
+          },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
           },
           "409": {
             "description": "The asset's source file is missing from storage",
@@ -4896,6 +5450,9 @@
                 }
               }
             }
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
           },
           "422": {
             "description": "The asset gets no thumbnails: not a JPEG, PNG, WebP or GIF, an archive, stored compressed, or too large",
@@ -4925,6 +5482,9 @@
               }
             }
           },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "501": {
             "description": "This server cannot generate thumbnails, or not for this asset's image",
             "content": {
@@ -4936,7 +5496,7 @@
             }
           },
           "503": {
-            "description": "The queue did not accept the asset, or the authorization service is unavailable",
+            "description": "The queue did not accept the asset, or the authorization service is unavailable. On Node, a write can also return `server_busy` when too many bodies arrive at once.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4973,10 +5533,10 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/BadWriteRequest"
           },
           "401": {
-            "description": "The caller is anonymous, and this server takes no anonymous uploads, so no new thumbnails for the version either",
+            "description": "Sign in to request thumbnails for this version when anonymous uploads are disabled (`authentication_required`). Invalid bearer token (`invalid_token`), unknown account (`unknown_account`), or malformed session ID without a bearer token (`invalid_session`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4985,8 +5545,14 @@
               }
             }
           },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
+          },
           "404": {
             "$ref": "#/components/responses/AssetOrVersionNotFound"
+          },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
           },
           "409": {
             "description": "The version's source file is missing from storage",
@@ -4997,6 +5563,9 @@
                 }
               }
             }
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
           },
           "422": {
             "description": "The version gets no thumbnails: not a JPEG, PNG, WebP or GIF, an archive, stored compressed, or too large",
@@ -5026,6 +5595,9 @@
               }
             }
           },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "501": {
             "description": "This server cannot generate thumbnails, or not for this version's image",
             "content": {
@@ -5037,7 +5609,7 @@
             }
           },
           "503": {
-            "description": "The queue did not accept the version, or the authorization service is unavailable",
+            "description": "The queue did not accept the version, or the authorization service is unavailable. On Node, a write can also return `server_busy` when too many bodies arrive at once.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5112,7 +5684,7 @@
             }
           },
           "400": {
-            "description": "Invalid headers or body (`invalid_request`) or invalid gzip data (`not_gzip`)",
+            "description": "Invalid headers or body (`invalid_request`) or invalid gzip data (`not_gzip`). Invalid parameters also return `invalid_request`.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5123,6 +5695,9 @@
           },
           "401": {
             "$ref": "#/components/responses/UploadUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
           },
           "404": {
             "$ref": "#/components/responses/AssetNotFound"
@@ -5142,6 +5717,9 @@
           },
           "422": {
             "$ref": "#/components/responses/ChecksumMismatch"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -5167,7 +5745,7 @@
             }
           },
           "400": {
-            "description": "Invalid JSON (`invalid_json`) or fields (`invalid_request`), or the change requires an archive (`asset_not_archive`) or a project (`asset_without_project`)",
+            "description": "Invalid JSON (`invalid_json`) or fields (`invalid_request`), or the change requires an archive (`asset_not_archive`) or a project (`asset_without_project`). Invalid parameters also return `invalid_request`. The request body ended early (`body_incomplete`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5176,14 +5754,26 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/InvalidCredentials"
+          },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
+          },
           "404": {
             "$ref": "#/components/responses/AssetOrVersionNotFound"
+          },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
           },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           },
           "501": {
             "description": "Password protection is not configured (`password_protection_unavailable`)",
@@ -5196,7 +5786,7 @@
             }
           },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         },
         "parameters": [
@@ -5235,8 +5825,17 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
+          "401": {
+            "$ref": "#/components/responses/InvalidCredentials"
+          },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
+          },
           "404": {
             "$ref": "#/components/responses/AssetNotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -5259,13 +5858,28 @@
             "description": "Asset deleted"
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/BadWriteRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/InvalidCredentials"
+          },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
           },
           "404": {
             "$ref": "#/components/responses/AssetNotFound"
           },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         },
         "parameters": [
@@ -5399,7 +6013,7 @@
             }
           },
           "400": {
-            "description": "Invalid JSON (`invalid_json`) or invalid fields including a missing single PUT hash (`invalid_request`)",
+            "description": "Invalid JSON (`invalid_json`) or invalid fields including a missing single PUT hash (`invalid_request`). Invalid parameters also return `invalid_request`. The request body ended early (`body_incomplete`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5411,8 +6025,14 @@
           "401": {
             "$ref": "#/components/responses/UploadUnauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
+          },
           "404": {
             "$ref": "#/components/responses/AssetNotFound"
+          },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
           },
           "409": {
             "description": "The asset's first upload is still being verified against its declared SHA-256 (`code: upload_under_verification`), or that verification has stopped (`code: verification_stopped`)",
@@ -5437,6 +6057,9 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "501": {
             "description": "Presigned uploads not available (`presigned_uploads_unavailable`); upload the version with `POST /api/v1/assets/{id}`",
             "content": {
@@ -5448,7 +6071,7 @@
             }
           },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         }
       }
@@ -5475,8 +6098,17 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
+          "401": {
+            "$ref": "#/components/responses/InvalidCredentials"
+          },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
+          },
           "404": {
             "$ref": "#/components/responses/ScopeNotAccessible"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -5519,8 +6151,17 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
+          "401": {
+            "$ref": "#/components/responses/InvalidCredentials"
+          },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
+          },
           "404": {
             "$ref": "#/components/responses/JobNotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -5552,10 +6193,19 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/BadWriteRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/InvalidCredentials"
+          },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
           },
           "404": {
             "$ref": "#/components/responses/JobNotFound"
+          },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
           },
           "409": {
             "description": "Job already completed, nothing left to run, or the job changed meanwhile",
@@ -5566,6 +6216,9 @@
                 }
               }
             }
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
           },
           "429": {
             "description": "The job was already started again 3 times this hour",
@@ -5585,8 +6238,11 @@
               }
             }
           },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         },
         "parameters": [
@@ -5620,10 +6276,21 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/api/v1/projects/{id}/hosts": {
@@ -5633,6 +6300,7 @@
           "Projects"
         ],
         "summary": "List site hosts of a project",
+        "description": "By default, lists active hosts. Set released=true for held subdomains and verified custom domains released in the last 30 days, newest release first.",
         "responses": {
           "200": {
             "description": "Hosts in the project",
@@ -5645,13 +6313,26 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "description": "Invalid released filter. Invalid field, header or parameter (`invalid_request`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
+          },
           "404": {
             "$ref": "#/components/responses/ProjectNotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -5660,6 +6341,22 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/Id"
+          },
+          {
+            "in": "query",
+            "name": "released",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
           }
         ]
       }
@@ -5688,8 +6385,14 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
+          },
           "404": {
             "$ref": "#/components/responses/ProjectNotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -5698,6 +6401,11 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
           }
         ]
       },
@@ -5720,7 +6428,14 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "description": "The project cannot use the requested bucket upstream (`unknown_upstream`). Invalid field, header or parameter (`invalid_request`). Malformed JSON (`invalid_json`). The request body ended early (`body_incomplete`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5730,6 +6445,9 @@
           },
           "404": {
             "$ref": "#/components/responses/ProjectNotFound"
+          },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
           },
           "409": {
             "description": "Bucket name is taken or the project has reached its limit of buckets",
@@ -5747,8 +6465,11 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         },
         "parameters": [
@@ -5765,7 +6486,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/api/v1/projects/{id}/compat/buckets/{bucket}": {
@@ -5788,7 +6514,14 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "description": "The project cannot use the replacement upstream (`unknown_upstream`). Invalid field, header or parameter (`invalid_request`). Malformed JSON (`invalid_json`). The request body ended early (`body_incomplete`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5799,14 +6532,20 @@
           "404": {
             "$ref": "#/components/responses/ProjectOrBucketNotFound"
           },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
+          },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         },
         "parameters": [
@@ -5826,7 +6565,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       },
       "delete": {
         "operationId": "deleteApiV1ProjectsByIdCompatBucketsByBucket",
@@ -5840,7 +6584,7 @@
             "description": "Bucket deleted"
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/BadWriteRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5850,6 +6594,9 @@
           },
           "404": {
             "$ref": "#/components/responses/ProjectOrBucketNotFound"
+          },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
           },
           "409": {
             "description": "Bucket is not empty",
@@ -5861,8 +6608,14 @@
               }
             }
           },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         },
         "parameters": [
@@ -5871,6 +6624,11 @@
           },
           {
             "$ref": "#/components/parameters/Bucket"
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
           }
         ]
       }
@@ -5906,6 +6664,9 @@
           "404": {
             "$ref": "#/components/responses/ProjectOrBucketNotFound"
           },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
           }
@@ -5916,6 +6677,11 @@
           },
           {
             "$ref": "#/components/parameters/Bucket"
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
           }
         ]
       },
@@ -5938,7 +6704,7 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/BadJsonRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5948,6 +6714,9 @@
           },
           "404": {
             "$ref": "#/components/responses/ProjectOrBucketNotFound"
+          },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
           },
           "409": {
             "description": "The bucket has no upstream",
@@ -5965,8 +6734,11 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         },
         "parameters": [
@@ -5986,7 +6758,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/api/v1/projects/{id}/compat/credentials": {
@@ -6020,6 +6797,9 @@
           "404": {
             "$ref": "#/components/responses/ProjectNotFound"
           },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
           }
@@ -6027,6 +6807,11 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
           }
         ]
       },
@@ -6049,7 +6834,14 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "description": "Credentials require a project in a workspace (`project_without_workspace`). Invalid field, header or parameter (`invalid_request`). Malformed JSON (`invalid_json`). The request body ended early (`body_incomplete`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6067,11 +6859,17 @@
               }
             }
           },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
+          },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           },
           "501": {
             "description": "The host of the chosen protocol is not configured",
@@ -6084,7 +6882,7 @@
             }
           },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         },
         "parameters": [
@@ -6101,7 +6899,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/api/v1/projects/{id}/compat/credentials/{credentialId}": {
@@ -6117,7 +6920,7 @@
             "description": "Credential revoked"
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/BadWriteRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6135,8 +6938,17 @@
               }
             }
           },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         },
         "parameters": [
@@ -6150,6 +6962,11 @@
               "type": "string"
             },
             "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
           }
         ]
       }
@@ -6174,7 +6991,14 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "description": "The cursor is ahead of the event log (`cursor_ahead`). Start again without it. Invalid field, header or parameter (`invalid_request`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6184,6 +7008,9 @@
           },
           "404": {
             "$ref": "#/components/responses/ProjectNotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -6260,6 +7087,11 @@
             },
             "description": "The `cursor` of the page before, with the same `order`. `latest` with `order=asc` answers an empty page whose cursor starts at the end of the log."
           }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
         ]
       }
     },
@@ -6294,6 +7126,9 @@
           "404": {
             "$ref": "#/components/responses/ProjectNotFound"
           },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "501": {
             "$ref": "#/components/responses/WebhooksNotConfigured"
           },
@@ -6304,6 +7139,11 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
           }
         ]
       },
@@ -6326,7 +7166,14 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "description": "The webhook URL was refused (`webhook_url_refused`). Invalid field, header or parameter (`invalid_request`). Malformed JSON (`invalid_json`). The request body ended early (`body_incomplete`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6336,6 +7183,9 @@
           },
           "404": {
             "$ref": "#/components/responses/ProjectOrWebhookNotFound"
+          },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
           },
           "409": {
             "description": "The project has the maximum number of webhooks",
@@ -6352,6 +7202,9 @@
           },
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           },
           "501": {
             "$ref": "#/components/responses/WebhooksNotConfigured"
@@ -6374,7 +7227,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/api/v1/projects/{id}/webhooks/{webhookId}": {
@@ -6408,6 +7266,9 @@
           "404": {
             "$ref": "#/components/responses/ProjectOrWebhookNotFound"
           },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "501": {
             "$ref": "#/components/responses/WebhooksNotConfigured"
           },
@@ -6421,6 +7282,11 @@
           },
           {
             "$ref": "#/components/parameters/WebhookId"
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
           }
         ]
       },
@@ -6443,7 +7309,14 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "description": "The replacement webhook URL was refused (`webhook_url_refused`). Invalid field, header or parameter (`invalid_request`). Malformed JSON (`invalid_json`). The request body ended early (`body_incomplete`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6454,11 +7327,17 @@
           "404": {
             "$ref": "#/components/responses/ProjectOrWebhookNotFound"
           },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
+          },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           },
           "501": {
             "$ref": "#/components/responses/WebhooksNotConfigured"
@@ -6484,7 +7363,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       },
       "delete": {
         "operationId": "deleteApiV1ProjectsByIdWebhooksByWebhookId",
@@ -6498,7 +7382,7 @@
             "description": "Webhook deleted"
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/BadWriteRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6509,11 +7393,20 @@
           "404": {
             "$ref": "#/components/responses/ProjectOrWebhookNotFound"
           },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "501": {
             "$ref": "#/components/responses/WebhooksNotConfigured"
           },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         },
         "parameters": [
@@ -6522,6 +7415,11 @@
           },
           {
             "$ref": "#/components/parameters/WebhookId"
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
           }
         ]
       }
@@ -6546,7 +7444,7 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/BadWriteRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6557,11 +7455,20 @@
           "404": {
             "$ref": "#/components/responses/ProjectOrWebhookNotFound"
           },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "501": {
             "$ref": "#/components/responses/WebhooksNotConfigured"
           },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         },
         "parameters": [
@@ -6570,6 +7477,11 @@
           },
           {
             "$ref": "#/components/parameters/WebhookId"
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
           }
         ]
       }
@@ -6594,7 +7506,7 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/BadJsonRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6604,6 +7516,9 @@
           },
           "404": {
             "$ref": "#/components/responses/ProjectOrWebhookNotFound"
+          },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
           },
           "409": {
             "$ref": "#/components/responses/WebhookDisabled"
@@ -6617,11 +7532,14 @@
           "429": {
             "$ref": "#/components/responses/WebhookManualLimit"
           },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "501": {
             "$ref": "#/components/responses/WebhooksNotConfigured"
           },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         },
         "parameters": [
@@ -6641,7 +7559,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/api/v1/projects/{id}/webhooks/{webhookId}/deliveries": {
@@ -6675,6 +7598,9 @@
           "404": {
             "$ref": "#/components/responses/ProjectOrWebhookNotFound"
           },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "501": {
             "$ref": "#/components/responses/WebhooksNotConfigured"
           },
@@ -6702,6 +7628,11 @@
               "$ref": "#/components/schemas/WebhookDeliveryStatus"
             }
           }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
         ]
       }
     },
@@ -6725,7 +7656,7 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/BadJsonRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6735,6 +7666,9 @@
           },
           "404": {
             "$ref": "#/components/responses/ProjectOrWebhookNotFound"
+          },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
           },
           "409": {
             "$ref": "#/components/responses/WebhookDisabled"
@@ -6748,11 +7682,14 @@
           "429": {
             "$ref": "#/components/responses/WebhookManualLimit"
           },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "501": {
             "$ref": "#/components/responses/WebhooksNotConfigured"
           },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         },
         "parameters": [
@@ -6772,7 +7709,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/api/v1/projects": {
@@ -6800,8 +7742,14 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
+          },
           "404": {
             "$ref": "#/components/responses/WorkspaceNotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -6816,6 +7764,11 @@
           },
           {
             "$ref": "#/components/parameters/WorkspaceFilter"
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
           }
         ]
       },
@@ -6837,7 +7790,14 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "description": "This directory requires a workspace for the project (`workspace_required`). Invalid field, header or parameter (`invalid_request`). Malformed JSON (`invalid_json`). The request body ended early (`body_incomplete`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6848,14 +7808,20 @@
           "404": {
             "$ref": "#/components/responses/WorkspaceNotFound"
           },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
+          },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         },
         "requestBody": {
@@ -6867,7 +7833,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/api/v1/projects/{id}": {
@@ -6894,8 +7865,14 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
+          },
           "404": {
             "$ref": "#/components/responses/ProjectNotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -6904,6 +7881,11 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
           }
         ]
       },
@@ -6918,13 +7900,19 @@
             "description": "Project deleted"
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/BadWriteRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
+          },
           "404": {
             "$ref": "#/components/responses/ProjectNotFound"
+          },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
           },
           "409": {
             "description": "Project still has assets",
@@ -6936,13 +7924,24 @@
               }
             }
           },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         },
         "parameters": [
           {
             "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
           }
         ]
       }
@@ -6966,13 +7965,19 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/BadJsonRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
+          },
           "405": {
             "$ref": "#/components/responses/WorkspacesManagedExternally"
+          },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
           },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
@@ -6980,8 +7985,11 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         },
         "requestBody": {
@@ -6993,7 +8001,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/api/v1/workspaces/{id}": {
@@ -7020,8 +8033,14 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
+          },
           "404": {
             "$ref": "#/components/responses/WorkspaceNotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -7030,6 +8049,11 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
           }
         ]
       },
@@ -7044,7 +8068,7 @@
             "description": "Workspace deleted"
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/BadWriteRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -7058,6 +8082,9 @@
           "405": {
             "$ref": "#/components/responses/WorkspacesManagedExternally"
           },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
+          },
           "409": {
             "description": "Workspace still has projects, or the membership changed meanwhile",
             "content": {
@@ -7068,13 +8095,24 @@
               }
             }
           },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         },
         "parameters": [
           {
             "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
           }
         ]
       }
@@ -7104,8 +8142,14 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/AddressBlocked"
+          },
           "404": {
             "$ref": "#/components/responses/WorkspaceNotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
           },
           "503": {
             "$ref": "#/components/responses/TenancyUnavailable"
@@ -7120,6 +8164,11 @@
           },
           {
             "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
           }
         ]
       },
@@ -7141,7 +8190,7 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/BadJsonRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -7149,8 +8198,14 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "404": {
+            "$ref": "#/components/responses/WorkspaceNotFound"
+          },
           "405": {
             "$ref": "#/components/responses/MembersManagedExternally"
+          },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
           },
           "409": {
             "description": "Conflict",
@@ -7168,8 +8223,11 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         },
         "parameters": [
@@ -7186,7 +8244,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/api/v1/workspaces/{id}/members/{userId}": {
@@ -7208,7 +8271,7 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/BadJsonRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -7222,6 +8285,9 @@
           "405": {
             "$ref": "#/components/responses/MembersManagedExternally"
           },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
+          },
           "409": {
             "$ref": "#/components/responses/MembershipChanged"
           },
@@ -7231,8 +8297,11 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         },
         "parameters": [
@@ -7252,7 +8321,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       },
       "delete": {
         "operationId": "deleteApiV1WorkspacesByIdMembersByUserId",
@@ -7265,7 +8339,7 @@
             "description": "Member removed"
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/BadWriteRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -7279,11 +8353,20 @@
           "405": {
             "$ref": "#/components/responses/MembersManagedExternally"
           },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
+          },
           "409": {
             "$ref": "#/components/responses/MembershipChanged"
           },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
           "503": {
-            "$ref": "#/components/responses/TenancyUnavailable"
+            "$ref": "#/components/responses/WriteUnavailable"
           }
         },
         "parameters": [
@@ -7292,6 +8375,11 @@
           },
           {
             "$ref": "#/components/parameters/UserId"
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
           }
         ]
       }
@@ -7608,7 +8696,7 @@
             }
           },
           "301": {
-            "description": "A directory without its trailing slash; `Location` adds it. An archive's `_redirects` rules may also answer `302`, `307` or `308`",
+            "description": "A directory without its trailing slash, or a permanent redirect from the archive's `_redirects` rules",
             "headers": {
               "X-Content-Type-Options": {
                 "description": "`nosniff`, on every `/files` response",
@@ -7641,7 +8729,48 @@
                 }
               },
               "Location": {
-                "description": "The same path with a trailing slash",
+                "description": "Target path on the same origin",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "302": {
+            "description": "Temporary redirect from the archive's `_redirects` rules",
+            "headers": {
+              "X-Content-Type-Options": {
+                "description": "`nosniff`, on every `/files` response",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Access-Control-Allow-Origin": {
+                "description": "`*`, or the request's `Origin` for a cookie-authorized read from Serve's own origin or one listed in `CREDENTIALED_ORIGINS`",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Access-Control-Allow-Credentials": {
+                "description": "`true`, only alongside an echoed `Origin`",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Access-Control-Expose-Headers": {
+                "description": "`WWW-Authenticate, Retry-After`, on every `/files` response",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Vary": {
+                "description": "`Accept-Encoding` for a gzip-stored file; `Cookie, Authorization, Origin` for a password asset; `Authorization, X-Serve-Token, Origin` for a restricted asset",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "description": "Target path on the same origin",
                 "schema": {
                   "type": "string"
                 }
@@ -7695,6 +8824,88 @@
               },
               "Content-Disposition": {
                 "description": "`inline; filename=\"<name>\"` on a site host, and on the apex for an inline type (images, text/plain, text/csv, JSON, GeoJSON, glTF, vector tiles, octet-stream, MP4/WebM, MP3/Ogg); `attachment; filename=\"<name>\"` for every other type. Not sent on thumbnails",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "307": {
+            "description": "Temporary redirect preserving the method",
+            "headers": {
+              "X-Content-Type-Options": {
+                "description": "`nosniff`, on every `/files` response",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Access-Control-Allow-Origin": {
+                "description": "`*`, or the request's `Origin` for a cookie-authorized read from Serve's own origin or one listed in `CREDENTIALED_ORIGINS`",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Access-Control-Allow-Credentials": {
+                "description": "`true`, only alongside an echoed `Origin`",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Access-Control-Expose-Headers": {
+                "description": "`WWW-Authenticate, Retry-After`, on every `/files` response",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Vary": {
+                "description": "`Accept-Encoding` for a gzip-stored file; `Cookie, Authorization, Origin` for a password asset; `Authorization, X-Serve-Token, Origin` for a restricted asset",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "description": "Target path on the same origin",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "308": {
+            "description": "Permanent redirect preserving the method",
+            "headers": {
+              "X-Content-Type-Options": {
+                "description": "`nosniff`, on every `/files` response",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Access-Control-Allow-Origin": {
+                "description": "`*`, or the request's `Origin` for a cookie-authorized read from Serve's own origin or one listed in `CREDENTIALED_ORIGINS`",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Access-Control-Allow-Credentials": {
+                "description": "`true`, only alongside an echoed `Origin`",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Access-Control-Expose-Headers": {
+                "description": "`WWW-Authenticate, Retry-After`, on every `/files` response",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Vary": {
+                "description": "`Accept-Encoding` for a gzip-stored file; `Cookie, Authorization, Origin` for a password asset; `Authorization, X-Serve-Token, Origin` for a restricted asset",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "description": "Target path on the same origin",
                 "schema": {
                   "type": "string"
                 }
@@ -7883,6 +9094,11 @@
                 "schema": {
                   "$ref": "#/components/schemas/Error"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -8009,6 +9225,21 @@
               }
             },
             "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"

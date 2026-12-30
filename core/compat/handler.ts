@@ -89,7 +89,7 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
         "`defaultObjectAccess` is the access a new object gets when its write names no ACL; it is `restricted` unless set to `public`. A project holds at most 20 buckets. Admin or above.",
       responses: {
         201: jsonResponse("Bucket created", compatBucketResponseSchema),
-        400: jsonError("Bad request"),
+        400: jsonError("The project cannot use the requested bucket upstream (`unknown_upstream`)"),
         401: jsonError("Authentication required"),
         403: jsonError("Forbidden"),
         404: jsonError("Project not found"),
@@ -134,7 +134,7 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
         "Deletes are remembered only while an upstream is set, so one that was cleared and set again shows what was deleted in between. Admin or above.",
       responses: {
         200: jsonResponse("Bucket updated", compatBucketResponseSchema),
-        400: jsonError("Bad request"),
+        400: jsonError("The project cannot use the replacement upstream (`unknown_upstream`)"),
         401: jsonError("Authentication required"),
         403: jsonError("Forbidden"),
         404: jsonError("Project or bucket not found"),
@@ -229,7 +229,7 @@ export function registerProjectCompatRoutes(app: Hono<AppEnv>) {
         "secret. The private key or the secret is in this response only. Admin or above.",
       responses: {
         201: jsonResponse("Key file, or access key", issuedCompatCredentialSchema),
-        400: jsonError("Bad request"),
+        400: jsonError("Credentials require a project in a workspace (`project_without_workspace`)"),
         401: jsonError("Authentication required"),
         403: jsonError("Forbidden"),
         404: jsonError("Project not found, or the bucket is not in it"),
