@@ -1,3 +1,4 @@
+import { finaliseArchive } from "../core/asset/usecase/finalise-archive";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -96,3 +97,99 @@ test.each(["extracting", "pending", "failed", "interrupted", "failed second read
     }
   },
 );
+
+async function withSync(f: Awaited<ReturnType<typeof siteFixture>>, check: (dir: string, sync: () => Promise<void>) => Promise<void>) {
+  const dir = mkdtempSync(join(tmpdir(), "listed-"));
+  const server = serve({ port: 0, hostname: "127.0.0.1", fetch: req => f.app.request(req.url, { headers: f.auth }) });
+  try {
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Expected a TCP listener");
+    const args = ["--import", "tsx", "cli/index.ts", "--endpoint", `http://127.0.0.1:${address.port}`, "file", "sync", ASSET_ID, dir, "--delete"];
+    await check(dir, () => new Promise((resolve, reject) =>
+      execFile(process.execPath, args, err => err ? reject(err) : resolve())));
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("a legacy version syncs only when one folder can supply the list", { timeout: 60_000 }, async () => {
+  const f = await siteFixture();
+  const root = `assets/${ASSET_ID}`;
+  const own = `${root}/v/${VERSION_ID}`;
+  const row = f.versions.versions.get(VERSION_ID)!;
+  Object.assign(row, { createdAt: Date.UTC(2026, 10, 4), filename: "data.tar", archiveFormat: "tar", status: "pending", fileCount: undefined });
+  await f.storage.deleteMany((await f.storage.list(`${own}/files/`)).keys);
+  const put = (key: string, value: string) => f.storage.put(key, new Response(value).body!, "text/plain", value.length);
+  const line = (path: string) => JSON.stringify({ path, size: 3, contentType: "text/plain" }) + "\n";
+  await put(`${root}/files/old.txt`, "old");
+  await put(`${root}/_archive/_manifest.jsonl`, line("old.txt"));
+  await withSync(f, async (dir, sync) => {
+    const check = async (visible: string[], conflict?: string) => {
+      for (const prefix of ["", "old", "new", "absent"]) {
+        const res = await f.app.request(`/api/v1/assets/${ASSET_ID}/files?prefix=${prefix}`, { headers: f.auth });
+        if (conflict) {
+          expect(res.status).toBe(409);
+          expect(await res.json()).toMatchObject({ code: conflict });
+        } else {
+          expect(res.status).toBe(200);
+          expect(await res.text()).toBe(visible.filter(path => path.startsWith(prefix)).map(line).join(""));
+        }
+      }
+      for (const name of ["old.txt", "new.txt"]) {
+        const res = await f.app.request(`/files/${ASSET_ID}/${name}`, { headers: f.auth });
+        expect(res.status).toBe(visible.includes(name) ? 200 : 404);
+        if (res.ok) expect(await res.text()).toBe(name.slice(0, 3));
+      }
+      if (conflict) await expect(sync()).rejects.toMatchObject({ code: 1 });
+      else await sync();
+      const kept = conflict ? ["new.txt", "old.txt"] : visible;
+      expect(readdirSync(dir).sort()).toEqual(kept);
+      for (const name of kept) expect(readFileSync(join(dir, name), "utf8")).toBe(name.slice(0, 3));
+    };
+    await check(["old.txt"]);
+    row.status = "failed";
+    await put(`${own}/_archive/_manifest.jsonl`, "");
+    await check(["old.txt"]);
+    row.status = "extracting";
+    await f.storage.delete(`${own}/_archive/_manifest.jsonl`);
+    await put(`${own}/files/new.txt`, "new");
+    writeFileSync(join(dir, "new.txt"), "new");
+    await check(["old.txt", "new.txt"], "files_not_ready");
+    await put(`${own}/_archive/_manifest.jsonl`, line("new.txt"));
+    await check(["old.txt", "new.txt"], "files_not_ready");
+    row.status = "failed";
+    await check(["old.txt", "new.txt"], "files_not_readable");
+    row.status = "ready";
+    row.fileCount = 1;
+    await check(["new.txt"]);
+  });
+});
+
+test("a zip replaced under its upload URL lists and syncs the current bytes", { timeout: 60_000 }, async () => {
+  const f = await siteFixture();
+  f.versions.versions.delete(VERSION_ID);
+  const root = `assets/${ASSET_ID}`;
+  const key = `${root}/site.zip`;
+  const replace = async (name: string) => {
+    const zip = writeZip(["a", name].map(path => ({ name: path + ".txt", data: new TextEncoder().encode(path) })));
+    await f.storage.put(key, new Response(new Uint8Array(zip)).body!, "application/zip", zip.length);
+    return zip.length;
+  };
+  const size = await replace("x");
+  const asset = f.metadata.assets.get(ASSET_ID)!;
+  const finalised = await finaliseArchive({storage: f.storage, archives: f.deps.archives}, { root, key, size, filename: "site.zip", archiveFormat: "zip" });
+  Object.assign(asset, finalised, { size, createdAt: Date.now(), storeEtag: (await f.storage.head(key))!.etag, archiveFormat: "zip", status: "extracting", fileCount: undefined });
+  expect(await replace("b")).toBe(size);
+  const manifest = ["a.txt", "b.txt"].map(path => JSON.stringify({ path, size: 1, contentType: "text/plain" }) + "\n").join("");
+  await f.storage.put(`${root}/_archive/_manifest.jsonl`, new Response(manifest).body!, "application/x-ndjson", manifest.length);
+  await withSync(f, async (dir, sync) => {
+    writeFileSync(join(dir, "b.txt"), "b");
+    await sync();
+    expect(readdirSync(dir).sort()).toEqual(["a.txt", "b.txt"]);
+    const res = await f.app.request(`/api/v1/assets/${ASSET_ID}/files?prefix=b`, { headers: f.auth });
+    expect(JSON.parse(await res.text()).path).toBe("b.txt");
+    expect(await (await f.app.request(`/files/${ASSET_ID}/b.txt`, { headers: f.auth })).text()).toBe("b");
+  });
+});
