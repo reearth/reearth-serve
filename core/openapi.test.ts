@@ -4,11 +4,17 @@ import { z } from "zod";
 import { createApp } from "./app";
 import { schemaRef } from "./openapi";
 import { docOnlyDeps } from "./openapi.testing";
-import { assetMetadataSchema, ERROR_CODES } from "../shared/api";
+import { ACTOR_TYPES } from "./event/model";
+import { assetMetadataSchema, certificateStatusSchema, ERROR_CODES, responseEnum, roleSchema } from "../shared/api";
 
 test("schemaRef points at a named component and rejects an unnamed schema", () => {
   expect(schemaRef(assetMetadataSchema)).toEqual({ $ref: "#/components/schemas/Asset" });
   expect(() => schemaRef(z.string())).toThrow(/component\(\)/);
+});
+
+test("a response enum cannot reuse its request component name", () => {
+  expect(() => responseEnum(roleSchema)).toThrow(/distinct/);
+  expect(() => responseEnum(roleSchema, "Role")).toThrow(/distinct/);
 });
 
 // External clients generate code from /api/v1/doc (oapi-codegen, for
@@ -17,6 +23,7 @@ describe("OpenAPI document", () => {
   type Parameter = { $ref?: string; name: string; in: string; required?: boolean; schema?: unknown };
   type Operation = {
     parameters?: Parameter[];
+    requestBody?: unknown;
     responses: Record<string, unknown>;
     security?: unknown[];
   };
@@ -177,6 +184,97 @@ describe("OpenAPI document", () => {
     expect(repeated).toEqual([]);
   });
 
+  const sharedEnums = [
+    "AssetAccess", "Role", "SiteHostKind", "CompatStripRule", "CompatObjectAccess", "CompatProtocol",
+    "EventType", "WebhookDeliveryStatus",
+  ];
+
+  test("response lists allow new values and request lists stay closed", async () => {
+    const spec = await loadSpec();
+    const components = spec.components as Record<string, Record<string, unknown>>;
+    const seen = { request: new Set<object>(), response: new Set<object>() };
+    const constants: Record<string, unknown> = {};
+    const open: string[] = [];
+    const closed: string[] = [];
+    function walk(node: unknown, at: string, side: keyof typeof seen) {
+      if (!node || typeof node !== "object" || seen[side].has(node)) return;
+      seen[side].add(node);
+      if ("$ref" in node && typeof node.$ref === "string") {
+        const [, , group, name] = node.$ref.split("/");
+        walk(components[group][name], name, side);
+      }
+      if (side === "request") {
+        expect(node, at).not.toHaveProperty("x-extensible-enum");
+        if ("enum" in node) closed.push(at);
+      } else {
+        expect(node, at).not.toHaveProperty("enum");
+        if ("const" in node) constants[at] = node.const;
+        if ("x-extensible-enum" in node) {
+          open.push(at);
+          expect(node, at).toMatchObject({ type: "string", "x-extensible-enum": expect.arrayContaining([expect.any(String)]) });
+          expect(node, at).not.toHaveProperty("x-enum-varnames");
+        }
+      }
+      for (const [key, child] of Object.entries(node)) {
+        walk(child, at + "." + key, side);
+      }
+    }
+    for (const [path, methods] of Object.entries(spec.paths)) {
+      for (const [method, op] of Object.entries(methods)) {
+        const at = method + " " + path;
+        walk(method === "parameters" ? op : op.parameters, at, "request");
+        walk(op.requestBody, at, "request");
+        walk(op.responses, at, "response");
+      }
+    }
+    walk(components.parameters, "parameters", "request");
+    walk(components.requestBodies, "requestBodies", "request");
+    walk(components.responses, "responses", "response");
+    expect(closed).toEqual(expect.arrayContaining([
+      ...sharedEnums, "UploadEncoding", "ContentEncoding", "XSkipExtraction",
+    ]));
+    expect(open).toEqual(expect.arrayContaining([
+      ...sharedEnums.map((name) => name + "Value"),
+      "ArchiveFormat", "AssetStatus", "AssetType", "ErrorCode", "FailureClass", "Integrity", "JobType", "ProblemCode",
+      "ThumbnailSize", "WebhookDeliveryError", "WebhookDeliveryKind", "WebhookDisabledReason", "Container.anyOf.1.properties.format",
+      "Container.anyOf.2.properties.skipped", "Event.properties.type", "Event.properties.actor.properties.type",
+      "Job.properties.status", "SiteHost.properties.certificateStatus.anyOf.0",
+    ]));
+    expect(constants).toEqual({
+      "CompatKeyFile.properties.type": "service_account",
+      "PresignedUploadSession.properties.method": "PUT",
+      "SiteHostResponse.properties.verification.properties.type": "TXT",
+      "SiteHostVerificationFailed.properties.verification.properties.type": "TXT",
+      "TenancyUnavailable.headers.Retry-After.schema": 5,
+    });
+  });
+
+  test("event order, replay status and credential role stay closed in requests", async () => {
+    const spec = await loadSpec();
+    const params = paramsOf(spec, spec.paths["/api/v1/projects/{id}/events"].get);
+    expect(params.find((p) => p.in === "query" && p.name === "order")?.schema).toEqual({
+      type: "string", enum: ["asc", "desc"],
+    });
+    const { schemas } = spec.components;
+    expect(schemas.ReplayWebhookRequest).toHaveProperty("properties.filter.properties.status", {
+      type: "string", const: "failed", "x-enum-varnames": ["ReplayWebhookRequestFilterStatusFailed"],
+    });
+    expect(schemas.IssueCompatCredentialRequest).toHaveProperty("properties.role", { $ref: "#/components/schemas/Role" });
+  });
+
+  test("shared response lists advertise the same values as their request enums", async () => {
+    const { schemas } = (await loadSpec()).components;
+    for (const name of sharedEnums) {
+      const request = schemas[name] as { enum: string[] };
+      expect(request, name).toHaveProperty("x-enum-varnames");
+      expect(schemas[name + "Value"], name).toMatchObject({ "x-extensible-enum": request.enum });
+    }
+    expect(schemas.Event).toHaveProperty("properties.actor.properties.type.x-extensible-enum", ACTOR_TYPES);
+    expect(schemas.SiteHost).toHaveProperty("properties.certificateStatus.anyOf.0.x-extensible-enum", certificateStatusSchema.options);
+    expect(schemas.Job).toMatchObject({ properties: { status: { "x-extensible-enum": ["pending", "running", "completed", "failed"] } } });
+    expect(schemas.Event).toMatchObject({ properties: { type: { "x-extensible-enum": (schemas.EventType as { enum: string[] }).enum } } });
+  });
+
   test("JSON requests close every object except userMeta, avoid object unions and leave responses open", async () => {
     type Schema = {
       $ref?: string; type?: string | string[]; properties?: Record<string, Schema>; items?: Schema;
@@ -311,13 +409,13 @@ describe("OpenAPI document", () => {
   });
 
   test("publishes the error codes and the stated upload encoding", async () => {
-    const spec = await loadSpec() as unknown as { components: { schemas: Record<string, { properties?: Record<string, unknown>; enum?: string[] }> } };
+    const spec = await loadSpec() as unknown as { components: { schemas: Record<string, { properties?: Record<string, unknown>; enum?: string[]; "x-extensible-enum"?: string[] }> } };
     expect(spec.components.schemas.Error.properties).toHaveProperty("code");
     const types = spec.components.schemas.EventType.enum;
     expect(types).toEqual(expect.arrayContaining(["asset.access_changed", "asset.active_version_changed"]));
     expect(types).not.toContain("asset.access.changed");
     expect(types).not.toContain("asset.active_version.changed");
-    expect(spec.components.schemas.ErrorCode.enum).toEqual(["checksum_mismatch", "upload_under_verification", "verification_stopped", "blob_unavailable"]);
+    expect(spec.components.schemas.ErrorCode["x-extensible-enum"]).toEqual(["checksum_mismatch", "upload_under_verification", "verification_stopped", "blob_unavailable"]);
     expect(spec.components.schemas.CreateUploadSessionRequest.properties).toHaveProperty("contentEncoding");
     expect(spec.components.schemas.UploadEncoding.enum).toEqual(["gzip", "identity"]);
     expect(spec.components.schemas.FileEntry.properties).toHaveProperty("sha256");
@@ -411,7 +509,8 @@ test("only REST errors use Problem, with an open list of codes", async () => {
   expect(verification.required).toEqual(expect.arrayContaining(problem.required));
   expect(verification.properties).toMatchObject(problem.properties);
   expect(problem.required.sort()).toEqual(["code", "detail", "status", "title"]);
-  expect(problem.properties.code).toMatchObject({ type: "string" });
+  expect(problem.properties.code).toEqual({ $ref: "#/components/schemas/ProblemCode" });
+  expect(spec.components.schemas.ProblemCode).toMatchObject({ type: "string", "x-extensible-enum": Object.keys(ERROR_CODES) });
   expect(problem.properties.code).not.toHaveProperty("enum");
   for (const [path, item] of Object.entries(spec.paths)) {
     for (const operation of Object.values(item)) {

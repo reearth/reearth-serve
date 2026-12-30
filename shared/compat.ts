@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { component, enumComponent, roleSchema } from "./api";
+import { component, enumComponent, responseEnum, roleSchema, roleValueSchema } from "./api";
 
 export const compatStripRuleSchema = enumComponent("CompatStripRule", z.enum(["none", "skip-top"]));
 
@@ -10,7 +10,7 @@ export const compatMountRuleSchema = component("CompatMountRule", z.object({
     message: "prefix must be empty, or end in '/' and not start with it",
   }),
   depth: z.number().int().min(1).max(8),
-  strip: compatStripRuleSchema,
+  strip: responseEnum(compatStripRuleSchema, "CompatStripRuleValue"),
 }).describe(mountDescription));
 
 export const compatObjectAccessSchema = enumComponent("CompatObjectAccess", z.enum(["public", "restricted"]).describe(
@@ -27,13 +27,15 @@ export const compatBucketSchema = component("CompatBucket", z.object({
   projectId: z.string(),
   mount: compatMountRuleSchema.nullable(),
   createdAt: z.number(),
-  defaultObjectAccess: compatObjectAccessSchema,
+  defaultObjectAccess: responseEnum(compatObjectAccessSchema, "CompatObjectAccessValue"),
   upstream: z.string().nullable().describe("The operator's upstream profile that is read for a key this bucket has nothing under."),
 }));
 
 const upstreamNameSchema = z.string().min(1).max(63).describe("An upstream profile the operator set up for this project (`COMPAT_UPSTREAMS`).");
 
-const createCompatMountRuleSchema = component("CreateCompatMountRule", compatMountRuleSchema.strict().describe(mountDescription));
+const createCompatMountRuleSchema = component("CreateCompatMountRule",
+  compatMountRuleSchema.extend({ strip: compatStripRuleSchema }).strict().describe(mountDescription),
+);
 
 export const createCompatBucketBodySchema = component("CreateCompatBucketRequest", z.strictObject({
   name: z.string().describe("GCS bucket name rules: 3 to 63 lowercase letters, digits, '-', '_' and '.'. Unique across the server."),
@@ -96,8 +98,8 @@ export const compatCredentialSchema = component("CompatCredential", z.object({
   id: z.string(),
   projectId: z.string(),
   bucket: z.string(),
-  role: roleSchema,
-  protocol: compatProtocolSchema,
+  role: roleValueSchema,
+  protocol: responseEnum(compatProtocolSchema, "CompatProtocolValue"),
   clientEmail: z.string().nullable().describe("The service account of a `gcs` credential; null for an `s3` one."),
   label: z.string().nullable(),
   createdBy: z.string(),
