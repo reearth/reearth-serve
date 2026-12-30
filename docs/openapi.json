@@ -4805,7 +4805,7 @@
             }
           },
           "400": {
-            "description": "Invalid or reserved name, or the asset is not an archive in a project. Invalid field, header or parameter (`invalid_request`). Malformed JSON (`invalid_json`). The request body ended early (`body_incomplete`).",
+            "description": "Name invalid (`name_invalid`) or reserved (`name_reserved`), or the asset is not an archive (`asset_not_archive`) or has no project (`asset_without_project`). Invalid field, header or parameter (`invalid_request`). Malformed JSON (`invalid_json`). The request body ended early (`body_incomplete`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4945,7 +4945,7 @@
             }
           },
           "400": {
-            "description": "Neither field was given, or previews were asked for on a custom domain. Invalid field, header or parameter (`invalid_request`). Malformed JSON (`invalid_json`). The request body ended early (`body_incomplete`).",
+            "description": "Neither field was given, or previews were asked for on a custom domain (`previews_unavailable`). Invalid field, header or parameter (`invalid_request`). Malformed JSON (`invalid_json`). The request body ended early (`body_incomplete`).",
             "content": {
               "application/problem+json": {
                 "schema": {
