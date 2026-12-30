@@ -1,6 +1,7 @@
 import type { Hono } from "hono";
 import { generateSpecs, resolver, type DescribeRouteOptions, type GenerateSpecOptions } from "hono-openapi";
 import type { z } from "zod";
+import { declareMiddlewareErrors, publishedTexts } from "./openapi-middleware";
 import type { AppEnv } from "./types";
 import { ERROR_CODES, problemSchema, contentEncodingHeaderSchema, openApiComponentSchemas, skipExtractionHeaderSchema } from "../shared/api";
 import { compatBucketParamSchema } from "../shared/compat";
@@ -70,7 +71,7 @@ export const contentLengthHeaderParam: ParameterSpec = {
   name: "Content-Length",
   in: "header",
   required: true,
-  schema: { type: "integer" },
+  schema: { type: "integer", format: "int64" },
   description: "File size in bytes. 0 (or no body) only with `X-Content-SHA256`, which must then be the SHA-256 of zero bytes (an empty file); any other hash answers 422. With `Content-Encoding: gzip` it answers 400, because an empty body is not gzip data.",
 };
 
@@ -79,14 +80,14 @@ export const contentEncodingHeaderParam: ParameterSpec = {
   in: "header",
   required: false,
   schema: schemaRef(contentEncodingHeaderSchema),
-  description: "Set to 'gzip' for pre-compressed uploads",
+  description: "Only `gzip` is supported. Omit this header for uncompressed bytes. Clients must not send other values.",
 };
 
 export const originalSizeHeaderParam: ParameterSpec = {
   name: "X-Original-Size",
   in: "header",
   required: false,
-  schema: { type: "integer" },
+  schema: { type: "integer", format: "int64", maximum: Number.MAX_SAFE_INTEGER },
   description: "Original uncompressed size (when Content-Encoding: gzip). Without it, or when gzip cannot hold that much in the uploaded bytes, a Range request for the file is answered with the whole file",
 };
 
@@ -131,9 +132,8 @@ export const uploadCapacityDescription =
 // routes keep writing `idParamSchema` validators and `jsonError("…")`.
 
 /**
- * `components.responses`, by name → description. Each is a `jsonError` with
- * that description. A response used by more than one operation belongs here
- * (core/openapi.test.ts enforces it); reword one instead if it differs.
+ * Shared responses are keyed by component name. Each route uses `jsonError`
+ * with the matching description.
  */
 const sharedErrorResponses = {
   BadRequest: "Bad request",
@@ -170,6 +170,7 @@ const OPENAPI_DOCUMENTATION: GenerateSpecOptions["documentation"] = {
     title: "Serve API",
     version: "1.0.0",
     description: "Spatial Data Delivery API. Except for health and documentation, /api/v1 rejects unknown query parameters and rejects If-Match and Idempotency-Key on writes with 400 invalid_request. " +
+      "Response fields marked with x-extensible-enum can gain new values, so clients must accept values they do not recognize. " +
       "For lists other than events, pass each returned cursor with the same filters until a response omits it. " +
       "Follow this rule even for lists that fit on one page today. Rows added or deleted between requests may appear or be missing.",
   },
@@ -189,8 +190,8 @@ const OPENAPI_DOCUMENTATION: GenerateSpecOptions["documentation"] = {
     // `schemas`, `parameters`, and `responses` are added per generation in
     // buildSpec().
     // Read by authMiddleware / sessionMiddleware on every non-internal
-    // route. Both are optional: no credentials means demo mode, so `{}` is
-    // listed too. Routes that ignore credentials override with `security: []`.
+    // route. Asset and job routes allow anonymous sessions. Operations
+    // requiring sign-in override the default, as do health and file delivery.
     securitySchemes: {
       bearerAuth: {
         type: "http",
@@ -240,7 +241,6 @@ export async function buildSpec(app: Hono<AppEnv>): ReturnType<typeof generateSp
     Object.assign(schemas, components?.schemas);
   }
   const parameters = await sharedParameters();
-  const responses = sharedResponses();
 
   // Fresh objects each time: generateSpecs merges route components into
   // `documentation.components` in place.
@@ -251,13 +251,14 @@ export async function buildSpec(app: Hono<AppEnv>): ReturnType<typeof generateSp
       ...components,
       schemas: { ...components.schemas, ...schemas },
       parameters: { ...components.parameters, ...parameters },
-      responses: { ...components.responses, ...responses },
+      responses: { ...components.responses, ...sharedResponses({ ...sharedErrorResponses, ...publishedTexts }) },
     },
   } as GenerateSpecOptions["documentation"];
 
   const spec = await generateSpecs(app, { documentation });
   refShared(spec, "parameters", parameters);
-  refShared(spec, "responses", responses);
+  refShared(spec, "responses", sharedResponses(sharedErrorResponses));
+  declareMiddlewareErrors(spec);
   return Object.assign(spec, { "x-error-codes": ERROR_CODES });
 }
 
@@ -295,10 +296,10 @@ async function sharedParameters(): Promise<Record<string, Parameter>> {
 }
 
 /** `components.responses`, in the shape hono-openapi emits `jsonError()` in. */
-function sharedResponses(): Record<string, unknown> {
+function sharedResponses(texts: Record<string, string>): Record<string, unknown> {
   const content = { "application/problem+json": { schema: schemaRef(problemSchema) } };
   return Object.fromEntries(
-    Object.entries(sharedErrorResponses).map(([name, description]) => [name, { description, content }]),
+    Object.entries(texts).map(([name, description]) => [name, { description, content }]),
   );
 }
 

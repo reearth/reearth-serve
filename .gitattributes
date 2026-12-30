@@ -1,2 +1,3 @@
 adapters/cloudflare/migrations/* text eol=lf
 adapters/sql/migrations/* text eol=lf
+e2e/compatibility.ndjson text eol=lf

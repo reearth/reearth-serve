@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ACTOR_TYPES, EVENT_TYPES } from "../core/event/model";
 import { component } from "./api";
 
 export const EVENTS_DEFAULT_LIMIT = 50;
@@ -8,12 +9,12 @@ export const LATEST_CURSOR = "latest";
 
 export const eventSchema = component("Event", z.object({
   id: z.string(),
-  type: z.string().describe("Such as `asset.version.created`. New types can be added."),
-  schemaVersion: z.number().int().describe("Fields can be added within a version. Removing or changing one takes a new version."),
+  type: z.string().meta({ "x-extensible-enum": EVENT_TYPES }).describe("Such as `asset.version.created`. New types can be added."),
+  schemaVersion: z.number().int().meta({ minimum: undefined, maximum: undefined }).describe("Fields can be added within a version. Removing or changing one takes a new version."),
   timestamp: z.string().describe("ISO 8601, in UTC."),
   projectId: z.string(),
   actor: z.object({
-    type: z.string().describe("`user`, `service` or `system`."),
+    type: z.string().meta({ "x-extensible-enum": ACTOR_TYPES }),
     id: z.string().nullable().describe("For a user, a random ID used only in this project's events. Null for the system."),
     userId: z.string().optional().describe("The user behind `id`. Absent once that person was erased."),
   }),

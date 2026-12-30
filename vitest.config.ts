@@ -58,6 +58,7 @@ export default defineConfig({
       {
         test: {
           name: "e2e",
+          setupFiles: ["e2e/answers.setup.ts"],
           env,
           include: ["e2e/**/*.test.ts"],
           exclude: ["e2e/directory*.test.ts"],
@@ -69,6 +70,7 @@ export default defineConfig({
         test: {
           // Needs a directory and its fixture file, so it fails without one instead of skipping.
           name: "directory",
+          setupFiles: ["e2e/answers.setup.ts"],
           env,
           include: ["e2e/directory*.test.ts"],
           testTimeout: 15000,

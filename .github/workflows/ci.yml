@@ -179,8 +179,14 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      # The compatibility suites drive the Go storage clients (e2e/compat-gcs, e2e/compat-s3).
+      - uses: actions/setup-go@v5.6.0
+        with:
+          go-version-file: e2e/compat-gcs/go.mod
+          cache-dependency-path: e2e/compat-*/go.sum
       - run: npm ci
       - run: npm run test:libsql
+      - run: bash scripts/test-libsql.sh -- npm run test:e2e:node
 
   e2e-accounts:
     name: E2E / accounts policy contract
@@ -374,11 +380,35 @@ jobs:
         if: failure()
         run: echo 'OpenAPI comparison failed. See the job log.' >> "$GITHUB_STEP_SUMMARY"
 
+  compatibility:
+    name: Preserve compatibility cases
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@v2.22.3
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: 22
+      - name: Compare saved cases with main
+        env:
+          BASE: ${{ github.event_name == 'push' && github.event.before || 'refs/heads/main' }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE"
+          node --experimental-strip-types scripts/compatibility.ts FETCH_HEAD
+
   # Single required status check for branch rules. It aggregates the required jobs
   # above so the ruleset can require "CI" instead of tracking job names.
   ci:
     name: CI
-    needs: [check, build, e2e-node, e2e-workers, e2e-directory, s3-storage, libsql, e2e-accounts, container-archive-extractor, container-thumbnail, migrations]
+    needs: [check, build, e2e-node, e2e-workers, e2e-directory, s3-storage, libsql, e2e-accounts, container-archive-extractor, container-thumbnail, migrations, compatibility]
     # Runs when a job above failed too: GitHub counts a skipped check as passed.
     # After a cancel it reports "cancelled", which does not pass. With always()
     # it would still run, and the newer run would wait for it.
