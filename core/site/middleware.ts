@@ -34,8 +34,7 @@ import { originPath } from "./location";
  *     one version. Both forms are `noindex`.
  * - `disabled` — the name is claimed and held but its owner has taken the site
  *   down (B3): `503`, because "exists, not serving" is the true answer.
- * - `gone` — the name is held by a released row inside its cooldown (B3): the
- *   site is gone, and saying so is not the same as saying the name is free.
+ * - `gone` means a released host answers `410` (B3).
  *
  * A `null` resolution is the fourth case (miss) and stays outside the union so
  * a resolver can express it without constructing anything.
@@ -299,10 +298,9 @@ async function rewriteRequest(
 /**
  * The released-name page (ADR-013 B3).
  *
- * `410`, not `404`: for the 30 days of the cooldown the name is still held, so
- * "gone" is the true answer and it does not invite a claim. `no-store` because
- * the page can turn back into a site once the cooldown is over,
- * and `noindex` so a search engine does not keep the tombstone.
+ * A 410 tells visitors a site was removed. A 404 would suggest the name
+ * was never claimed. Keep the removal page out of search results and caches
+ * because the project can publish again immediately.
  */
 export function goneResponse(): Response {
   return new Response(GONE_PAGE, {

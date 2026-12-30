@@ -32,10 +32,7 @@ export async function deleteAsset(
   // is queued before any object is touched, so a failure below can no longer
   // orphan the bytes or skip the decrements. The names are released (ADR-013
   // B3: "asset deletion releases, it does not cascade") in that same write, so
-  // a failed delete leaves them serving the asset that is still there
-  // (compliance#258 REL-11). Released rows live out their 30-day cooldown
-  // answering 410, which closes the subdomain-takeover window a cascading
-  // delete would reopen.
+  // a failed delete leaves them serving the asset that is still there.
   const prefix = `assets/${asset.id}/`;
   const queuedAt = Date.now();
   const { releasedSiteHosts } = await writes.deleteAsset({

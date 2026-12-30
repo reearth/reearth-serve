@@ -1,4 +1,5 @@
 import type { AssetField, EndpointField, VersionField } from "../../core/event/model";
+import type { SiteHostClaim } from "../../core/site/repository";
 import type { SqlValue } from "../../core/sql/port";
 import { EVENT_CONTENT_TYPES } from "./event-content-types";
 import type { EventDraft } from "./events";
@@ -112,7 +113,8 @@ export function versionDeleted(versionId: string): EventDraft {
 
 const host = { projectId: "h.project_id", assetId: "h.asset_id" };
 const HOST_REF = "'assetId', h.asset_id, 'kind', h.kind";
-const FROM_HOST = "FROM site_hosts h WHERE h.hostname = ?1 AND h.asset_id = ?2 AND h.released_at IS NULL";
+export const ACTIVE_SITE_HOST = "h.hostname = ?1 AND h.asset_id = ?2 AND h.created_at = ?3 AND h.released_at IS NULL";
+const FROM_HOST = `FROM site_hosts h WHERE ${ACTIVE_SITE_HOST}`;
 
 type ClaimSource = Pick<EventDraft, "from" | "args">;
 
@@ -139,16 +141,16 @@ const HOST_CHANGES: Record<HostChange, string> = {
   "site_host.released": "1 = 1",
 };
 
-export function siteHostChanged(type: HostChange, hostname: string, assetId: string): EventDraft {
-  return { ...host, type, data: `json_object(${HOST_REF})`, from: `${FROM_HOST} AND ${HOST_CHANGES[type]}`, args: [hostname, assetId] };
+export function siteHostChanged(type: HostChange, { hostname, assetId, createdAt }: SiteHostClaim): EventDraft {
+  return { ...host, type, data: `json_object(${HOST_REF})`, from: `${FROM_HOST} AND ${HOST_CHANGES[type]}`, args: [hostname, assetId, createdAt] };
 }
 
 /** Before the update. Setting previews again on a host from before version 0 adds the original to them, which is a change too. */
-export function siteHostPreviewsChanged(hostname: string, assetId: string, previews: boolean): EventDraft {
+export function siteHostPreviewsChanged({ hostname, assetId, createdAt }: SiteHostClaim, previews: boolean): EventDraft {
   return {
     ...host, type: "site_host.previews_changed",
-    data: `json_object(${HOST_REF}, 'previews', json(CASE ?3 WHEN 1 THEN 'true' ELSE 'false' END))`,
-    from: `${FROM_HOST} AND (h.previews <> ?3 OR h.previews_original <> ?3)`, args: [hostname, assetId, previews ? 1 : 0],
+    data: `json_object(${HOST_REF}, 'previews', json(CASE ?4 WHEN 1 THEN 'true' ELSE 'false' END))`,
+    from: `${FROM_HOST} AND (h.previews <> ?4 OR h.previews_original <> ?4)`, args: [hostname, assetId, createdAt, previews ? 1 : 0],
   };
 }
 

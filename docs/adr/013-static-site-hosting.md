@@ -333,7 +333,7 @@ are the same table, so one resolver serves both.
 | `disabled_at` | non-null ⇒ the name is held but not serving (B3) |
 | `previews` | boolean; whether `v{n}--` / `latest--` hosts resolve (B4). Default `false`. |
 | `previews_original` | boolean; whether those hosts may show version 0 (ADR-005). Set with `previews`, and `false` on rows from before it. |
-| `released_at` | set instead of deleting; starts the cooldown (B3) |
+| `released_at` | time the asset stopped holding the host (B3) |
 | `created_at`, `created_by` | audit |
 
 **Validation** at creation:
@@ -355,14 +355,27 @@ are the same table, so one resolver serves both.
   removes the obvious phishing shapes. `latest` is reserved because B4
   gives it meaning; `v` followed by digits is rejected for the same
   reason.
-- **Unique** across the table, including released rows inside their
-  cooldown.
+- **Unique** across the table. A released subdomain belongs to the same
+  project indefinitely, even after project deletion.
 
 **Who may.** Project `editor` or above on the asset's project — the same
 rule as `asset update`. **Only project assets**: demo-mode assets expire in
 an hour and must not hold names. Each project can hold 20 active names, including disabled
 names. Serve checks the limit before a DNS lookup and again in the statement
 that stores the claim.
+
+**Released names.** Claiming a new subdomain requires fewer than 100
+released subdomains and fewer than 20 active hosts. Custom domains count
+only toward the active limit. Serve counts both groups in one query and
+checks both limits again in the write. A project can always release names
+and delete assets.
+
+A project can hold at most **119 subdomains**. With 99 released and 19
+active, the last new claim brings the active count to 20. Reclaiming a
+subdomain lowers the released count by one and raises the active count
+by one. Releasing it does the reverse. Neither changes the total. At 119
+an operator must free at least one released subdomain before the project
+can bring both counts below their limits.
 
 **Several names per asset** are allowed (a short one and a formal one); one
 asset per name is enforced by the primary key. Names point at assets, never
@@ -397,27 +410,29 @@ addressed through it.
 ### B3. Publish state: enabled, disabled, released (implemented)
 
 A named site has three states. Claiming a name publishes it; the other two
-are the answers to "take it down for a while" and "give the name up".
+are ways to pause the site or detach the name from its asset.
 
 | State | Row | Response on the host | Name held? |
 |-------|-----|----------------------|------------|
 | **enabled** | `disabled_at` null | the site | yes |
 | **disabled** | `disabled_at` set | `503`, a plain page "This site is temporarily unavailable", `Cache-Control: no-store`, `X-Robots-Tag: noindex` | yes |
-| **released** | `released_at` set | `410`, a plain page "This site has moved or been removed", for 30 days; then the row is purged by the cleanup cron and the name is free | for 30 days |
+| **released** | `released_at` set | `410`, "This site has moved or been removed" | indefinitely for a subdomain, 30 days for a verified custom domain. An unverified domain answers `404` and is free immediately. |
 
 - **Disabled is `503`, not `404`.** A `404` would read as "this name is
   unclaimed"; `503` says "exists, not serving", which is true and does
   not invite a claim.
-- **Release is not delete.** The 30-day cooldown closes the classic
-  subdomain-takeover path where a stale link on the city's website starts
-  serving someone else's content the day after the name is dropped.
-- **Renaming is claim-new then release-old.** The old name `410`s rather
-  than redirecting: a redirect from a name the project no longer controls
-  is exactly the thing being prevented (Alternative I).
-- **Asset deletion releases, it does not cascade.** Deleting an asset sets
-  `released_at` on each of its names and nulls `asset_id`; the rows live
-  out their cooldown and are purged with it. A plain `ON DELETE CASCADE`
-  would reopen the takeover window the cooldown exists to close.
+- **Release keeps the subdomain with the project.** An editor can claim it
+  again immediately for any archive in the same project, subject to B2.
+  The claim sets a new creator and creation time, enables the site and
+  turns previews off. The log shows the release followed by the new claim.
+  The site normally serves immediately. A lookup already in progress can
+  cache the earlier `410` again for up to 60 seconds.
+- **Renaming** means claiming the new name and releasing the old one.
+  The old host answers `410` without redirecting (Alternative I).
+- Deleting the asset releases its names. Deleting the project leaves its
+  subdomains held.
+- **Rollout.** Deploy this version everywhere before issuing the first
+  name. Older servers and cleanup jobs can still remove released rows.
 - **Whole-asset switch.** Disabling every name of an asset at once is a
   loop over its rows in the CLI (`asset host disable <id> --all`); there is
   no separate asset-level flag, so there is one source of truth.
@@ -430,34 +445,31 @@ states: they are capability URLs and stay reachable while the asset exists.
 - All three states are implemented. `DELETE …/hosts/:hostname` sets
   `released_at`, nulls `asset_id` and drops the cache entry; `PATCH
   …/hosts/:hostname {disabled}` sets or clears `disabled_at` and drops the
-  same key, so the switch takes effect on the next request rather than when
-  the 60 s resolution cache expires.
+  same key. An update or release checks the hostname, asset and creation
+  time it read. Its events use the same check. A replacement claim uses
+  the later of the current time and one millisecond after the previous
+  creation time, even if the clock moves backwards.
 - **The disabled page also carries `Retry-After: 3600`**, which the table
   above does not list. `no-store` keeps the outage out of caches and
   `noindex` out of indexes, but neither tells a crawler when to come back;
   an hour is long enough to stop it hammering a host whose owner has
   deliberately taken it down.
-- **A released name cannot be disabled or enabled: `409 name_released`.** It has no asset
-  and is living out its cooldown, so the state change would be one nobody
-  could observe — and answering `404` would say the name is free, which is
-  the one thing release exists not to say. Ownership of a released row is
-  judged by its `project_id` (its `asset_id` is null); a released row
+- A released name has no asset to update. A patch from the same project
+  returns `409 name_released`. A released row
   belonging to another project is still a `404`, so the endpoint never
   confirms a name the caller cannot act on.
 - **Disable outranks nothing; release outranks disable.** The resolver
   checks `released_at` first, so a name that was disabled and then released
   answers `410`, not `503`.
-- The cleanup cron purges released rows past the cooldown
-  (`purgeReleasedSiteHosts`, 100 per tick). A claim that arrives after the
-  cooldown has run out but before the cron sweeps replaces the released
-  row in the same statement that stores the new claim.
+- Cleanup purges only custom domains released more than 30 days ago,
+  up to 100 per tick. A claim can replace an eligible row before cleanup.
+  The same statement checks the row's kind and owner before replacing a
+  released subdomain. It can only become a subdomain of the same project.
 - **Asset deletion releases.** The asset's names are released by one
   `UPDATE … RETURNING`, so a concurrent claim cannot slip between a read and
   a write, and that statement runs inside `AtomicWrites.deleteAsset`'s
-  batch with the row deletes. The first cut released them in a write of its
-  own before the batch: a batch that then failed left the asset alive and
-  its names answering 410, unrecoverable for 30 days (compliance#258
-  REL-11). The cache drops and the certificate deprovisioning of verified
+  batch with the row deletes. A failed deletion leaves the site serving.
+  Cache drops and certificate releases for verified
   custom domains run only after the batch commits. Expiry removes an asset through
   the same batch, so it releases the names too, and the certificate retry in
   the same cron tick gives up their certificates.
@@ -465,8 +477,7 @@ states: they are capability URLs and stay reachable while the asset exists.
   the same statement. If a different claim holds the name at that point,
   Serve returns 409 `name_taken`. Otherwise a missing asset returns
   404 `asset_not_found`. Either refusal leaves the current row unchanged.
-- Releasing frees a slot against the per-project quota immediately, even
-  though the row is still held.
+- Releasing frees an active slot immediately.
 
 ### B4. Preview hosts: `v{n}--name` and `latest--name` (implemented)
 
@@ -558,8 +569,9 @@ The `custom` kind of `site_hosts`. Differences from `subdomain`:
 - **No previews.** `v{n}--` has no meaning on a customer's domain; use the
   subdomain form.
 
-Resolution, publish state, quota, the release cooldown of a verified
-domain, API and CLI are shared with B2 and B3.
+Custom domains share the active quota, API and CLI with subdomains.
+After release, a verified domain answers `410` and waits 30 days before
+any project, including the same project, can register it again.
 
 **Implementation notes.**
 
@@ -694,20 +706,33 @@ row.
 GET    /api/v1/assets/:id/hosts                      list hosts for the asset
 POST   /api/v1/assets/:id/hosts   {hostname, kind}   claim (subdomain) / register (custom)
 PATCH  /api/v1/assets/:id/hosts/:hostname            {disabled, previews}
-DELETE /api/v1/assets/:id/hosts/:hostname            release (starts cooldown)
-GET    /api/v1/projects/:id/hosts                    list across the project
+DELETE /api/v1/assets/:id/hosts/:hostname            release
+GET    /api/v1/projects/:id/hosts                    active hosts by default
+GET    /api/v1/projects/:id/hosts?released=true      released hosts still held
 ```
 
 For both kinds of host, a claim returns `400` for `name_invalid` or
-`name_reserved`. A conflict returns `409` with `name_taken`, `name_released`
-(the detail gives the end of the cooldown) or `limit_reached` (20 names
-per project).
+`name_reserved`. A conflict returns `409`. After name validation and the applicable
+limit checks, a subdomain held by another project gives `name_taken` with
+`name is taken`, even after release.
+Only a verified custom domain on cooldown gives `name_released` on a claim,
+with the end date. Both limits give `limit_reached`. The released-name
+error includes the current count and how to reduce it.
 
-**CLI.** `asset host add|remove <id> <name>`, `asset host list <id>`, `asset host
+The project list requires project read access. Omitting `released` or
+sending `false` lists active hosts. With `true`, the list shows released
+subdomains and verified custom domains still within 30 days of release,
+newest release first. Other values return `400`.
+
+**CLI.** `project hosts <id> --released` shows released names and release
+times. Add `--json` for the API response.
+
+`asset host add|remove <id> <name>`, `asset host list <id>`, `asset host
 disable|enable <id> <name>` or `<id> --all`, `asset host update <id> <name>
 --previews on|off`; `upload --site --name <slug>` claims in one step and
 prints the site URL. Errors are specific: `name is reserved`, `name is
-taken`, `name was recently released and is on cooldown until …`, `name
+taken`, `name was recently released and is on cooldown until …` for a
+verified custom domain, `name
 must be 3–50 lowercase letters, digits or hyphens and may not contain
 "--"`, and for a custom domain that another project claimed without
 verifying it, the TXT record to publish before claiming again (B5).
@@ -1361,10 +1386,9 @@ storage prefixes, job IDs and capability tokens; making them guessable and
 renamable touches every layer. A separate name → ID mapping keeps IDs
 opaque and lets one asset carry several names.
 
-**I. Redirect a released name to its successor.** Convenient for renames,
-harmful for takeover: whoever holds the old name's target after release
-would control where a still-published link lands. Released names `410` for
-the cooldown and then disappear.
+**I. Redirect a released name to its successor.** A rename does not establish
+a permanent link between the two sites. The old subdomain answers `410`
+until its project claims it again.
 
 **J. `404` for a disabled site.** Indistinguishable from an unclaimed name
 and an invitation to claim it. `503` says what is true.
@@ -1441,7 +1465,7 @@ case: tile viewers and data consumers rely on `404` for missing entries.
 - Site hosts need a registrable domain apart from the API's, or a Public
   Suffix List entry. A configuration that shares the API's domain fails at
   start.
-- Name governance (reserved list, cooldown, quota) is product surface that
+- Name governance (reserved list, retention, quota) is product surface that
   will need occasional human decisions (a disputed name). The event log
   gives those decisions a record.
 - ROADMAP Phase 1 now reflects what exists; Parts B and C are Phase 1.5.
@@ -1454,7 +1478,7 @@ case: tile viewers and data consumers rely on `404` for missing entries.
    code: the wildcard DNS record, the certificate and the Worker route on
    the zone, after which the variable is uncommented in `wrangler.toml`.
 2. ~~**B2, B3** named sites with publish state~~ — done: `site_hosts`
-   table, validation and reserved list, disable/enable, release cooldown,
+   table, validation and reserved list, disable/enable, release and reclaim,
    hosts API and `asset host` CLI. **B6** is done
    too, with its events (ADR-007).
 3. ~~**B4** preview hosts~~ — done: `v{n}--` / `latest--`, the per-name

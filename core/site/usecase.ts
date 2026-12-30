@@ -19,10 +19,10 @@ import {
 import type { DnsResolver } from "./dns";
 import type { CustomHostnameProvisioner } from "./provisioner";
 import { apexHost } from "./middleware";
-import { SITE_HOST_QUOTA, type SiteHost, type SiteHostKind, type SiteHostPatch, type SiteHostStore } from "./repository";
+import { claimTime, RELEASED_SUBDOMAIN_QUOTA, SITE_HOST_QUOTA, type SiteHost, type SiteHostKind, type SiteHostPatch, type SiteHostStore } from "./repository";
 
-/** How long a released name is held before it can be claimed again (B3). */
-export const RELEASE_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
+/** Waiting period for a released, verified custom domain (B5). */
+export const CUSTOM_DOMAIN_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
 
 /** How many TXT lookups a project gets per hostname and window (B5). */
 export const VERIFY_ATTEMPT_LIMIT = 10;
@@ -34,6 +34,9 @@ export const SITE_HOST_ERRORS = {
   archiveRequired: "names require an archive asset",
   quota: `project has reached its limit of ${SITE_HOST_QUOTA} site names`,
   released: "name has been released",
+  releasedLimit: (count: number) =>
+    `project holds ${count} released site names. A new name needs fewer than ${RELEASED_SUBDOMAIN_QUOTA} released and fewer than ${SITE_HOST_QUOTA} active. ` +
+    "Each reclaim moves one to active. Releasing moves one back. At 119 subdomains, an operator must free at least one.",
 } as const;
 
 type SiteHostResult = { ok: true; host: SiteHost } | Refusal;
@@ -81,9 +84,6 @@ export async function claimSiteHost(deps: SiteHostDeps, params: ClaimParams): Pr
   if (!deps.suffix) {
     return { ok: false, code: "site_hosts_unavailable", detail: SITE_HOST_ERRORS.notEnabled };
   }
-  // Demo assets expire in an hour and have no accountable owner; a name that
-  // outlives its asset by 29 days is exactly what the cooldown is for, and
-  // there would be no project to hold it (B2).
   if (!params.asset.projectId) {
     return { ok: false, code: "asset_without_project", detail: SITE_HOST_ERRORS.projectRequired };
   }
@@ -110,7 +110,8 @@ export async function claimSiteHost(deps: SiteHostDeps, params: ClaimParams): Pr
     hostname = `${check.name}${deps.suffix}`;
   }
 
-  if (await deps.hosts.countActiveByProject(params.asset.projectId) >= SITE_HOST_QUOTA) {
+  const counts = await deps.hosts.countByProject(params.asset.projectId);
+  if (counts.active >= SITE_HOST_QUOTA) {
     return { ok: false, code: "limit_reached", detail: SITE_HOST_ERRORS.quota };
   }
 
@@ -118,8 +119,12 @@ export async function claimSiteHost(deps: SiteHostDeps, params: ClaimParams): Pr
 
   const existing = await deps.hosts.find(hostname);
   if (existing) {
-    const held = await holdError(deps, existing, params.asset.projectId, token, now);
+    const held = await holdError(deps, existing, params.asset.projectId, kind, token, now);
     if (held) return held;
+  }
+
+  if (kind === "subdomain" && existing?.kind !== "subdomain" && counts.released >= RELEASED_SUBDOMAIN_QUOTA) {
+    return { ok: false, code: "limit_reached", detail: SITE_HOST_ERRORS.releasedLimit(counts.released) };
   }
 
   const host: SiteHost = {
@@ -136,10 +141,13 @@ export async function claimSiteHost(deps: SiteHostDeps, params: ClaimParams): Pr
     disabledAt: null,
     previews: false,
     releasedAt: null,
-    createdAt: now,
+    createdAt: claimTime(now, existing),
     createdBy: params.userId,
   };
   const result = await deps.hosts.insert(host, existing);
+  if (typeof result === "object") {
+    return { ok: false, code: "limit_reached", detail: SITE_HOST_ERRORS.releasedLimit(result.released) };
+  }
   if (result === "asset_not_found") return notFoundRefusal(result);
   if (result === "name_taken") return { ok: false, code: result, detail: NAME_ERRORS.taken };
   if (result === "limit_reached") return { ok: false, code: result, detail: SITE_HOST_ERRORS.quota };
@@ -160,11 +168,15 @@ export async function claimSiteHost(deps: SiteHostDeps, params: ClaimParams): Pr
  * released it has no cooldown.
  */
 async function holdError(
-  deps: SiteHostDeps, existing: SiteHost, projectId: string, token: string | null, now: number,
+  deps: SiteHostDeps, existing: SiteHost, projectId: string, kind: SiteHostKind, token: string | null, now: number,
 ): Promise<Refusal | null> {
   const unproven = existing.kind === "custom" && existing.verifiedAt === null;
   if (existing.releasedAt !== null) {
-    const until = existing.releasedAt + RELEASE_COOLDOWN_MS;
+    if (existing.kind === "subdomain") {
+      return kind === "subdomain" && existing.projectId === projectId
+        ? null : { ok: false, code: "name_taken", detail: NAME_ERRORS.taken };
+    }
+    const until = existing.releasedAt + CUSTOM_DOMAIN_COOLDOWN_MS;
     return unproven || now >= until ? null : { ok: false, code: "name_released", detail: cooldownError(until) };
   }
   if (!unproven || token === null || existing.projectId === projectId) {
@@ -195,9 +207,7 @@ export interface UpdateParams {
  * Change a claimed name's publish state (B3) or its preview flag (B4).
  *
  * Disabling holds the name and takes the site down (`503`); enabling puts it
- * back. A released row is not a candidate: it has no asset and is living out
- * its cooldown, so the answer is `409` rather than a state change nobody could
- * observe.
+ * back. A released name has no asset to update.
  */
 export async function updateSiteHost(deps: SiteHostDeps, params: UpdateParams): Promise<SiteHostResult> {
   const now = params.now ?? Date.now();
@@ -225,7 +235,7 @@ export async function updateSiteHost(deps: SiteHostDeps, params: UpdateParams): 
     ...(params.disabled !== undefined && { disabledAt: params.disabled ? now : null }),
     ...(params.previews !== undefined && { previews: params.previews }),
   };
-  if (!await deps.hosts.update(hostname, params.assetId, patch)) return notFoundRefusal("host_not_found");
+  if (!await deps.hosts.update(existing, patch)) return notFoundRefusal("host_not_found");
 
   // The resolver caches the row's state, disabled included, so the switch has
   // to reach the cache or the site would take up to a minute to go down.
@@ -245,9 +255,7 @@ export async function updateSiteHost(deps: SiteHostDeps, params: UpdateParams): 
 export type ReleaseResult = { ok: true } | Refusal;
 
 /**
- * Release a name (B3): the row survives with `released_at` set and no asset,
- * so the host answers 410 and nobody else can claim it for 30 days. A custom
- * domain that was never verified has no cooldown (B5).
+ * Release detaches the host from its asset. The project keeps its subdomains.
  */
 export async function releaseSiteHost(
   deps: SiteHostDeps,
@@ -263,14 +271,14 @@ export async function releaseSiteHost(
     return notFoundRefusal("host_not_found");
   }
 
-  if (!await deps.hosts.release(hostname, params.assetId, now)) {
+  if (!await deps.hosts.release(existing, now)) {
     return notFoundRefusal("host_not_found");
   }
   await dropCache(deps.cache, [hostname]);
   // B5: give the certificate up too. The name is released either way; a
   // deprovision that fails here is retried by the cleanup cron.
   if (existing.kind === "custom" && existing.verifiedAt !== null) {
-    await deprovision(deps, hostname);
+    await deprovision(deps, existing);
   }
 
   return { ok: true };
@@ -281,12 +289,11 @@ export async function releaseSiteHost(
  * is logged, not thrown: the row stays in `listCertificatesToRelease` and the
  * cleanup cron tries again.
  */
-async function deprovision(deps: SiteHostDeps, hostname: string): Promise<boolean> {
+async function deprovision(deps: SiteHostDeps, { hostname, createdAt }: SiteHost): Promise<boolean> {
   if (!deps.provisioner) return false;
   try {
     await deps.provisioner.deprovision(hostname);
-    await deps.hosts.markCertificateReleased(hostname);
-    return true;
+    return await deps.hosts.markCertificateReleased(hostname, createdAt);
   } catch (e) {
     console.warn(
       `Deprovisioning the certificate for ${hostname} failed; the cleanup cron will retry:`,
@@ -340,7 +347,7 @@ export async function verifySiteHost(deps: SiteHostDeps, params: VerifyParams): 
     // Verified first, so that a certificate is only ever requested for a row
     // that keeps the name.
     const pending = deps.provisioner ? "pending" : null;
-    if (!await deps.hosts.update(hostname, params.assetId, { verifiedAt, certificateStatus: pending })) {
+    if (!await deps.hosts.update(existing, { verifiedAt, certificateStatus: pending })) {
       return notFoundRefusal("host_not_found");
     }
     // The resolver caches the unverified row as a miss, so the host would stay
@@ -354,10 +361,9 @@ export async function verifySiteHost(deps: SiteHostDeps, params: VerifyParams): 
   // may have failed or never been sent. The provider answers a repeated one
   // with the state it has.
   const certificateStatus = await provisionCertificate(deps, hostname);
-  if (!await deps.hosts.update(hostname, params.assetId, { certificateStatus })) {
-    // Released in the meantime. The cooldown keeps the name from a new holder,
-    // so the certificate is still this row's to give up.
-    await deprovision(deps, hostname);
+  if (!await deps.hosts.update(existing, { certificateStatus })) {
+    const current = await deps.hosts.find(hostname);
+    if (current?.createdAt === existing.createdAt && current.releasedAt !== null) await deprovision(deps, current);
     return notFoundRefusal("host_not_found");
   }
 
@@ -383,7 +389,7 @@ async function recordPublished(deps: SiteHostDeps, hostname: string, token: stri
 export async function refreshCertificateStatus(
   deps: SiteHostDeps,
   host: SiteHost,
-): Promise<SiteHost> {
+): Promise<SiteHost | null> {
   if (!deps.provisioner || host.kind !== "custom" || host.verifiedAt === null || host.assetId === null) return host;
   if (host.certificateStatus === "active") return host;
 
@@ -401,7 +407,7 @@ export async function refreshCertificateStatus(
   }
   if (status === host.certificateStatus) return host;
 
-  await deps.hosts.update(host.hostname, host.assetId, { certificateStatus: status });
+  if (!await deps.hosts.update(host, { certificateStatus: status })) return null;
   return { ...host, certificateStatus: status };
 }
 
@@ -458,7 +464,7 @@ async function takeVerifyAttempt(
 export async function settleReleasedSiteHosts(deps: SiteHostDeps, released: SiteHost[]): Promise<void> {
   await dropCache(deps.cache, released.map((host) => host.hostname));
   for (const host of released) {
-    if (host.kind === "custom" && host.verifiedAt !== null) await deprovision(deps, host.hostname);
+    if (host.kind === "custom" && host.verifiedAt !== null) await deprovision(deps, host);
   }
 }
 
@@ -476,7 +482,7 @@ export async function releaseOutstandingCertificates(
   const outstanding = await deps.hosts.listCertificatesToRelease(options.limit ?? 10);
   const done: string[] = [];
   for (const host of outstanding) {
-    if (await deprovision(deps, host.hostname)) done.push(host.hostname);
+    if (await deprovision(deps, host)) done.push(host.hostname);
   }
   return done;
 }
@@ -501,20 +507,18 @@ export function listAssetSiteHosts(deps: SiteHostDeps, assetId: string): Promise
   return deps.hosts.listByAsset(assetId);
 }
 
-export function listProjectSiteHosts(deps: SiteHostDeps, projectId: string): Promise<SiteHost[]> {
-  return deps.hosts.listByProject(projectId);
+export function listProjectSiteHosts(deps: SiteHostDeps, projectId: string, released = false): Promise<SiteHost[]> {
+  return released
+    ? deps.hosts.listReleasedByProject(projectId, Date.now() - CUSTOM_DOMAIN_COOLDOWN_MS)
+    : deps.hosts.listByProject(projectId);
 }
 
-/**
- * Purge released rows whose cooldown has run out — the cleanup cron's share of
- * B3. Until this runs the name stays held, which is the point.
- */
-export async function purgeReleasedSiteHosts(
+export async function purgeReleasedCustomDomains(
   deps: SiteHostDeps,
   options: { now?: number; limit?: number } = {},
 ): Promise<string[]> {
   const now = options.now ?? Date.now();
-  const purged = await deps.hosts.purgeReleasedBefore(now - RELEASE_COOLDOWN_MS, options.limit ?? 100);
+  const purged = await deps.hosts.purgeCustomDomainsBefore(now - CUSTOM_DOMAIN_COOLDOWN_MS, options.limit ?? 100);
   await dropCache(deps.cache, purged);
   return purged;
 }

@@ -170,6 +170,7 @@ const OPENAPI_DOCUMENTATION: GenerateSpecOptions["documentation"] = {
     title: "Serve API",
     version: "1.0.0",
     description: "Spatial Data Delivery API. Except for health and documentation, /api/v1 rejects unknown query parameters and rejects If-Match and Idempotency-Key on writes with 400 invalid_request. " +
+      "Response fields marked with x-extensible-enum can gain new values, so clients must accept values they do not recognize. " +
       "For lists other than events, pass each returned cursor with the same filters until a response omits it. " +
       "Follow this rule even for lists that fit on one page today. Rows added or deleted between requests may appear or be missing.",
   },
