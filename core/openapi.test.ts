@@ -3,9 +3,10 @@ import { createConfig, lintFromString } from "@redocly/openapi-core";
 import { z } from "zod";
 import { createApp } from "./app";
 import { schemaRef } from "./openapi";
+import { declareMiddlewareErrors } from "./openapi-middleware";
 import { docOnlyDeps } from "./openapi.testing";
 import { ACTOR_TYPES } from "./event/model";
-import { assetMetadataSchema, certificateStatusSchema, ERROR_CODES, responseEnum, roleSchema } from "../shared/api";
+import { assetMetadataSchema, certificateStatusSchema, createUploadSessionBodySchema, ERROR_CODES, responseEnum, roleSchema } from "../shared/api";
 
 test("schemaRef points at a named component and rejects an unnamed schema", () => {
   expect(schemaRef(assetMetadataSchema)).toEqual({ $ref: "#/components/schemas/Asset" });
@@ -15,6 +16,17 @@ test("schemaRef points at a named component and rejects an unnamed schema", () =
 test("a response enum cannot reuse its request component name", () => {
   expect(() => responseEnum(roleSchema)).toThrow(/distinct/);
   expect(() => responseEnum(roleSchema, "Role")).toThrow(/distinct/);
+});
+
+test("a route can refer to its own bad request response", () => {
+  const custom = { $ref: "#/components/responses/CustomBadRequest" };
+  const responses = { 400: custom };
+  declareMiddlewareErrors({
+    openapi: "3.1.0", info: { title: "API", version: "1", description: "Response test" },
+    tags: [], components: { responses: { CustomBadRequest: { description: "Invalid asset" } } },
+    paths: { "/api/v1/assets": { get: { responses } } },
+  });
+  expect(responses[400]).toEqual(custom);
 });
 
 // External clients generate code from /api/v1/doc (oapi-codegen, for
@@ -246,6 +258,7 @@ describe("OpenAPI document", () => {
       "SiteHostResponse.properties.verification.properties.type": "TXT",
       "SiteHostVerificationFailed.properties.verification.properties.type": "TXT",
       "TenancyUnavailable.headers.Retry-After.schema": 5,
+      "WriteUnavailable.headers.Retry-After.schema": 5,
     });
   });
 
@@ -379,7 +392,9 @@ describe("OpenAPI document", () => {
       expect(params.find((p) => p.name === "Content-Encoding")?.schema, path).toEqual({ $ref: "#/components/schemas/ContentEncoding" });
       expect(params.find((p) => p.name === "X-Skip-Extraction")?.schema, path).toEqual({ $ref: "#/components/schemas/XSkipExtraction" });
     }
-    expect(components.schemas).toHaveProperty("ContentEncoding");
+    expect(components.schemas.ContentEncoding).toEqual({
+      type: "string", enum: ["gzip"], "x-enum-varnames": ["ContentEncodingGzip"],
+    });
     expect(components.schemas).toHaveProperty("XSkipExtraction");
   });
 
@@ -448,6 +463,88 @@ describe("OpenAPI document", () => {
     expect(response?.content?.["application/problem+json"].schema).toEqual({ $ref: "#/components/schemas/Problem" });
   });
 
+  test("sizes, counts and times are int64", async () => {
+    const spec = await loadSpec();
+    const small = /\.(status|partNumber|depth|schemaVersion|httpStatus|Retry-After)(\.anyOf\.0|\.schema)?$/;
+    function check(node: unknown, path: string) {
+      if (!node || typeof node !== "object") return;
+      if ("type" in node && [node.type].flat().some((t) => t === "number" || t === "integer")) {
+        expect([node.type].flat(), path).not.toContain("number");
+        if (!small.test(path)) expect(node, path).toHaveProperty("format", "int64");
+      }
+      for (const [key, child] of Object.entries(node)) check(child, path ? path + "." + key : key);
+    }
+    check(spec, "");
+    expect(spec.components.parameters?.OriginalSizeHeader.schema).toEqual({
+      type: "integer", format: "int64", maximum: Number.MAX_SAFE_INTEGER,
+    });
+  });
+
+  test("a verification time can be null and a new upload can have zero bytes", async () => {
+    const { schemas } = (await loadSpec()).components;
+    expect(schemas.SiteHost).toHaveProperty("properties.verifiedAt.anyOf", expect.arrayContaining([{ type: "null" }]));
+    expect(schemas.CreateUploadSessionRequest).toHaveProperty("properties.size.minimum", 0);
+    expect(createUploadSessionBodySchema.safeParse({ filename: "empty", size: 0 }).success).toBe(true);
+  });
+
+  test.each([
+    ["post", "/api/v1/projects", "workspace_required"],
+    ["get", "/api/v1/projects/{id}/events", "cursor_ahead"],
+    ["post", "/api/v1/projects/{id}/webhooks", "webhook_url_refused"],
+    ["patch", "/api/v1/projects/{id}/webhooks/{webhookId}", "webhook_url_refused"],
+    ["post", "/api/v1/projects/{id}/compat/buckets", "unknown_upstream"],
+    ["patch", "/api/v1/projects/{id}/compat/buckets/{bucket}", "unknown_upstream"],
+    ["post", "/api/v1/projects/{id}/compat/credentials", "project_without_workspace"],
+  ])("%s %s describes %s on 400", async (method, path, code) => {
+    const spec = await loadSpec();
+    expect(spec.paths[path][method].responses[400]).toMatchObject({ description: expect.stringContaining(code) });
+  });
+
+  test("operations describe errors from sign-in, validation and body handling", async () => {
+    type Reply = { description: string; $ref?: string };
+    const spec = await loadSpec() as Spec & { components: { responses: Record<string, Reply> } };
+    const shared = spec.components.responses;
+    for (const [path, methods] of Object.entries(spec.paths)) {
+      for (const [method, op] of Object.entries(methods)) {
+        const at = method + " " + path;
+        const description = (status: number) => {
+          expect(op.responses, at).toHaveProperty(String(status));
+          const reply = op.responses[status] as Reply;
+          return reply.$ref ? shared[reply.$ref.split("/").pop()!].description : reply.description;
+        };
+        expect(op.responses, at).toHaveProperty("500");
+        if (path.startsWith("/api/v1/")) {
+          expect(description(403), at).toMatch(/Node.*address_blocked/);
+          expect(description(500), at).toContain("internal_error");
+        }
+        if (path === "/api/v1/health") {
+          expect(op.security).toEqual([]);
+          expect(op.responses).not.toHaveProperty("401");
+          continue;
+        }
+        expect(op.responses, at).toHaveProperty("401");
+        if (!path.startsWith("/api/v1/")) continue;
+        expect(description(401), at).toContain("invalid_session");
+        expect(description(401), at).toContain("invalid_token");
+        if (op.security) expect(description(401), at).toContain("authentication_required");
+        expect(description(400), at).toContain("invalid_request");
+        const body = op.requestBody as { content: Record<string, unknown> } | undefined;
+        const json = !!body?.content["application/json"];
+        expect(415 in op.responses, at).toBe(json);
+        if (json) expect(description(400), at).toContain("invalid_json");
+        const buffered = method !== "get" && !body?.content["*/*"];
+        expect(408 in op.responses, at).toBe(buffered);
+        expect(description(503).includes("server_busy"), at).toBe(buffered);
+        if (buffered) {
+          expect(description(400), at).toContain("body_incomplete");
+          expect(op.responses, at).toHaveProperty("413");
+          expect(description(408), at).toContain("body_timeout");
+        }
+      }
+    }
+    expect(spec.paths["/api/v1/workspaces/{id}/members"].post.responses).toHaveProperty("404");
+  });
+
   test("every route that binds the caller declares 503, and no other route does", async () => {
     const { paths } = await loadSpec();
     const declares = (path: string) =>
@@ -480,11 +577,15 @@ describe("OpenAPI document", () => {
     const spec = await loadSpec();
     const op = spec.paths["/files/{id}/{path}"]?.get;
     expect(op).toBeDefined();
+    expect(op.responses[500]).toMatchObject({ content: {
+      "text/plain": { schema: { type: "string" } },
+      "application/json": { schema: { $ref: "#/components/schemas/Error" } },
+    } });
     expect(op.security).toEqual([{}, { serveTokenQuery: [] }, { serveTokenHeader: [] }, { bearerAuth: [] }]);
     expect(paramsOf(spec, op).map((p) => `${p.in}:${p.name}`)).toEqual(
       expect.arrayContaining(["path:id", "path:path", "query:thumb", "header:Range", "header:Accept-Encoding", "header:If-None-Match"]),
     );
-    expect(Object.keys(op.responses).sort()).toEqual(["200", "206", "301", "304", "400", "401", "403", "404", "412", "416", "429", "501", "502", "503"]);
+    expect(Object.keys(op.responses).sort()).toEqual(["200", "206", "301", "304", "400", "401", "403", "404", "412", "416", "429", "500", "501", "502", "503"]);
   });
 });
 

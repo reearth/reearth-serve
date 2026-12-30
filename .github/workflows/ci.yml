@@ -179,8 +179,14 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      # The compatibility suites drive the Go storage clients (e2e/compat-gcs, e2e/compat-s3).
+      - uses: actions/setup-go@v5.6.0
+        with:
+          go-version-file: e2e/compat-gcs/go.mod
+          cache-dependency-path: e2e/compat-*/go.sum
       - run: npm ci
       - run: npm run test:libsql
+      - run: bash scripts/test-libsql.sh -- npm run test:e2e:node
 
   e2e-accounts:
     name: E2E / accounts policy contract

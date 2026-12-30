@@ -29,8 +29,10 @@ function containerResponse(container: ContainerMeta | undefined): { container?: 
   return { container: "index" in container ? { ...container, index: ZIP_INDEX_FORMAT } : container };
 }
 
-// Nulls inside userMeta belong to the caller.
-function keepPublic<T extends object>(schema: { shape: object }, fields: T): T {
+function keepPublic<T extends { originalSize?: number }>(schema: { shape: object }, fields: T): T {
+  const size = fields.originalSize;
+  if (size !== undefined && (!Number.isSafeInteger(size) || size < 0)) delete fields.originalSize;
+  // Nulls inside userMeta belong to the caller.
   for (const key in fields) {
     if (fields[key] === null || !Object.hasOwn(schema.shape, key)) delete fields[key];
   }
@@ -52,7 +54,7 @@ export function toAssetResponse(asset: AssetMetadata): ApiAssetMetadata {
     access: "public",
     spa: false,
     ...rest,
-    ...(expiresAt > 0 && { expiresAt }),
+    ...(expiresAt > 0 && { expiresAt: Math.min(Math.ceil(expiresAt), Number.MAX_SAFE_INTEGER) }),
     contentType: storedMediaType(asset.contentType),
     ...containerResponse(asset.container),
     ...(currentVersion && { currentVersion: toVersionResponse(currentVersion) }),
@@ -66,6 +68,36 @@ export function toUploadResponse<T extends { asset: AssetMetadata }>(result: T):
 
 if (import.meta.vitest) {
   const { test, expect } = import.meta.vitest;
+
+  test.each([
+    [1_760_000_000_000.5, 1_760_000_000_001],
+    [0.5, 1],
+    [0.25, 1],
+    [42, 42],
+    [1e19, Number.MAX_SAFE_INTEGER],
+  ])("asset responses show stored expiry %s as %s milliseconds", (expiresAt, expected) => {
+    const asset: AssetMetadata = { id: "a", filename: "a", contentType: "text/plain", size: 1, createdAt: 0, expiresAt };
+    expect(toAssetResponse(asset).expiresAt).toBe(expected);
+    expect(asset.expiresAt).toBe(expiresAt);
+  });
+
+  test("a negative expiry is omitted", () => {
+    expect(toAssetResponse({ id: "a", filename: "a", contentType: "text/plain", size: 1, createdAt: 0, expiresAt: -0.5 }))
+      .not.toHaveProperty("expiresAt");
+  });
+
+  test.each([-1, 0.5, 2 ** 53, 1e19, NaN, 0, Number.MAX_SAFE_INTEGER])("original size hint %s in asset and version responses", (originalSize) => {
+    const fields = { filename: "a", contentType: "text/plain", size: 1, createdAt: 0, originalSize };
+    const version = { ...fields, id: "v", assetId: "a", version: 1 };
+    const asset = { ...fields, id: "a", expiresAt: 0, currentVersion: version };
+    const shown = toAssetResponse(asset);
+    for (const item of [shown, shown.currentVersion, toVersionResponse(version)]) {
+      if (originalSize === 0 || originalSize === Number.MAX_SAFE_INTEGER) expect(item).toHaveProperty("originalSize", originalSize);
+      else expect(item).not.toHaveProperty("originalSize");
+    }
+    expect(asset.originalSize).toBe(originalSize);
+    expect(version.originalSize).toBe(originalSize);
+  });
 
   test("responses name the format of a container index and not its key", () => {
     const container = (index: string) => ({ index, directory: { offset: 1, size: 2 }, rootPrefix: "" });
@@ -96,6 +128,7 @@ if (import.meta.vitest) {
       currentVersion: version,
     };
     const shown = toAssetResponse(asset);
+    expect(shown).not.toHaveProperty("expiresAt");
     expect(shown).not.toHaveProperty("blobKey");
     expect(shown.currentVersion).not.toHaveProperty("blobKey");
     expect(shown.currentVersion).not.toHaveProperty("storeEtag");

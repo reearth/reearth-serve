@@ -143,7 +143,7 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
         "At 119 subdomains in total, an operator must free at least one before the project can claim a new name.",
       responses: {
         201: { description: "Host claimed", content: { "application/json": { schema: resolver(siteHostResponseSchema) } } },
-        400: jsonError("Invalid or reserved name, or the asset is not an archive in a project"),
+        400: jsonError("Name invalid (`name_invalid`) or reserved (`name_reserved`), or the asset is not an archive (`asset_not_archive`) or has no project (`asset_without_project`)"),
         404: jsonError("Asset not found"),
         409: jsonError("Name taken, custom domain on cooldown, or project name limit reached"),
         429: jsonError("Too many verification attempts. Retry-After gives the wait in seconds."),
@@ -220,7 +220,7 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
         "status.",
       responses: {
         200: { description: "Verified", content: { "application/json": { schema: resolver(siteHostResponseSchema) } } },
-        400: jsonError("Not a custom domain"),
+        400: jsonError("Not a custom domain (`not_custom_domain`)"),
         404: jsonError("Asset or host not found"),
         409: { description: "The verification record was not found", content: { "application/problem+json": { schema: resolver(siteHostVerificationFailedSchema) } } },
         429: jsonError("Too many verification attempts. Retry-After gives the wait in seconds."),
@@ -259,7 +259,7 @@ export function registerAssetHostRoutes(app: Hono<AppEnv>) {
         "cannot be updated.",
       responses: {
         200: { description: "Host updated", content: { "application/json": { schema: resolver(siteHostResponseSchema) } } },
-        400: jsonError("Neither field was given, or previews were asked for on a custom domain"),
+        400: jsonError("Neither field was given, or previews were asked for on a custom domain (`previews_unavailable`)"),
         404: jsonError("Asset or host not found"),
         409: jsonError("The name has been released"),
       },

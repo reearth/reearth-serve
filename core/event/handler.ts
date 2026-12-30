@@ -26,7 +26,7 @@ export function registerProjectEventRoutes(app: Hono<AppEnv>, get: (c: Context<A
         "or the whole retention period on a server without a warehouse. Admin or above.",
       responses: {
         200: jsonResponse("Events", eventListResponseSchema),
-        400: jsonError("Bad request"),
+        400: jsonError("The cursor is ahead of the event log (`cursor_ahead`). Start again without it"),
         401: jsonError("Authentication required"),
         403: jsonError("Forbidden"),
         404: jsonError("Project not found"),

@@ -430,7 +430,13 @@ are ways to pause the site or detach the name from its asset.
 - **Renaming** means claiming the new name and releasing the old one.
   The old host answers `410` without redirecting (Alternative I).
 - Deleting the asset releases its names. Deleting the project leaves its
-  subdomains held.
+  subdomains held. Only an operator can free them for another project.
+- An operator can [free a released subdomain](../self-hosting.md#free-a-released-site-name)
+  with `npm run site-names:free`. The operator checks the host, project and
+  release time, then confirms the project ID with `--free --project <id>`.
+  The delete matches the hostname, kind, project, creation time and release
+  time read in that invocation. The project event log does not record this operation.
+  A cached `410` can last up to 60 seconds. A new claim drops it.
 - **Rollout.** Deploy this version everywhere before issuing the first
   name. Older servers and cleanup jobs can still remove released rows.
 - **Whole-asset switch.** Disabling every name of an asset at once is a
@@ -1388,7 +1394,7 @@ opaque and lets one asset carry several names.
 
 **I. Redirect a released name to its successor.** A rename does not establish
 a permanent link between the two sites. The old subdomain answers `410`
-until its project claims it again.
+until its project claims it again or an operator frees it.
 
 **J. `404` for a disabled site.** Indistinguishable from an unclaimed name
 and an invitation to claim it. `503` says what is true.
