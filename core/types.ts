@@ -219,6 +219,7 @@ export type AppEnv = {
   /** Set by the public objects host alone, for a key inside a mounted archive (ADR-019 §6). */
   Bindings: { mountedEntry?: MountedEntry | null };
   Variables: ContextDeps & {
+    bodyBytes?: number;
     caller: VerifiedCaller | null;
     directory: Tenancy;
     user: AuthUser | null;
