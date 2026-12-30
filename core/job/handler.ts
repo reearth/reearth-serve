@@ -6,7 +6,8 @@ import { accessCtx, authorizeJob, authorizeProject, authorizeWorkspace, deniedRe
 import {
   jobResponseSchema, jobListResponseSchema, idParamSchema, scopedListQuerySchema,
 } from "../../shared/openapi";
-import { jobSchema } from "../../shared/api";
+import type { ListResult } from "../asset/repository";
+import { toJobResponse } from "./response";
 import { hostingOnExtractionComplete } from "../site/hosting";
 import { extractionMessageForJob } from "../extraction/handler";
 import { queueLeftovers } from "../extraction/leftovers";
@@ -48,30 +49,31 @@ jobRoutes.get("/",
     const user = c.get("user");
     const sessionId = c.get("sessionId");
     const { workspaceId, projectId, ...page } = c.req.valid("query");
+    const answer = ({ items, cursor }: ListResult<Job>) => c.json({ jobs: items.map(toJobResponse), cursor });
 
     if (!user) {
       if (!sessionId) return c.json({ jobs: [], cursor: undefined });
       const result = await jobs.list({ ...page, scope: { kind: "session", sessionId } });
-      return c.json({ jobs: result.items, cursor: result.cursor });
+      return answer(result);
     }
 
     if (projectId) {
       const access = await authorizeProject(accessCtx(c), projectId, "read_job");
       if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found" });
       const result = await jobs.list({ ...page, scope: { kind: "project", projectId } });
-      return c.json({ jobs: result.items, cursor: result.cursor });
+      return answer(result);
     }
 
     if (workspaceId) {
       const access = await authorizeWorkspace(accessCtx(c), workspaceId, "read");
       if (!access.ok) return deniedResponse(c, access, { notFound: "workspace_not_found" });
       const result = await jobs.list({ ...page, scope: { kind: "workspace", workspaceId } });
-      return c.json({ jobs: result.items, cursor: result.cursor });
+      return answer(result);
     }
 
     const workspaceIds = (await c.get("tenancy").members.listForCaller()).map((m) => m.workspaceId);
     const result = await jobs.list({ ...page, scope: { kind: "visible", workspaceIds, ownerId: ownerIdOf(user) } });
-    return c.json({ jobs: result.items, cursor: result.cursor });
+    return answer(result);
   },
 );
 
@@ -80,7 +82,7 @@ jobRoutes.get("/:id",
     tags: ["Jobs"],
     summary: "Get job progress",
     responses: {
-      200: jsonResponse("Job details", jobSchema),
+      200: jsonResponse("Job details", jobResponseSchema),
       404: jsonError("Job not found"),
     },
   }),
@@ -90,7 +92,7 @@ jobRoutes.get("/:id",
     const { id } = c.req.valid("param");
     const access = await authorizeJob(accessCtx(c), await jobs.find(id), "read_job");
     if (!access.ok) return deniedResponse(c, access, { notFound: "job_not_found" });
-    return c.json(access.value);
+    return c.json({ job: toJobResponse(access.value) });
   },
 );
 
@@ -99,7 +101,7 @@ jobRoutes.post("/:id/retry",
     tags: ["Jobs"],
     summary: "Retry a stalled job",
     responses: {
-      200: jsonResponse("Job restarted", jobSchema),
+      200: jsonResponse("Job restarted", jobResponseSchema),
       404: jsonError("Job not found"),
       409: jsonError("Job already completed, nothing left to run, or the job changed meanwhile"),
       429: tooManyStartsSpec("job"),
@@ -132,7 +134,7 @@ jobRoutes.post("/:id/retry",
       const refused = await refuseOrSave();
       if (refused) return refused;
       await c.get("verificationQueue")?.send(message);
-      return c.json(restarted);
+      return c.json({ job: toJobResponse(restarted) });
     }
 
     if (job.type === BACKFILL_JOB_TYPE) {
@@ -143,7 +145,7 @@ jobRoutes.post("/:id/retry",
       const refused = await refuseOrSave();
       if (refused) return refused;
       await c.get("backfillQueue")?.send(message);
-      return c.json(restarted);
+      return c.json({ job: toJobResponse(restarted) });
     }
 
     const message = await extractionMessageForJob(job, c.get("metadata"), c.get("versions"));
@@ -151,7 +153,7 @@ jobRoutes.post("/:id/retry",
     const refused = await refuseOrSave();
     if (refused) return refused;
     await c.get("extractionQueue")?.send(message);
-    return c.json(restarted);
+    return c.json({ job: toJobResponse(restarted) });
   },
 );
 

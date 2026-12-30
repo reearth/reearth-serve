@@ -40,6 +40,7 @@
 import { appendFileSync, readFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
+import { jobResponseSchema } from "../../shared/openapi";
 
 // --- types matching shared/api.ts ---
 
@@ -86,21 +87,6 @@ type AssetMetadata = {
   fileCount?: number;
   extractedSize?: number;
   jobId?: string;
-};
-
-type Job = {
-  id: string;
-  assetId: string;
-  status: "pending" | "running" | "completed" | "failed";
-  createdAt: number;
-  updatedAt: number;
-  startedAt?: number;
-  completedAt?: number;
-  totalFiles?: number;
-  fileCount?: number;
-  extractedSize?: number;
-  retryCount?: number;
-  error?: string;
 };
 
 // --- args ---
@@ -445,7 +431,7 @@ async function runFixture(args: Args, fx: Fixture, rec: PerfRecord): Promise<Per
         try {
           const jr = await fetch(`${args.endpoint}/api/v1/jobs/${lastAsset.jobId}`, { headers: commonHeaders });
           if (jr.ok) {
-            const job = (await jr.json()) as Job;
+            const { job } = jobResponseSchema.parse(await jr.json());
             if (job.error) rec.error = `extraction failed: ${job.error}`;
           }
         } catch {}

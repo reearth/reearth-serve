@@ -74,6 +74,19 @@ describe("OpenAPI document", () => {
     expect(second.components.schemas).toHaveProperty("Asset");
   });
 
+  test("show, retry and extract return the same job envelope", async () => {
+    const { paths } = await loadSpec();
+    for (const op of [paths["/api/v1/jobs/{id}"].get, paths["/api/v1/jobs/{id}/retry"].post, paths["/api/v1/assets/{id}/extract"].post]) {
+      expect(op.responses[200]).toMatchObject({ content: { "application/json": { schema: { $ref: "#/components/schemas/JobResponse" } } } });
+    }
+  });
+
+  test("omits private job fields and leaves the length of reasons open", async () => {
+    const { components } = await loadSpec();
+    for (const key of ["sessionId", "retryFileCount", "retryExtractedSize"]) expect(components.schemas.Job).not.toHaveProperty(`properties.${key}`);
+    expect(components.schemas.Job).not.toHaveProperty("properties.error.maxLength");
+  });
+
   test("names the shared schemas as components", async () => {
     const { components } = await loadSpec();
     for (const name of ["Asset", "AssetVersion", "FileEntry", "Error", "Job", "Project", "Workspace", "Member"]) {
