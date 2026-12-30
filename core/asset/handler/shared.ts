@@ -98,7 +98,7 @@ export function uploadScope(
 export function parseDirectUploadHeaders(c: Context<AppEnv>):
   | {
     filename: string; size: number; sha256: string | undefined; body: ReadableStream<Uint8Array>;
-    contentEncoding?: string; originalSize?: number;
+    contentEncoding?: "gzip"; originalSize?: number;
   }
   | Response {
   const encodedFilename = c.req.header("X-Filename");
@@ -121,8 +121,8 @@ export function parseDirectUploadHeaders(c: Context<AppEnv>):
   if (sha256 === "invalid") {
     return invalidField(c, CONTENT_SHA256_HEADER, "X-Content-SHA256 must be 64 hex characters", "invalid_format");
   }
-  const contentEncoding = c.req.header("Content-Encoding")?.toLowerCase();
-  if (contentEncoding && !contentEncodingHeaderSchema.safeParse(contentEncoding).success) {
+  const encoding = c.req.header("Content-Encoding")?.toLowerCase();
+  if (encoding && !contentEncodingHeaderSchema.safeParse(encoding).success) {
     return problem(c, "unsupported_media_type", "Content-Encoding must be gzip or identity.");
   }
   const declaredSize = c.req.header("X-Original-Size");
@@ -132,7 +132,7 @@ export function parseDirectUploadHeaders(c: Context<AppEnv>):
   }
   const body = rawBody ?? (size === 0 ? emptyBody() : null);
   if (!body) return invalidField(c, "body", "Missing request body", "invalid_type");
-  return { filename, size, sha256, body, contentEncoding, originalSize };
+  return { filename, size, sha256, body, contentEncoding: encoding === "gzip" ? encoding : undefined, originalSize };
 }
 
 function emptyBody(): ReadableStream<Uint8Array> {
