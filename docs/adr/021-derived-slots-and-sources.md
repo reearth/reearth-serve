@@ -62,12 +62,13 @@ is read, so a later change of the lists hides no result.
 All routes are under `/api/v1/assets/{assetId}/versions/{versionId}`, and need a
 signed-in caller. The asset must belong to a project, and the version to the asset:
 every lookup and every write uses both IDs. The right is checked before the body is
-read.
+read. As everywhere under `/api/v1`, an unknown query parameter is refused with 400,
+and so is `If-Match` or `Idempotency-Key` on a write.
 
 | Request | Right | Answer |
 |---|---|---|
 | `PUT /slots/{name}`, the body is the result | `create_asset`, as for a new version | 201 with the result. 200 when the slot holds the same result already |
-| `GET /slots` | `read_asset` | The finished results of the version |
+| `GET /slots` | `read_asset` | All finished results of the version. There are at most 100, so there are no pages |
 | `DELETE /slots/{name}/{resultId}` | `delete_asset`, as for a version | 204. 404 when this slot of this version does not hold this result |
 
 Headers of the `PUT`:
@@ -75,8 +76,8 @@ Headers of the `PUT`:
 | Header | |
 |---|---|
 | `Content-Length`, `X-Content-SHA256` | Required. Serve checks both and stores nothing when one is wrong |
-| `X-Filename`, `Content-Type` | As for an upload |
-| `X-Slot-Primary` | Makes the body a folder: a zip, opened at this file, such as `tileset.json`. Percent-encoded. An empty value is refused |
+| `X-Filename`, `Content-Type` | Send the media type in `Content-Type` and the percent-encoded UTF-8 filename in `X-Filename`. Serve decodes the filename once before validation |
+| `X-Slot-Primary` | Makes the body a folder: a zip, opened at this file, such as `tileset.json`. Percent-encoded and decoded once, like `X-Filename`. An empty value is refused |
 | `X-Slot-Tool`, `X-Slot-Tool-Version` | Required. At most 100 printable ASCII characters each. Serve shows them and does not verify them |
 
 A `Content-Encoding` is refused with 400. The body goes to storage as a stream, so
@@ -85,11 +86,16 @@ the 2 MiB limit of other API requests does not apply.
 | `PUT` is refused with | When |
 |---|---|
 | 400 | The name, a header or the zip is not valid |
-| 404 | The version is not there, or the caller may not see it |
+| 401 | The caller is not signed in |
+| 404 | The version is not there, or the caller may not upload to the asset. A caller who can only read it gets 404 too, as for a new version |
 | 409 | The slot holds another result; the answer names it. Or the version has 100 results and running uploads. Or the declared SHA-256 of the version is still being checked, so the version can still be rejected |
 | 408 | The upload took longer than 15 minutes |
 | 413 | The body is over 100 MB, or a storage quota is full |
 | 422 | The bytes do not match the SHA-256 |
+
+Every refusal is a problem document with a stable `code`, like all errors under
+`/api/v1`. The three reasons for a 409 have a code each, so that a program can tell
+a slot that is taken from a version that is still being checked.
 
 **The same result** means the same SHA-256 and the same main file, or no main file
 in both. The name of the tool does not count.
@@ -102,6 +108,7 @@ interface VersionRef { assetId: string; versionId: string }
 type SlotName = string & { readonly __brand: "SlotName" };
 type ResultId = string & { readonly __brand: "ResultId" };
 
+/** New kinds can be added, so the API document marks `kind` as open. */
 type SlotContent =
   | { kind: "file"; filename: string; contentType: string }
   /** `contentType` is that of the main file. */
@@ -335,10 +342,10 @@ that a run may make. All of this runs whether `DERIVED_SLOTS` is on or off.
 | `asset.derivation.ready` | `assetId`, `versionId`, `version`, `resultId`, `format`, `size` |
 | `asset.derivation.deleted` | `assetId`, `versionId`, `version`, `resultId` |
 
-`format` is the first part of the name when it is a known format, else `null`.
-Events hold no text that a caller chose (ADR-007), so the full name and the tool
-are in the list of slots only. When a version is deleted, its results get no
-event of their own.
+`format` is the first part of the name when it is a known format, else `null`. New
+formats can be added. Events hold no text that a caller chose (ADR-007), so the full
+name and the tool are in the list of slots only. When a version is deleted, its
+results get no event of their own.
 
 An endpoint that subscribes to `asset.*` gets the new events too.
 
@@ -358,7 +365,8 @@ An upload can name the versions that it was made from.
 - **Same project.** Every source must exist, belong to the project of the new
   version, and be readable for the caller. Each version must belong to the asset
   it is named with. If one fails, the upload is refused with 400, and the answer
-  does not say which source or why.
+  does not say which source or why. Its `errors` name the whole field and no
+  position in the list.
 - **A new asset starts restricted** when a source is not public. That is every mode
   except `public`, also one that Serve does not know. The answer of
   the upload shows the access mode that was stored.
