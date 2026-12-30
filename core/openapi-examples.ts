@@ -117,7 +117,7 @@ const archiveAsset: AssetMetadata = {
 export const assetUploadResultExamples = {
   archive: {
     summary: "Archive queued for extraction",
-    description: "Archives get `status: pending` and a `jobId`; poll `GET /api/v1/jobs/{id}` (or the asset) until `ready`. Its entries are then served at `/files/{id}/{entry path}`.",
+    description: "Use the archive's `jobId` to poll `GET /api/v1/jobs/{id}` until `job.status` is `completed` or your deadline passes. A `failed` job may restart automatically. Check `failedFiles` for missing entries and read extracted files at `/files/{id}/{entry path}`.",
     value: { asset: archiveAsset, url: `${BASE}/files/8f3a2c1d9b7e4f60/city.zip` },
   },
   file: {

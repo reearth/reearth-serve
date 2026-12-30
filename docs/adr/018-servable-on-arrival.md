@@ -89,9 +89,8 @@ is accepted now:
 
 1. **Only zip is served before extraction**, unless
    `SERVE_ALL_ARCHIVES_ON_ARRIVAL` is on. An archive in any other format
-   waits for its extraction. Until that finishes, its file list is empty and
-   an entry answers `404` unless the extractor has already written it. If the
-   extraction fails, it stays that way. The uploaded archive itself can still
+   waits for extraction to produce a file list. An entry answers `404` unless
+   the extractor has already written it. The uploaded archive itself can still
    be downloaded. An entry of a zip that cannot be read in place, such
    as a damaged one, answers `404` until the extraction finishes. In a zip, an
    entry that is encrypted, or compressed with a method other than store and
@@ -101,11 +100,21 @@ is accepted now:
    that extraction missed answers "not found" (`404`), even though the zip
    still contains it. There is no fallback to the zip. An extraction can
    finish with some entries failed, and the job's error then gives their
-   number and the first one. A finished extraction cannot be started again,
+   count. A finished extraction cannot be started again,
    so the way to get a missed file served is to upload the archive again.
 
 The second limit is an exception to the invariant: once extraction has
 finished, its output decides whether an entry can be served.
+
+In-place entries take precedence over the manifest. After extraction, with `SERVE_MISSED_ENTRIES_FROM_ORIGINAL`
+on, Serve checks the original before sending the manifest and appends missed entries. If the reader refuses a
+zip or an archive without a recorded index, Serve uses the manifest when available. Before extraction reports
+completion, a refused zip can list stored entries while `/files` still returns `404` for them.
+
+A readable list returns `200` even with no matches. An unavailable list returns `409`. A refused indexed non-zip archive
+also returns `409` despite a manifest because the index may recover. The code is `files_not_ready` for pending or running jobs,
+including automatic and manual retries, and `files_not_readable` otherwise. Unrecovered storage errors before streaming return `500`.
+If a read fails during streaming or the last line is cut short, Serve breaks the connection. Discard partial lists.
 
 #### Settings
 
@@ -154,11 +163,10 @@ downloaded.
 A zip in which very many entries are replaced by later ones of the same name
 can take several reads of its central directory to list. When it could take
 more than four, which one more read finds out, Serve does not list it in place.
-Its file list stays empty until the extraction finishes, and stays that way if
-the extraction fails, while its entries are still served. With
-`SERVE_MISSED_ENTRIES_FROM_ORIGINAL`, the list of such a zip after extraction
-leaves out the missed entries. An ordinary zip, however large, is listed in one
-read, after the one or two that open it.
+Its entries are still served. With `SERVE_MISSED_ENTRIES_FROM_ORIGINAL` on,
+listing such a zip after extraction returns `409 files_not_readable` even
+for a prefix with no matches. The manifest alone can omit a served entry.
+An ordinary zip is listed in one read, after the one or two that open it.
 
 ADR-015 §3 already states the narrow form of this ("the original is always
 servable"). This ADR extends it from the original file to the entries
@@ -477,7 +485,7 @@ verification that ADR-017 §2 runs after a presigned multipart upload. It
 is size-proportional, and it does not gate reads, because a `pending`
 version is servable, so it does not fill the bottom-left cell. Its failure
 deletes the version, which is neither a missing feature nor a slower read.
-Each job therefore carries a failure class:
+Serve stores the failure class on the job. The API returns `failureClass` only when the job has failed.
 
 | Failure class | Jobs | A failure means | Handling |
 |---------------|------|-----------------|----------|

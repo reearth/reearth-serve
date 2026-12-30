@@ -472,7 +472,7 @@ export const uploadPartSchema = component("UploadPart", z.strictObject({
 
 // --- Job ---
 
-export const jobSchema = component("Job", z.object({
+const storedJobSchema = z.object({
   id: z.string(),
   assetId: z.string(),
   type: jobTypeSchema,
@@ -502,7 +502,25 @@ export const jobSchema = component("Job", z.object({
   sessionId: z.string().optional(),
   projectId: z.string().optional(),
   versionId: z.string().optional(),
-}));
+});
+
+const jobTime = z.number().describe("Unix time in milliseconds.");
+export const jobSchema = component("Job", storedJobSchema.omit({
+  sessionId: true, retryFileCount: true, retryExtractedSize: true,
+}).extend({
+  status: jobStatusSchema.describe("A `completed` job has finished. A `failed` job can restart automatically or by hand. A late report can still complete an extraction."),
+  retryCount: z.number().optional().describe("Retry counter for the current job. Progress can reset it. It does not tell you whether a failure is final."),
+  createdAt: jobTime,
+  updatedAt: jobTime,
+  startedAt: jobTime.optional(),
+  completedAt: jobTime.optional().describe("End of a completed or failed job, in Unix milliseconds."),
+  failureClass: failureClassSchema.optional().describe("Impact of the failure. Only present on failed jobs."),
+  error: z.string().optional().describe("One short reason for failure or a count of entries omitted from a completed extraction."),
+  lastRun: z.object({
+    startedAt: jobTime,
+    endedAt: jobTime.optional().describe("End reported by the run, in Unix milliseconds. Absent while the job is pending or running."),
+  }).optional().describe("The most recent container run to report."),
+}).brand<"JobResponse">());
 
 // --- File entry (archive manifest) ---
 
@@ -647,23 +665,24 @@ export const signedUrlSchema = component("SignedUrl", z.object({
 // --- Error response ---
 
 export const ERROR_CODES = {
-  project_required: 400, workspace_required: 400,
-  project_not_empty: 409, workspace_not_empty: 409, member_exists: 409, last_owner: 409,
-  managed_externally: 405, not_for_service_clients: 405,
-  job_completed: 409, nothing_to_run: 409, concurrent_change: 409, rate_limited: 429,
-  thumbnails_unavailable: 501, thumbnail_unsupported: 422, source_missing: 409, thumbnail_queue_unavailable: 503,
-  limit_reached: 409, name_taken: 409,
-  cursor_ahead: 400, webhooks_unavailable: 501, webhook_url_refused: 400, webhook_disabled: 409,
-  unknown_upstream: 400, bucket_not_empty: 409, bucket_without_upstream: 409,
-  project_without_workspace: 400, storage_api_unavailable: 503,
-  site_hosts_unavailable: 501, asset_without_project: 400, asset_not_archive: 400,
-  name_invalid: 400, name_reserved: 400, name_released: 409,
-  domain_not_verified: 409, previews_unavailable: 400, not_custom_domain: 400,
-  content_length_mismatch: 400, not_gzip: 400, asset_password_protected: 400,
-  already_extracted: 409, original_deleted: 409, last_usable_version: 409, extraction_in_progress: 409,
+  project_required: 400,
+  content_length_mismatch: 400, not_gzip: 400, asset_password_protected: 400, asset_not_archive: 400, asset_without_project: 400,
+  already_extracted: 409, original_deleted: 409, concurrent_change: 409, last_usable_version: 409, extraction_in_progress: 409,
   storage_capacity_exceeded: 413, declared_size_exceeded: 422,
   presigned_uploads_unavailable: 501, delivery_tokens_unavailable: 501,
   password_protection_unavailable: 501, upload_cancel_unconfirmed: 503,
+  workspace_required: 400,
+  project_not_empty: 409, workspace_not_empty: 409, member_exists: 409, last_owner: 409,
+  managed_externally: 405, not_for_service_clients: 405,
+  job_completed: 409, nothing_to_run: 409, rate_limited: 429,
+  thumbnails_unavailable: 501, thumbnail_unsupported: 422, source_missing: 409, thumbnail_queue_unavailable: 503,
+  limit_reached: 409, name_taken: 409,
+  cursor_ahead: 400, webhooks_unavailable: 501, webhook_url_refused: 400, webhook_disabled: 409,
+  host_lookup_failed: 503,
+  unknown_upstream: 400, bucket_not_empty: 409, bucket_without_upstream: 409,
+  project_without_workspace: 400, storage_api_unavailable: 501,
+  site_hosts_unavailable: 501, name_invalid: 400, name_reserved: 400, name_released: 409,
+  domain_not_verified: 409, previews_unavailable: 400, not_custom_domain: 400,
   authentication_required: 401, invalid_token: 401, unknown_account: 401, invalid_session: 401,
   permission_denied: 403, address_blocked: 403,
   asset_not_found: 404, version_not_found: 404, upload_not_found: 404, project_not_found: 404,
@@ -674,6 +693,7 @@ export const ERROR_CODES = {
   route_not_found: 404, method_not_allowed: 405, invalid_json: 400, invalid_request: 400,
   body_incomplete: 400, body_timeout: 408, body_too_large: 413, unsupported_media_type: 415,
   server_busy: 503, internal_error: 500,
+  files_not_ready: 409, files_not_readable: 409,
 } as const satisfies Record<string, number>;
 
 export const MAX_FIELD_ERRORS = 20;
@@ -720,7 +740,9 @@ export type AssetUploadResult = z.infer<typeof assetUploadResultSchema>;
 export type PresignedUploadResult = z.infer<typeof presignedUploadResultSchema>;
 export type MultipartUploadResult = z.infer<typeof multipartUploadResultSchema>;
 export type UploadPart = z.infer<typeof uploadPartSchema>;
-export type Job = z.infer<typeof jobSchema>;
+export type StoredJob = z.infer<typeof storedJobSchema>;
+export type Job = z.input<typeof jobSchema>;
+export type JobResponse = z.infer<typeof jobSchema>;
 export type CreateUploadSessionBody = z.infer<typeof createUploadSessionBodySchema>;
 export type CompleteUploadBody = z.infer<typeof completeUploadBodySchema>;
 export type UpdateJobStatusBody = z.infer<typeof updateJobStatusBodySchema>;

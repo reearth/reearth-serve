@@ -160,6 +160,7 @@ const sharedErrorResponses = {
   VerificationLimit: "Too many verification attempts. Retry-After gives the wait in seconds.",
   WebhookDisabled: "The webhook is disabled",
   WebhookManualLimit: "More than 100 test and replay deliveries in the project within a minute",
+  WebhookChangeUnavailable: "The server is busy, access could not be checked, or the host of a given url could not be looked up. The code says which",
   WebhooksNotConfigured: "Webhooks are not configured on this server",
 } satisfies Record<string, string>;
 
