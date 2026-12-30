@@ -18,7 +18,7 @@ export function registerUploadRoute(app: Hono<AppEnv>) {
     describeRoute({
       tags: ["Assets"],
       summary: "Upload a file (direct streaming)",
-      description: "Upload a file using streaming body. Set filename via X-Filename header.",
+      description: "Stream the file in the request body. Send its percent-encoded UTF-8 name in X-Filename.",
       parameters: [
         filenameHeaderParam,
         contentLengthHeaderParam,

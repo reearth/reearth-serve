@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createSqliteClient, DOMAIN_MIGRATIONS, NodeSqlClient } from "../memory/sqlite-node";
 import { readMigrations } from "./ledger";
 import { SqlMemberStore } from "./members";
-import type { SqlClient } from "../../core/sql/port";
+import type { SqlClient, SqlValue } from "../../core/sql/port";
 import {
   SqlCleanupPendingStore,
   SqlJobStore,
@@ -19,7 +19,9 @@ import {
   SqlWorkspaceStore,
 } from "./stores";
 import type { AssetMetadata } from "../../core/asset/model";
-import type { Job } from "../../core/job/model";
+import type { Job, JobType } from "../../core/job/model";
+import { toJobResponse } from "../../core/job/response";
+import { MAX_RETRIES } from "../../core/job/retry-budget";
 import type { Member } from "../../core/member/model";
 import type { Role } from "../../shared/api";
 
@@ -619,6 +621,30 @@ describe("SqlJobStore", () => {
     }
     const picked = (await store.listRetriable(5_000, 3, 1000)).map((j) => j.id);
     expect(picked.sort()).toEqual(expected.sort());
+  });
+
+  test("a job that is said to start again is one that listRetriable returns, whatever its row holds", async () => {
+    const client = db();
+    const store = new SqlJobStore(client);
+    const types = ["archive-extraction", "integrity-verification", "integrity-backfill"];
+    const counts = [undefined, 0, 1, 7];
+    let rows = 0;
+    const put = (type: string, retryCount: SqlValue, meta: string | object) => client.execute(
+      "INSERT INTO jobs (id, asset_id, type, status, created_at, updated_at, retry_count, session_id, meta) VALUES (?1, 'a1', ?2, 'failed', 1, 1, ?3, 's1', ?4)",
+      [`j${rows++}`, type, retryCount, typeof meta === "string" ? meta : JSON.stringify(meta)],
+    );
+    for (const type of [...types, "unknown"]) for (const retryCount of [0, 4, 5, 6, null, "many"]) for (const restarts of [undefined, 99, 100]) {
+      for (const fileCount of counts) for (const retryFileCount of counts) await put(type, retryCount, { restarts, fileCount, retryFileCount });
+      for (const extractedSize of counts) for (const retryExtractedSize of counts) await put(type, retryCount, { restarts, extractedSize, retryExtractedSize });
+    }
+    for (const value of ["9", [5], {}, true]) await put(types[0], 6, { fileCount: 10, retryFileCount: value });
+    for (const retryCount of [0, 6]) await put(types[0], retryCount, "{broken");
+
+    const restarted = new Set(types) as ReadonlySet<JobType>;
+    const picked = new Set((await store.listRetriable(0, MAX_RETRIES, rows)).map((j) => j.id));
+    const restarting = (await store.list({ limit: rows, scope: { kind: "session", sessionId: "s1" } })).items.filter((j) => toJobResponse(j, restarted).willRetry);
+    expect(restarting.length).toBeGreaterThan(500);
+    expect(restarting.filter((j) => !picked.has(j.id))).toEqual([]);
   });
 
   test("a tried job goes behind the others, unless it changed since it was read", async () => {

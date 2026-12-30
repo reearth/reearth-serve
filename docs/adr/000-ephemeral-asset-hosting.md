@@ -48,7 +48,7 @@ R2's zero egress pricing is critical for tile delivery workloads where bandwidth
 Client → Worker (stream) → R2.put()
 ```
 
-Headers `X-Filename` and `Content-Type` provide metadata. The response includes an asset ID and public file URL.
+The client sends the media type in `Content-Type` and a percent-encoded UTF-8 name in `X-Filename` (for example, `%E6%9D%B1%E4%BA%AC.txt` for `東京.txt`). The server decodes the name once before validating it. The response includes an asset ID and public file URL.
 
 ### Presigned URL upload (S3 multipart)
 

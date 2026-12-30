@@ -515,6 +515,7 @@ export const jobSchema = component("Job", storedJobSchema.omit({
   startedAt: jobTime.optional(),
   completedAt: jobTime.optional().describe("End of a completed or failed job, in Unix milliseconds."),
   failureClass: failureClassSchema.optional().describe("Impact of the failure. Only present on failed jobs."),
+  willRetry: z.boolean().optional().describe("`true` means that the server will start this failed job again by itself, usually within about ten minutes. `false` means that it does not promise to. A server that does not start jobs again by itself always answers `false`. Only present on failed jobs."),
   error: z.string().optional().describe("One short reason for failure or a count of entries omitted from a completed extraction."),
   lastRun: z.object({
     startedAt: jobTime,
@@ -529,7 +530,7 @@ export const fileEntrySchema = component("FileEntry", z.object({
   size: z.number(),
   contentType: z.string(),
   contentEncoding: z.string().optional(),
-  hash: z.string().optional().describe("`md5:<hex>` for a single file or an extracted entry. `crc32:<8 hex>` for a zip entry listed in place from the central directory, before or without extraction."),
+  hash: z.string().optional().describe("For a single file, `md5:<32 hex>` only when its entity tag has the form of an MD5. Tags with a part count are left out. For an extracted entry, `md5:<32 hex>` of its uncompressed bytes when available. For an entry listed in place, `crc32:<8 hex>` and the uncompressed size are used together."),
   /**
    * SHA-256 of the stored bytes and its `integrity` (ADR-017), for a single
    * file and for an extracted entry. Absent for rows stored before ADR-017 that
@@ -598,11 +599,14 @@ export const updateJobStatusBodySchema = z.object({
 export const PASSWORD_MIN_LENGTH = 8;
 export const PASSWORD_MAX_LENGTH = 128;
 
+const expiryMessage = "Use a positive whole number of Unix milliseconds, or null for never.";
+const userMetaPatch = z.record(z.string(), z.unknown()).nullable().optional();
+
 export const updateAssetBodySchema = component("UpdateAssetRequest", z.strictObject({
-  description: z.string().optional(),
-  userMeta: z.record(z.string(), z.unknown()).optional(),
+  description: z.string().nullable().optional(),
+  userMeta: userMetaPatch,
   activeVersionId: z.string().nullable().optional(),
-  expiresAt: z.number().int().optional(),
+  expiresAt: z.number().int(expiryMessage).positive(expiryMessage).nullable().optional(),
   /**
    * Set the access mode (ADR-013 B7, ADR-014 §1). `password` requires
    * `password`; `public` and `restricted` forbid it, so neither can be typed
@@ -627,7 +631,7 @@ export const updateAssetBodySchema = component("UpdateAssetRequest", z.strictObj
 // --- Version update ---
 
 export const updateVersionBodySchema = component("UpdateVersionRequest", z.strictObject({
-  userMeta: z.record(z.string(), z.unknown()).optional(),
+  userMeta: userMetaPatch,
 }));
 
 // --- Set active version ---

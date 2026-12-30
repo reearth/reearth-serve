@@ -49,7 +49,7 @@ jobRoutes.get("/",
     const user = c.get("user");
     const sessionId = c.get("sessionId");
     const { workspaceId, projectId, ...page } = c.req.valid("query");
-    const answer = ({ items, cursor }: ListResult<Job>) => c.json({ jobs: items.map(toJobResponse), cursor });
+    const answer = ({ items, cursor }: ListResult<Job>) => c.json({ jobs: items.map((job) => toJobResponse(job, c.get("restartedTypes"))), cursor });
 
     if (!user) {
       if (!sessionId) return c.json({ jobs: [], cursor: undefined });
@@ -92,7 +92,7 @@ jobRoutes.get("/:id",
     const { id } = c.req.valid("param");
     const access = await authorizeJob(accessCtx(c), await jobs.find(id), "read_job");
     if (!access.ok) return deniedResponse(c, access, { notFound: "job_not_found" });
-    return c.json({ job: toJobResponse(access.value) });
+    return c.json({ job: toJobResponse(access.value, c.get("restartedTypes")) });
   },
 );
 
@@ -134,7 +134,7 @@ jobRoutes.post("/:id/retry",
       const refused = await refuseOrSave();
       if (refused) return refused;
       await c.get("verificationQueue")?.send(message);
-      return c.json({ job: toJobResponse(restarted) });
+      return c.json({ job: toJobResponse(restarted, c.get("restartedTypes")) });
     }
 
     if (job.type === BACKFILL_JOB_TYPE) {
@@ -145,7 +145,7 @@ jobRoutes.post("/:id/retry",
       const refused = await refuseOrSave();
       if (refused) return refused;
       await c.get("backfillQueue")?.send(message);
-      return c.json({ job: toJobResponse(restarted) });
+      return c.json({ job: toJobResponse(restarted, c.get("restartedTypes")) });
     }
 
     const message = await extractionMessageForJob(job, c.get("metadata"), c.get("versions"));
@@ -153,7 +153,7 @@ jobRoutes.post("/:id/retry",
     const refused = await refuseOrSave();
     if (refused) return refused;
     await c.get("extractionQueue")?.send(message);
-    return c.json({ job: toJobResponse(restarted) });
+    return c.json({ job: toJobResponse(restarted, c.get("restartedTypes")) });
   },
 );
 

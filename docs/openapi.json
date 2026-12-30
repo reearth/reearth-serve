@@ -1140,6 +1140,10 @@
           },
           "versionId": {
             "type": "string"
+          },
+          "willRetry": {
+            "description": "`true` means that the server will start this failed job again by itself, usually within about ten minutes. `false` means that it does not promise to. A server that does not start jobs again by itself always answers `false`. Only present on failed jobs.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -1167,7 +1171,7 @@
             "type": "string"
           },
           "hash": {
-            "description": "`md5:<hex>` for a single file or an extracted entry. `crc32:<8 hex>` for a zip entry listed in place from the central directory, before or without extraction.",
+            "description": "For a single file, `md5:<32 hex>` only when its entity tag has the form of an MD5. Tags with a part count are left out. For an extracted entry, `md5:<32 hex>` of its uncompressed bytes when available. For an entry listed in place, `crc32:<8 hex>` and the uncompressed size are used together.",
             "type": "string"
           },
           "sha256": {
@@ -1244,14 +1248,24 @@
         "type": "object",
         "properties": {
           "description": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "userMeta": {
-            "type": "object",
-            "propertyNames": {
-              "type": "string"
-            },
-            "additionalProperties": {}
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "activeVersionId": {
             "type": [
@@ -1260,9 +1274,16 @@
             ]
           },
           "expiresAt": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "access": {
             "$ref": "#/components/schemas/AssetAccess"
@@ -1282,11 +1303,18 @@
         "type": "object",
         "properties": {
           "userMeta": {
-            "type": "object",
-            "propertyNames": {
-              "type": "string"
-            },
-            "additionalProperties": {}
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -3093,7 +3121,8 @@
         "schema": {
           "type": "string"
         },
-        "description": "Filename of the uploaded file"
+        "description": "Percent-encoded UTF-8 filename. Encode spaces as %20 and literal percent signs as %25. The server decodes once and validates the resulting filename.",
+        "example": "%E6%9D%B1%E4%BA%AC.txt"
       },
       "ContentLengthHeader": {
         "name": "Content-Length",
@@ -3867,7 +3896,7 @@
           "Assets"
         ],
         "summary": "Upload a file (direct streaming)",
-        "description": "Upload a file using streaming body. Set filename via X-Filename header.",
+        "description": "Stream the file in the request body. Send its percent-encoded UTF-8 name in X-Filename.",
         "parameters": [
           {
             "$ref": "#/components/parameters/FilenameHeader"
@@ -4133,7 +4162,7 @@
           "Versions"
         ],
         "summary": "Update version metadata",
-        "description": "Update mutable version fields: userMeta.",
+        "description": "Send an object to replace userMeta, null to clear it, or omit it to leave it unchanged.",
         "responses": {
           "200": {
             "description": "Updated version",
@@ -4594,7 +4623,7 @@
           "Assets"
         ],
         "summary": "List files in asset (NDJSON stream)",
-        "description": "Returns a stream of newline-delimited JSON (`application/x-ndjson`): one `FileEntry` object per line, each terminated by `\\n`. The schema below describes a single line. A readable list with no matches returns an empty stream. In-place entries take precedence over the manifest. After extraction, Serve checks the original if missed entries are enabled. If the reader refuses a zip or an archive without a recorded index, Serve can use the manifest alone. Refusal of another indexed format or an open reader unable to list returns 409 even for an unmatched prefix. An unrecovered storage error before streaming returns 500. Discard interrupted lists.",
+        "description": "Returns a stream of newline-delimited JSON (`application/x-ndjson`): one `FileEntry` object per line, each terminated by `\\n`. The schema below describes a single line. A readable list with no matches returns an empty stream. In-place entries take precedence over the manifest. For legacy versions served from two folders, Serve lists the older manifest only if the version folder contains no files. Otherwise even a filtered list returns 409. After extraction, Serve checks the original if missed entries are enabled. If the reader refuses a zip or an archive without a recorded index, Serve can use the manifest alone. Refusal of another indexed format or an open reader unable to list returns 409 even for an unmatched prefix. An unrecovered storage error before streaming returns 500. Discard interrupted lists.",
         "responses": {
           "200": {
             "description": "NDJSON stream of file entries",
@@ -5125,7 +5154,7 @@
           "Assets"
         ],
         "summary": "Update asset metadata",
-        "description": "Update mutable asset fields: description, userMeta, activeVersionId, expiresAt, the access mode (ADR-013 B7, ADR-014) and the SPA fallback (ADR-013 C1). `{\"access\":\"password\",\"password\":\"…\"}` protects a site (archive) asset in a project with a shared password; `{\"access\":\"restricted\"}` limits any project asset to project members who send their OIDC bearer; `{\"access\":\"public\"}` removes either. Setting or changing the password invalidates every outstanding auth cookie. `{\"spa\":true}` makes an extensionless miss inside the archive serve its root `index.html` with status 200. `expiresAt` is a whole number of Unix milliseconds, and 0 means never. An asset without a project can expire sooner, not later.",
+        "description": "Update mutable asset fields: description, userMeta, activeVersionId, expiresAt, the access mode (ADR-013 B7, ADR-014) and the SPA fallback (ADR-013 C1). `{\"access\":\"password\",\"password\":\"<your-password>\"}` protects a site (archive) asset in a project with a shared password; `{\"access\":\"restricted\"}` limits any project asset to project members who send their OIDC bearer; `{\"access\":\"public\"}` removes either. Setting or changing the password invalidates every outstanding auth cookie. `{\"spa\":true}` makes an extensionless miss inside the archive serve its root `index.html` with status 200. Omit a field to keep it. Send null to clear description, userMeta or expiresAt. An empty string and an empty object remain values. Each version, including version 0, keeps its own `userMeta` when you clear the asset's copy, so send `{\"userMeta\":null}` to `PATCH /api/v1/assets/{id}/versions/{versionId}` to clear that version's copy. `expiresAt` takes a positive whole number of Unix milliseconds or null for never. A PATCH cannot extend or remove the deadline of an asset without a project.",
         "responses": {
           "200": {
             "description": "Updated asset",

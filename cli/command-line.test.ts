@@ -64,6 +64,17 @@ afterEach(() => {
   rmSync(configDir, { recursive: true, force: true });
 });
 
+function capturePatches() {
+  const bodies: unknown[] = [];
+  server.prependListener("request", (req) => {
+    if (req.method !== "PATCH") return;
+    let text = "";
+    req.setEncoding("utf8").on("data", chunk => { text += chunk; });
+    req.on("end", () => bodies.push(JSON.parse(text)));
+  });
+  return bodies;
+}
+
 /** Run the CLI the way the README documents it. */
 function cli(...args: string[]): Promise<{ code: unknown; stdout: string; stderr: string }> {
   const env = {
@@ -204,7 +215,9 @@ test.each([
   ["upload", "--site"], ["upload", "--password"], ["upload", "--site --password"],
   ["asset create", "--site"], ["asset create", "--password"], ["asset create", "--site --password"],
 ])("%s with %s prints only URLs in text and the configured asset in JSON", { timeout: 60_000 }, async (command, flags) => {
-  vi.stubEnv("REEARTH_SERVE_SITE_PASSWORD", "test-site-only");
+  const bodies = capturePatches();
+  const password = "test-site-only";
+  vi.stubEnv("REEARTH_SERVE_SITE_PASSWORD", password);
   onTestFinished(() => { vi.unstubAllEnvs(); });
   const file = join(configDir, "map.zip");
   writeFileSync(file, "map");
@@ -241,6 +254,11 @@ test.each([
   expect(text.code).toBe(0);
   const lines = [urls.url, "Site: " + urls.siteUrl, ...(named ? ["Named site: " + namedSiteUrl] : [])];
   expect(text.stdout).toBe(lines.join("\n") + "\n");
+  const expected = {
+    ...(flags.includes("--site") && { spa: true }),
+    ...(flags.includes("--password") && { access: "password", password }),
+  };
+  expect(bodies).toEqual([expected, expected]);
 });
 
 test("a refused site change stops the upload command before it claims a name", { timeout: 60_000 }, async () => {
@@ -765,4 +783,19 @@ test("workspace member list rejects a nonadjacent repeat even if the role change
   expect(await cli("workspace", "member", "list")).toEqual({
     code: 1, stdout: "", stderr: "Error: The server listed a member twice. Try again.\n",
   });
+});
+
+test("asset update clears selected fields and distinguishes empty values", { timeout: 60_000 }, async () => {
+  const bodies = capturePatches();
+  reply = { status: 200, body: '{"asset":{},"version":{}}' };
+  const update = (...args: string[]) => cli("asset", "update", "a", "--json", ...args);
+  expect((await update("--clear-description", "--user-meta", "null", "--clear-expiry")).code).toBe(0);
+  expect((await update("--description", "", "--user-meta", "{}")).code).toBe(0);
+  expect((await update("--clear-expiry")).code).toBe(0);
+  expect((await cli("asset", "version", "update", "a", "v", "--user-meta", "null", "--json")).code).toBe(0);
+  expect((await update("--description", "keep", "--clear-description")).code).toBe(1);
+  expect(bodies).toEqual([
+    { description: null, userMeta: null, expiresAt: null }, { description: "", userMeta: {} },
+    { expiresAt: null }, { userMeta: null },
+  ]);
 });

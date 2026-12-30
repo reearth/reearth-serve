@@ -62,7 +62,8 @@ export const filenameHeaderParam: ParameterSpec = {
   in: "header",
   required: true,
   schema: { type: "string" },
-  description: "Filename of the uploaded file",
+  description: "Percent-encoded UTF-8 filename. Encode spaces as %20 and literal percent signs as %25. The server decodes once and validates the resulting filename.",
+  example: "%E6%9D%B1%E4%BA%AC.txt",
 };
 
 export const contentLengthHeaderParam: ParameterSpec = {

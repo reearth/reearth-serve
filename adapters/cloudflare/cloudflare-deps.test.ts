@@ -52,6 +52,13 @@ describe("buildDeps", () => {
     vi.restoreAllMocks();
   });
 
+  test("the cleanup starts jobs again only with CLEANUP_SCHEDULED=true and a secret that containers can start with", () => {
+    const scheduled = (CLEANUP_SCHEDULED?: string, INTERNAL_API_SECRET?: string) =>
+      buildDeps({ ...env, CLEANUP_SCHEDULED, INTERNAL_API_SECRET }, archives).cleanupScheduled;
+    expect([undefined, "", "false", "TRUE", "1", "true"].map((value) => scheduled(value, "s".repeat(32)))).toEqual([false, false, false, false, false, true]);
+    expect([undefined, "", "s".repeat(31)].map((secret) => scheduled("true", secret))).toEqual([false, false, false]);
+  });
+
   test("R2_SCOPED_CREDENTIALS reaches the launcher as set", () => {
     for (const R2_SCOPED_CREDENTIALS of ["true", "false", "yes", undefined]) {
       expect(buildDeps({ ...env, R2_SCOPED_CREDENTIALS }, archives).containers).toMatchObject({ config: { scopedCredentials: R2_SCOPED_CREDENTIALS } });
