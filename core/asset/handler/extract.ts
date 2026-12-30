@@ -58,7 +58,7 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
     }
 
     // If a job already exists and is pending/running, return it
-    if (existingJob && isOpen(existingJob)) return c.json({ job: toJobResponse(existingJob) });
+    if (existingJob && isOpen(existingJob)) return c.json({ job: toJobResponse(existingJob, c.get("restartedTypes")) });
 
     // Create new extraction job
     const now = Date.now();
@@ -87,7 +87,7 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
       : (await save()) ? { ok: true } : { ok: false, reason: "changed" };
     if (!start.ok) {
       const current = await jobs.find(id);
-      if (current && isOpen(current)) return c.json({ job: toJobResponse(current) });
+      if (current && isOpen(current)) return c.json({ job: toJobResponse(current, c.get("restartedTypes")) });
       return start.reason === "limited"
         ? tooManyStarts(c, start.retryAfterSeconds)
         : problem(c, "concurrent_change", "The asset or its job changed meanwhile. Send the request again.");
@@ -104,6 +104,6 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
       });
     }
 
-    return c.json({ job: toJobResponse(job) }, 201);
+    return c.json({ job: toJobResponse(job, c.get("restartedTypes")) }, 201);
   });
 }

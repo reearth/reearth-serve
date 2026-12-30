@@ -17,7 +17,7 @@ function droppedKeys(keys: string[], args: SqlValue[]): string[] {
 describe("every schema field reaches a column or the meta JSON", () => {
   test("asset upsert", () => {
     const notUpserted = new Set(["currentVersion", "versionCount", "access", "spa"]);
-    const keys = Object.keys(assetMetadataSchema.shape).filter((k) => !notUpserted.has(k));
+    const keys = [...Object.keys(assetMetadataSchema.shape), "sessionId"].filter((k) => !notUpserted.has(k));
     const args = assetUpsertArgs(sentinelModel(keys) as never);
     expect(droppedKeys(keys, args)).toEqual([]);
   });

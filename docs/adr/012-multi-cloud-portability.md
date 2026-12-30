@@ -315,6 +315,10 @@ and calls every minute. On Google Cloud, Cloud Scheduler starts it as a job.
 EventBridge and Cloud Scheduler can both send a request themselves, but would need
 the secret in their configuration, and Terraform would then keep it in its state.
 
+A server cannot see whether something calls its cron, or whether its Worker has a
+trigger. `CLEANUP_SCHEDULED=true` says so, next to each cron that this repository
+ships. Without it, failed jobs answer `willRetry: false`.
+
 ### 9. Requests on one process
 
 On Cloudflare the platform limits what one request can do to others. On Node one
@@ -374,7 +378,7 @@ Run the SQL server on `localhost` next to each Serve instance (the usual sidecar
 **Positive**
 
 - Provider code is confined to `adapters/<cloud>/` and `runtime/<cloud>/`; `core/` compiles without `@cloudflare/workers-types`.
-- The e2e suite runs against `runtime/node` + `adapters/memory/` with no cloud credentials, in CI on every change. Presigned upload and container tests are skipped there. A separate CI job runs the S3 adapter, and the Node runtime on it, against an S3-compatible server. `npm run test:libsql` and `npm run test:docker` do the same with sqld and with real containers.
+- The e2e suite runs against `runtime/node` + `adapters/memory/` with no cloud credentials, in CI on every change. Presigned upload and container tests are skipped there. A separate CI job runs the S3 adapter, and the Node runtime on it, against an S3-compatible server. Another runs the SQL and blob suites against sqld (`npm run test:libsql`). Two more suites run only by hand: the e2e suite on sqld (`bash scripts/test-libsql.sh -- npm run test:e2e:node`) and `npm run test:docker` with real containers.
 - SQL stays a single dialect. The off-Cloudflare database backend can change (any Hrana server) without a Serve release.
 - Asset create, version create, job status, asset delete and version delete are atomic on every runtime, including D1 (`AtomicWrites`, `adapters/sql/writes.ts`). The expiry cleanup deletes an asset through the same write.
 

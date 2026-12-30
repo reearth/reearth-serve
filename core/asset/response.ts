@@ -1,15 +1,19 @@
 /**
  * Asset and version rows as the API shows them.
  *
- * The rows carry ledger fields that are not part of the API (`blobKey`
- * and `storeEtag`, ADR-017 §3 and §4). Every route that sends an asset or a version passes it through
- * here, so where the bytes live stays an implementation detail. For the same
- * reason `container.index` and `container.pack` name the format of the object
+ * The rows carry fields that are not part of the API (`sessionId`, ADR-002,
+ * `blobKey` and `storeEtag`, ADR-017 §3 and §4). Every route that sends an
+ * asset or a version passes it through here, and only the fields its schema
+ * names go out, so where the bytes live stays an implementation detail. For the
+ * same reason `container.index` and `container.pack` name the format of the object
  * and not its key: the key of a shared blob would show which rows have the same
  * bytes. The stored
  * `contentType` is normalized on the way out, as every response header is.
  */
-import type { AssetMetadata as ApiAssetMetadata, AssetVersion as ApiAssetVersion } from "../../shared/api";
+import {
+  assetMetadataSchema, assetVersionSchema,
+  type AssetMetadata as ApiAssetMetadata, type AssetVersion as ApiAssetVersion,
+} from "../../shared/api";
 import { storedMediaType } from "../file/media-type";
 import type { AssetMetadata, AssetVersion, ContainerMeta } from "./model";
 
@@ -25,28 +29,27 @@ function containerResponse(container: ContainerMeta | undefined): { container?: 
   return { container: "index" in container ? { ...container, index: ZIP_INDEX_FORMAT } : container };
 }
 
-function responseFields<T extends { originalSize?: number }>(fields: T): T {
+function keepPublic<T extends { originalSize?: number }>(schema: { shape: object }, fields: T): T {
   const size = fields.originalSize;
   if (size !== undefined && (!Number.isSafeInteger(size) || size < 0)) delete fields.originalSize;
   // Nulls inside userMeta belong to the caller.
   for (const key in fields) {
-    if (fields[key] === null) delete fields[key];
+    if (fields[key] === null || !Object.hasOwn(schema.shape, key)) delete fields[key];
   }
   return fields;
 }
 
 export function toVersionResponse(version: AssetVersion): ApiAssetVersion {
-  const { blobKey: _blobKey, storeEtag: _storeEtag, ...rest } = version;
-  return responseFields({ ...rest, contentType: storedMediaType(version.contentType), ...containerResponse(version.container) });
+  return keepPublic(assetVersionSchema, { ...version, contentType: storedMediaType(version.contentType), ...containerResponse(version.container) });
 }
 
 export function toAssetResponse(asset: AssetMetadata): ApiAssetMetadata {
-  const { blobKey: _blobKey, storeEtag: _storeEtag, originalDeleted, currentVersion, expiresAt, ...rest } = asset;
+  const { originalDeleted, currentVersion, expiresAt, ...rest } = asset;
   if (originalDeleted) {
     delete rest.integrity;
     delete rest.thumbnails;
   }
-  return responseFields<ApiAssetMetadata>({
+  return keepPublic<ApiAssetMetadata>(assetMetadataSchema, {
     // A new upload has not yet passed through the stored row defaults.
     access: "public",
     spa: false,
