@@ -303,7 +303,7 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   const parsedAtUpload = container !== undefined && !("format" in container);
   const hosting = servesSite
     ? src.inPlace
-      ? (version ?? asset).hosting ?? (parsedAtUpload ? null : await readSiteHostingInPlace(src, src.inPlace))
+      ? (version ?? asset).hosting ?? (parsedAtUpload ? null : await readSiteHostingInPlace(src, src.inPlace, "entry"))
       : hostingFor(asset, version)
     : null;
 

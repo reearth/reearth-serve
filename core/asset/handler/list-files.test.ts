@@ -254,6 +254,7 @@ describe("GET /api/v1/assets/:id/files for the served version", () => {
 
   test("a manifest the extractor wrote under the asset's own prefix still answers", async () => {
     const f = await overFirstUpload("data.tar.gz", new Uint8Array(400), "tar.gz");
+    await f.storage.deleteMany((await f.storage.list(`assets/${ASSET_ID}/v/${VERSION_ID}/files/`)).keys);
     const manifest = '{"path":"x.txt","size":1,"contentType":"text/plain; charset=utf-8","hash":"md5:00112233445566778899aabbccddeeff"}\n';
     await f.storage.put(`assets/${ASSET_ID}/_archive/_manifest.jsonl`, new Blob([manifest]).stream(), "application/x-ndjson", manifest.length);
     expect((await listing(f)).map((e) => e.path)).toEqual(["x.txt"]);
@@ -364,5 +365,143 @@ describe("the filter of a stored list", () => {
     expect((await reader.read()).value).toBe(`${a}\n`);
     await reader.cancel("left");
     await vi.waitFor(() => expect(cancel).toHaveBeenCalledWith("left"));
+  });
+});
+
+describe("a cached zip while the upload URL is valid", () => {
+  const key = `assets/${ASSET_ID}/site.zip`;
+  const make = (name: string, body: string, flags = 0, method = 0) => writeZip([
+    { name, data: new TextEncoder().encode(body), flags, method },
+    { name: "pad", data: new Uint8Array(4 - body.length) },
+  ]);
+
+  async function cached(bytes: Uint8Array) {
+    const f = await siteFixture();
+    f.versions.versions.delete(VERSION_ID);
+    await put(f.storage, key, bytes);
+    Object.assign(f.metadata.assets.get(ASSET_ID)!, {
+      size: bytes.length, createdAt: Date.now(), storeEtag: (await f.storage.head(key))!.etag,
+      archiveFormat: "zip", status: "extracting", fileCount: undefined,
+    });
+    await listing(f);
+    return f;
+  }
+
+  test.each([
+    ["empty", make("a.txt", "")],
+    ["encrypted", make("a.txt", "old", 1)],
+    ["unsupported method", make("a.txt", "old", 0, 12)],
+    ["missing", make("b.txt", "old")],
+    ["range past the end", make("a.txt", "a")],
+  ] as const)("checks an answer without bytes once for %s", async (kind, before) => {
+    const f = await cached(before);
+    await put(f.storage, key, make("a.txt", "abcd"));
+    const head = vi.spyOn(f.storage, "head");
+    const range = kind === "range past the end";
+    const res = await f.app.request(`/files/${ASSET_ID}/a.txt`, { headers: range ? { Range: "bytes=2-3" } : {} });
+    expect(res.status).toBe(range ? 206 : 200);
+    expect(await res.text()).toBe(range ? "cd" : "abcd");
+    expect(head.mock.calls.filter(([k]) => k === key)).toHaveLength(1);
+  });
+
+  test("a reload shared with an earlier zip cannot answer for a newer tag", async () => {
+    const f = await cached(make("c.txt", "old"));
+    function gate() {
+      let open!: () => void;
+      const opened = new Promise<void>(resolve => { open = resolve; });
+      return { open, opened };
+    }
+    const checking = gate(), resume = gate();
+    const head = f.storage.head.bind(f.storage);
+    const heads = vi.spyOn(f.storage, "head").mockImplementationOnce(async name => {
+      checking.open();
+      await resume.opened;
+      return head(name);
+    });
+    const first = files(f);
+    await checking.opened;
+
+    await put(f.storage, key, make("b.txt", "mid"));
+    const captured = gate(), release = gate();
+    const get = f.storage.get.bind(f.storage);
+    const reads = vi.spyOn(f.storage, "get").mockImplementationOnce(async (...args) => {
+      const file = await get(...args);
+      captured.open();
+      await release.opened;
+      return file;
+    });
+    const second = listing(f);
+    await captured.opened;
+
+    await put(f.storage, key, make("c.txt", "new"));
+    const load = f.deps.archives.load.bind(f.deps.archives);
+    vi.spyOn(f.deps.archives, "load").mockImplementationOnce((...args) => {
+      const joined = load(...args);
+      release.open();
+      return joined;
+    });
+    resume.open();
+    const res = await first;
+    expect((await second).map(e => e.path)).toEqual(["b.txt", "pad"]);
+    expect(res.status).toBe(500);
+    await expectProblem(res, 500, "internal_error");
+    expect((await listing(f)).map(e => e.path)).toEqual(["c.txt", "pad"]);
+    expect(heads).toHaveBeenCalledTimes(2);
+    expect(reads).toHaveBeenCalledTimes(2);
+  });
+
+  test("a directory redirect shares the tag check for the missing name", async () => {
+    const f = await cached(make("docs/index.html", "home"));
+    const head = vi.spyOn(f.storage, "head");
+    expect((await f.app.request(`/files/${ASSET_ID}/docs`)).status).toBe(301);
+    expect(head.mock.calls.filter(([k]) => k === key)).toHaveLength(1);
+  });
+
+  test.each(["direct", "shared blob", "expired", "no completion tag"])("a warm %s list needs no head", async kind => {
+    const bytes = make("a.txt", "a");
+    const f = await cached(bytes);
+    const asset = f.metadata.assets.get(ASSET_ID)!;
+    if (kind === "expired") asset.createdAt = Date.now() - 24 * 60 * 60 * 1000;
+    if (kind === "shared blob") {
+      asset.blobKey = "blobs/ws/hash/copy";
+      await put(f.storage, asset.blobKey, bytes);
+    }
+    if (kind === "direct" || kind === "no completion tag") {
+      delete asset.storeEtag;
+      asset.integrity = kind === "direct" ? "verified" : "pending";
+    }
+    await listing(f);
+    const head = vi.spyOn(f.storage, "head");
+    const get = vi.spyOn(f.storage, "get");
+    expect(await listing(f)).toHaveLength(2);
+    expect(head).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  test("an empty file with an unchanged tag answers after one check", async () => {
+    const f = await cached(make("a.txt", ""));
+    const head = vi.spyOn(f.storage, "head");
+    const res = await f.app.request(`/files/${ASSET_ID}/a.txt`);
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("");
+    expect(head.mock.calls.filter(([k]) => k === key)).toHaveLength(1);
+  });
+
+  test("a longer replacement that cannot be opened at the recorded size has no list or entry", async () => {
+    const f = await cached(make("a.txt", "old"));
+    await put(f.storage, key, make("longer.txt", "abcd"));
+    await expectProblem(await files(f), 409, "files_not_ready");
+    expect((await f.app.request(`/files/${ASSET_ID}/longer.txt`)).status).toBe(404);
+  });
+
+  test("a refused archive stays closed during a directory lookup", async () => {
+    const f = await cached(make("a.txt", "old"));
+    await put(f.storage, key, new Uint8Array(make("a.txt", "old").length));
+    await expectProblem(await files(f), 409, "files_not_ready");
+    const head = vi.spyOn(f.storage, "head");
+    const get = vi.spyOn(f.storage, "get");
+    expect((await f.app.request(`/files/${ASSET_ID}/directory`)).status).toBe(404);
+    expect(head.mock.calls.filter(([k]) => k === key)).toEqual([]);
+    expect(get.mock.calls.filter(([k]) => k === key)).toEqual([]);
   });
 });
