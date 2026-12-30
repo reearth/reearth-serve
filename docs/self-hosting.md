@@ -268,7 +268,7 @@ once the file has at least 256 MiB and more than half of it is free. The file th
 shrinks to the data that is left. Writes wait until the rebuild ends: 2 to 3 seconds
 in our tests with 270 MiB left, and longer with more data or a slower disk. Serve
 gives up on a write after 15 seconds. A database that is already in this state is
-rebuilt about 10 seconds after its first start with the timer.
+rebuilt soon after its first start with the timer.
 
 The rebuild needs free disk for about three times the data that is left. Part of
 that is a temporary copy. `SQLITE_TMPDIR=/var/lib/sqld` puts it, and SQLite's other
