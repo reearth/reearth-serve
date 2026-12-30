@@ -11,6 +11,7 @@ import { denyAnonymousUpload } from "./shared";
 import { jobResponseSchema, idParamSchema } from "../../../shared/openapi";
 import { jsonError, jsonResponse } from "../../openapi";
 import { failureClassOf } from "../../job/failure-class";
+import { toJobResponse } from "../../job/response";
 import { isOpen, type Job } from "../../job/model";
 import { startOver, tooManyStarts, tooManyStartsSpec, type StartResult } from "../../job/start-limit";
 
@@ -56,7 +57,7 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
     }
 
     // If a job already exists and is pending/running, return it
-    if (existingJob && isOpen(existingJob)) return c.json({ job: existingJob });
+    if (existingJob && isOpen(existingJob)) return c.json({ job: toJobResponse(existingJob) });
 
     // Create new extraction job
     const now = Date.now();
@@ -85,7 +86,7 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
       : (await save()) ? { ok: true } : { ok: false, reason: "changed" };
     if (!start.ok) {
       const current = await jobs.find(id);
-      if (current && isOpen(current)) return c.json({ job: current });
+      if (current && isOpen(current)) return c.json({ job: toJobResponse(current) });
       return start.reason === "limited"
         ? tooManyStarts(c, start.retryAfterSeconds)
         : problem(c, "concurrent_change", "The asset or its job changed meanwhile. Send the request again.");
@@ -102,6 +103,6 @@ export function registerExtractRoute(app: Hono<AppEnv>) {
       });
     }
 
-    return c.json({ job }, 201);
+    return c.json({ job: toJobResponse(job) }, 201);
   });
 }
