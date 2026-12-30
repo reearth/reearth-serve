@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, test, expect, beforeAll } from "vitest";
+import { jobResponseSchema } from "../shared/openapi";
 import { expectProblem } from "../core/errors.testing";
 import { BASE, buildMiniZip, crc32, internalHeaders, rawGet, rewriteUrl, uploadFile } from "./helpers";
 
@@ -8,11 +9,17 @@ const NODE_RUNTIME = process.env.E2E_NODE_RUNTIME === "true";
 
 type Outcome = { fileCount: number; extractedSize: number };
 
+async function readJob(id: string, headers: Record<string, string>) {
+  const res = await fetch(`${BASE}/api/v1/jobs/${id}`, { headers });
+  expect(res.status).toBe(200);
+  return jobResponseSchema.parse(await res.json()).job;
+}
+
 /** Waits for the container to finish the job, or reports in its place when none runs. */
 async function finishJob(jobId: string, headers: Record<string, string>, outcome: Outcome, whileRunning?: () => Promise<void>) {
   if (containerAvailable) {
     await expect.poll(async () => {
-      const job = await (await fetch(`${BASE}/api/v1/jobs/${jobId}`, { headers })).json() as { status: string };
+      const job = await readJob(jobId, headers);
       return job.status;
     }, { timeout: 90_000, interval: 1000 }).toBe("completed");
     return;
@@ -121,12 +128,10 @@ describe("Archive & Job", () => {
       expect(uploadBody.asset.jobId).toBe(assetId);
 
       // Job should exist and be pending
-      const jobRes = await fetch(`${BASE}/api/v1/jobs/${assetId}`, { headers });
-      expect(jobRes.status).toBe(200);
-      const job = await jobRes.json() as any;
+      const job = await readJob(assetId, headers);
       // A real container may have started it already.
       if (!containerAvailable) expect(job.status).toBe("pending");
-      expect(job.failureClass).toBe("slower-reads");
+      expect(job).not.toHaveProperty("failureClass");
 
       await finishJob(assetId, headers, { fileCount: 1, extractedSize: 5 }, async () => {
         const assetDuring = await (await fetch(`${BASE}/api/v1/assets/${assetId}`, { headers })).json() as any;
@@ -155,7 +160,7 @@ describe("Archive & Job", () => {
       });
       expect(failRes.status).toBe(200);
 
-      const job = await (await fetch(`${BASE}/api/v1/jobs/${assetId}`, { headers })).json() as any;
+      const job = await readJob(assetId, headers);
       expect(job).toMatchObject({ status: "failed", failureClass: "slower-reads" });
       const asset = await (await fetch(`${BASE}/api/v1/assets/${assetId}`, { headers })).json() as any;
       expect(asset.asset.status).toBe("ready");
@@ -178,7 +183,7 @@ describe("Archive & Job", () => {
       });
       expect(failRes.status).toBe(200);
 
-      const job = await (await fetch(`${BASE}/api/v1/jobs/${assetId}`, { headers })).json() as any;
+      const job = await readJob(assetId, headers);
       expect(job).toMatchObject({ status: "failed", failureClass: "missing-feature" });
       const asset = await (await fetch(`${BASE}/api/v1/assets/${assetId}`, { headers })).json() as any;
       expect(asset.asset.status).toBe("failed");
@@ -201,7 +206,7 @@ describe("Archive & Job", () => {
       expect(version.jobId).toBeDefined();
       expect(version.jobId).not.toBe(assetId);
 
-      const versionJob = await (await fetch(`${BASE}/api/v1/jobs/${version.jobId}`, { headers })).json() as any;
+      const versionJob = await readJob(version.jobId, headers);
       expect(versionJob.versionId).toBe(version.id);
 
       await finishJob(version.jobId, headers, { fileCount: 1, extractedSize: 2 });
@@ -240,11 +245,10 @@ describe("Archive & Job", () => {
 
       // Poll job until completed or failed (max 90s)
       let jobStatus = "pending";
-      let lastJob: any;
+      let lastJob;
       for (let i = 0; i < 30; i++) {
         await new Promise((r) => setTimeout(r, 3000));
-        const res = await fetch(`${BASE}/api/v1/jobs/${assetId}`, { headers });
-        lastJob = await res.json() as any;
+        lastJob = await readJob(assetId, headers);
         jobStatus = lastJob.status;
         if (jobStatus === "completed" || jobStatus === "failed") break;
       }

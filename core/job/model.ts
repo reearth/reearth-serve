@@ -1,9 +1,6 @@
-// Re-export shared API types
-export type { Job } from "../../shared/api";
-import type { Job } from "../../shared/api";
+import type { StoredJob } from "../../shared/api";
 
-// Worker-only types
-
+export type Job = StoredJob;
 export const isOpen = ({ status }: Job) => status === "pending" || status === "running";
 
 export type JobType = Job["type"];

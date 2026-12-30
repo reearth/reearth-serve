@@ -1,4 +1,4 @@
-import type { Job } from "../../shared/api";
+import type { Job } from "./model";
 
 export const MAX_RETRIES = 5;
 

@@ -171,6 +171,29 @@ describe("an entry that a finished extraction left out", () => {
     expect(entries).not.toHaveBeenCalled();
   });
 
+  test.each([ON, NO_ARCHIVE_SETTINGS])("the manifest wins after a replacement with missed entries $missedFromOriginal", async settings => {
+    const f = await siteFixture({ deps: { archiveSettings: settings } });
+    f.versions.versions.delete(VERSION_ID);
+    const root = `assets/${ASSET_ID}`;
+    const key = `${root}/site.zip`;
+    const put = (name: string, data: Uint8Array) => f.storage.put(name, new Response(new Uint8Array(data)).body!, "application/octet-stream", data.length);
+    const zip = (name: string) => writeZip([{ name: "a.txt", data: text("zip") }, { name, data: text("new") }]);
+    await put(key, zip("x.txt"));
+    const asset = f.metadata.assets.get(ASSET_ID)!;
+    Object.assign(asset, { size: zip("x.txt").length, createdAt: Date.now(), storeEtag: (await f.storage.head(key))!.etag, archiveFormat: "zip", status: "extracting", fileCount: undefined });
+    const list = async () => paths(await (await f.app.request(`/api/v1/assets/${ASSET_ID}/files`, { headers: f.auth })).text());
+    expect(await list()).toEqual(["a.txt", "x.txt"]);
+    await put(`${root}/files/a.txt`, text("stored"));
+    await put(`${root}/_archive/_manifest.jsonl`, text('{"path":"a.txt","size":6,"contentType":"text/plain"}\n'));
+    await put(key, zip("b.txt"));
+    Object.assign(asset, { status: "ready", fileCount: 1 });
+    expect(await list()).toEqual(settings.missedFromOriginal ? ["a.txt", "b.txt"] : ["a.txt"]);
+    const get = (path: string) => f.app.request(`/files/${ASSET_ID}/${path}`, { headers: f.auth });
+    expect(await (await get("a.txt")).text()).toBe("stored");
+    expect((await get("x.txt")).status).toBe(404);
+    expect((await get("b.txt")).status).toBe(settings.missedFromOriginal ? 200 : 404);
+  });
+
   test("is listed after the extracted files, once, and by prefix", async () => {
     const f = await extracted(ON, ["index.html", "secret.txt"]);
     const { body, manifest } = await f.list();

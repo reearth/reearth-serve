@@ -200,16 +200,20 @@ shows it to the uploader**. The time an upload takes can (see below).
   row as if every row were a copy) are the same whether or not the bytes
   were new. No blob creation time, no reference count. A quota that fails to
   move on a duplicate would itself be a signal.
-- **Entity tags stay what they were.** A multipart upload's tag is not the
-  MD5 of its bytes, while a blob written by one `PUT` has a plain MD5. So the
-  tag the store gave a presigned upload is recorded on the row
-  (`store_etag` on an asset, in `meta` on a version), and after a switch to a blob the row's `ETag`, its listed
-  `hash` and the tags of zip entries read in place are still built from it.
-  Older clients compare only sizes when they do not recognize the hash
-  scheme, so replacing the tag with a SHA-256 would make them miss changes
-  of the same size. A missing or unknown `hash` triggers a download
-  only when the current CLI cannot use a verified SHA-256.
-- **No text names the key.** A job's error can quote the store's client or the
+- **Entity tags stay what they were.** Serve records a presigned upload's tag
+  on the row (`store_etag` on an asset, in `meta` on a version). After a switch
+  to a blob, the original's `ETag` and the tags of zip entries read in place
+  still use that tag. For a single file, Serve lists `hash` as `md5:<hex>`
+  only when the tag contains exactly 32 hexadecimal digits, ignoring one
+  pair of surrounding quotes. Tags with a part count and weak tags do not qualify.
+  The shape is only a hint. A store can use 32 hex digits for something
+  other than an MD5. Where sync has to compare that value, a different one
+  means another download, even if the bytes are unchanged. The current CLI
+  uses verified SHA-256 first when it describes the bytes on disk. Older
+  clients that fall back to size alone when `hash` is absent can miss changes
+  of the same size. Those are
+  builds of the CLI from before `0e56c503` (#267). Upgrade them before the server.
+- **No text names the key.** A stored job error can quote the store's client or the
   extractor's log. The extractor and the verifier take the key out of every
   error before they cut, save or report it.
 - **What a client sees never depends on the ledger.** A presigned URL names
@@ -683,8 +687,8 @@ not vouch for is now hashed once by Serve.
   computed hash. A mismatch → the asset is deleted through the ordinary
   `deleteAsset` use case (rows, bytes, extracted output, usage counters, site
   hosts released), the archive's extraction job is closed, and the
-  verification job ends `failed` with both hashes in `error` and its retry
-  count past the budget, so nothing re-runs it. A mismatch is final. A read
+  verification job ends `failed` with its retry count past the budget.
+  The stored error keeps both hashes. The API returns `SHA-256 mismatch`. A mismatch is final. A read
   error is transient: the job fails with budget left and the cron re-runs it;
   if it runs out of retries the upload stays `pending` and servable and no
   `status` is touched. `failed` is therefore never written to a row: a
@@ -913,8 +917,8 @@ ledger has a confirmed one. Code: `cli/transfer.ts` (uploads), `cli/hash.ts`
     CLI says that.
   - `blob_unavailable`: retried at once, up to twice.
 - `file sync` compares size and verified SHA-256 for an unencoded file.
-  Otherwise it compares the listing's MD5 or the CRC-32 and size of a zip
-  entry read in place. Without a comparable hash it downloads the file.
+  Otherwise it compares the optional `md5:` value or the CRC-32 and size of
+  an entry read in place. Without a comparable hash it downloads the file.
   For gzip storage, a matching MD5 or CRC-32 is enough unless the local
   file starts with the gzip signature. In that case, sync downloads again
   if the verified SHA-256 is missing or matches the local file. A match

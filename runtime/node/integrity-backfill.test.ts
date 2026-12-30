@@ -113,7 +113,7 @@ describe("the cron backfills pre-ADR rows", () => {
     const jobs = await backfillJobs();
     expect(jobs).toHaveLength(1);
     expect(jobs[0]).toMatchObject({ assetId: "gone", status: "failed" });
-    expect(jobs[0].error).toContain("missing");
+    expect(jobs[0].error).toBe("Stored object is missing");
     const asset = await runtime.deps.metadata.find("gone");
     expect(asset?.sha256).toBeUndefined();
     expect(asset?.integrity).toBeUndefined();
@@ -154,6 +154,7 @@ describe("the container's report on /api/internal/jobs/:id/status", () => {
 
     const res = await report(job.id, { status: "failed", error: "read broke" });
     expect(await res.json()).toEqual({ ok: true, outcome: "retry" });
+    expect((await backfillJobs())[0].error).toBe("Integrity backfill failed");
     expect(await runtime.deps.jobs.find(job.id)).toMatchObject({ status: "failed", retryCount: 0 });
     expect((await call("GET", "/files/a1/data.txt")).status).toBe(200);
   });

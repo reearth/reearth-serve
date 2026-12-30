@@ -124,6 +124,7 @@
         ]
       },
       "FailureClass": {
+        "description": "Impact of the failure. Only present on failed jobs.",
         "type": "string",
         "enum": [
           "missing-feature",
@@ -1073,24 +1074,30 @@
               "running",
               "completed",
               "failed"
-            ]
+            ],
+            "description": "A `completed` job has finished. A `failed` job can restart automatically or by hand. A late report can still complete an extraction."
           },
           "failureClass": {
             "$ref": "#/components/schemas/FailureClass"
           },
           "createdAt": {
-            "type": "number"
+            "type": "number",
+            "description": "Unix time in milliseconds."
           },
           "updatedAt": {
-            "type": "number"
+            "type": "number",
+            "description": "Unix time in milliseconds."
           },
           "completedAt": {
+            "description": "End of a completed or failed job, in Unix milliseconds.",
             "type": "number"
           },
           "startedAt": {
-            "type": "number"
+            "type": "number",
+            "description": "Unix time in milliseconds."
           },
           "error": {
+            "description": "One short reason for failure or a count of entries omitted from a completed extraction.",
             "type": "string"
           },
           "totalFiles": {
@@ -1107,21 +1114,19 @@
             "type": "number"
           },
           "retryCount": {
-            "type": "number"
-          },
-          "retryFileCount": {
-            "type": "number"
-          },
-          "retryExtractedSize": {
+            "description": "Retry counter for the current job. Progress can reset it. It does not tell you whether a failure is final.",
             "type": "number"
           },
           "lastRun": {
+            "description": "The most recent container run to report.",
             "type": "object",
             "properties": {
               "startedAt": {
-                "type": "number"
+                "type": "number",
+                "description": "Unix time in milliseconds."
               },
               "endedAt": {
+                "description": "End reported by the run, in Unix milliseconds. Absent while the job is pending or running.",
                 "type": "number"
               }
             },
@@ -1132,9 +1137,6 @@
           "restarts": {
             "description": "How often the server has started the job over. It stops at 100. A retry by hand counts from 0 again.",
             "type": "number"
-          },
-          "sessionId": {
-            "type": "string"
           },
           "projectId": {
             "type": "string"
@@ -1168,7 +1170,7 @@
             "type": "string"
           },
           "hash": {
-            "description": "`md5:<hex>` for a single file or an extracted entry. `crc32:<8 hex>` for a zip entry listed in place from the central directory, before or without extraction.",
+            "description": "For a single file, `md5:<32 hex>` only when its entity tag has the form of an MD5. Tags with a part count are left out. For an extracted entry, `md5:<32 hex>` of its uncompressed bytes when available. For an entry listed in place, `crc32:<8 hex>` and the uncompressed size are used together.",
             "type": "string"
           },
           "sha256": {
@@ -3731,7 +3733,7 @@
                 "examples": {
                   "archive": {
                     "summary": "Archive queued for extraction",
-                    "description": "The archive starts with `status: pending`. Use its `jobId` to poll `GET /api/v1/jobs/{id}`. When extraction succeeds, the job status is `completed` and the asset status is `ready`. Read entries at `/files/{id}/{entry path}`.",
+                    "description": "Use the archive's `jobId` to poll `GET /api/v1/jobs/{id}` until `job.status` is `completed` or your deadline passes. A `failed` job may restart automatically. Check `failedFiles` for missing entries and read extracted files at `/files/{id}/{entry path}`.",
                     "value": {
                       "asset": {
                         "id": "8f3a2c1d9b7e4f60",
@@ -3930,7 +3932,7 @@
                 "examples": {
                   "archive": {
                     "summary": "Archive queued for extraction",
-                    "description": "The archive starts with `status: pending`. Use its `jobId` to poll `GET /api/v1/jobs/{id}`. When extraction succeeds, the job status is `completed` and the asset status is `ready`. Read entries at `/files/{id}/{entry path}`.",
+                    "description": "Use the archive's `jobId` to poll `GET /api/v1/jobs/{id}` until `job.status` is `completed` or your deadline passes. A `failed` job may restart automatically. Check `failedFiles` for missing entries and read extracted files at `/files/{id}/{entry path}`.",
                     "value": {
                       "asset": {
                         "id": "8f3a2c1d9b7e4f60",
@@ -4601,7 +4603,7 @@
           "Assets"
         ],
         "summary": "List files in asset (NDJSON stream)",
-        "description": "Returns a stream of newline-delimited JSON (`application/x-ndjson`): one `FileEntry` object per line, each terminated by `\\n`. The schema below describes a single line. A readable list with no matches returns an empty stream. In-place entries take precedence over the manifest. After extraction, Serve checks the original if missed entries are enabled. If the reader refuses a zip or an archive without a recorded index, Serve can use the manifest alone. Refusal of another indexed format or an open reader unable to list returns 409 even for an unmatched prefix. An unrecovered storage error before streaming returns 500. Discard interrupted lists.",
+        "description": "Returns a stream of newline-delimited JSON (`application/x-ndjson`): one `FileEntry` object per line, each terminated by `\\n`. The schema below describes a single line. A readable list with no matches returns an empty stream. In-place entries take precedence over the manifest. For legacy versions served from two folders, Serve lists the older manifest only if the version folder contains no files. Otherwise even a filtered list returns 409. After extraction, Serve checks the original if missed entries are enabled. If the reader refuses a zip or an archive without a recorded index, Serve can use the manifest alone. Refusal of another indexed format or an open reader unable to list returns 409 even for an unmatched prefix. An unrecovered storage error before streaming returns 500. Discard interrupted lists.",
         "responses": {
           "200": {
             "description": "NDJSON stream of file entries",
@@ -5489,7 +5491,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Job"
+                  "$ref": "#/components/schemas/JobResponse"
                 }
               }
             }
@@ -5524,7 +5526,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Job"
+                  "$ref": "#/components/schemas/JobResponse"
                 }
               }
             }
