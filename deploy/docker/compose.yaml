@@ -60,6 +60,8 @@ services:
     entrypoint: [docker-entrypoint.sh, /bin/sqld]
     environment:
       SQLD_NODE: standalone
+      # With the default, many parallel writes can stop all writes (ADR-012 §3).
+      SQLD_CHECKPOINT_INTERVAL_S: "10"
       # Without this key, the database would accept anyone on its network.
       SQLD_AUTH_JWT_KEY: ${DATABASE_AUTH_JWT_KEY:?run deploy/docker/new-settings.mjs first}
     volumes: [database:/var/lib/sqld]

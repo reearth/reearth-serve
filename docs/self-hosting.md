@@ -254,6 +254,17 @@ megapixels, and to 1.2 GB at 24. It makes one at a time. An image that takes lon
 Apart from files, Serve reads at most 2 MiB of a request, and it has to arrive within
 30 seconds.
 
+### The libSQL server
+
+Under many parallel writes, a libSQL server can stop taking writes
+([libsql#2286](https://github.com/tursodatabase/libsql/issues/2286)). Writes then
+hang, while reads and its health path still answer. A restart ends it. The Compose
+file and the cloud modules set `SQLD_CHECKPOINT_INTERVAL_S=10`. The server then
+writes its log back into the database file every 10 seconds instead of after
+commits, which takes away the known trigger. Set the same value on a libSQL server
+that you run yourself. The log needs more disk between two runs: up to about
+110 MiB in our tests, where it was below 20 MiB.
+
 ## Move from Cloudflare
 
 Do this before the first start of the new server, because its database has to be
