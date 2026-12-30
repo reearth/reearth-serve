@@ -1,7 +1,8 @@
 import type { Command } from "commander";
 import { PATHS } from "../shared/paths";
-import type { StorageUsage } from "../shared/api";
-import { ApiError, CliError, apiGet, apiPost, apiDelete, formatStorageUsage, output } from "./helpers";
+import { hostState } from "./host";
+import type { SiteHost, StorageUsage } from "../shared/api";
+import { ApiError, CliError, apiGet, apiList, apiPost, apiDelete, formatStorageUsage, output } from "./helpers";
 import { loadConfig, saveConfig } from "./config";
 
 interface Project {
@@ -34,20 +35,7 @@ export function registerProjectCommands(
     .description("List your projects")
     .action(async () => {
       const opts = program.opts<{ endpoint: string; json: boolean }>();
-      const projects: Project[] = [];
-      const seenIds = new Set<string>();
-      let path = PATHS.projects;
-      for (;;) {
-        const page = await apiGet<{ projects: Project[]; cursor?: string }>(opts.endpoint, path);
-        for (const project of page.projects) {
-          if (seenIds.has(project.id)) throw new Error("The server listed a project twice. Try again.");
-          seenIds.add(project.id);
-          projects.push(project);
-        }
-        if (page.cursor === undefined) break;
-        if (page.projects.length === 0) throw new Error("The server returned an empty page with a cursor. Try again.");
-        path = PATHS.projects + "?" + new URLSearchParams({ cursor: page.cursor });
-      }
+      const projects = await apiList(opts.endpoint, PATHS.projects, "project", (p: Project) => p.id);
       if (opts.json) {
         output({ projects }, true);
       } else {
@@ -60,6 +48,26 @@ export function registerProjectCommands(
           const marker = p.id === config.defaultProject ? " (default)" : "";
           console.log(`${p.id}  ${p.name}${marker}`);
         }
+      }
+    });
+
+  projectCmd
+    .command("hosts")
+    .description("List the project's site hosts")
+    .argument("<id>", "Project ID")
+    .option("--released", "Show released names the project still holds")
+    .action(async (id: string, { released }: { released?: boolean }) => {
+      const opts = program.opts<{ endpoint: string; json: boolean }>();
+      const path = PATHS.projectHosts(id) + (released ? "?released=true" : "");
+      const data = await apiGet<{ hosts: SiteHost[] }>(opts.endpoint, path);
+      if (released && data.hosts.some((h) => h.releasedAt == null)) {
+        throw new Error("This server returned active hosts. Upgrade the server to list released names.");
+      }
+      if (opts.json) return output(data, true);
+      if (!data.hosts.length) console.log("No site hosts");
+      for (const h of data.hosts) {
+        const value = h.releasedAt == null ? h.url : new Date(h.releasedAt).toISOString();
+        console.log(`${h.hostname}  ${hostState(h)}  ${value}`);
       }
     });
 

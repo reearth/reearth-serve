@@ -83,12 +83,12 @@ number as `failedFiles`, which the extractor sends with the completion. A job
 that completed before that was recorded has only the `error`. The asset has no such field: it is `ready`, with the number of files
 that were stored.
 
-A run that stored none of the files fails (`no file could be extracted; the
-first of N: …`). It resets the checkpoint, so the next run that the cron starts
-extracts the archive again, up to the usual number of retries. This includes an
-archive whose entries are all refused for good, such as encrypted ones: errors
-are not classified (follow-up 2026-12-24). An archive that
-holds no files, only folders or nothing, still completes.
+When a run reaches the end of the archive and every file failed, the API
+reports `No file could be extracted` for that run. The stored error includes
+the first failure. The extractor resets the checkpoint. If retries remain,
+the cron starts another run from the beginning. Even permanent entry failures
+can lead to retries because the extractor does not classify entry errors
+(follow-up 2026-12-24). An empty archive or one with only folders still completes.
 
 ### Expiry windows scale with intent
 
@@ -220,7 +220,9 @@ A zip's entry count is checked from its central directory, before any entry is
 read. Every other violation aborts listing at the entry that causes it. No
 entry list is kept, and the job reports `failed` with a message that names the
 variable, for example `archive exceeds extraction limits: more than 1000000
-entries (MAX_ARCHIVE_ENTRIES)`. The status update also
+entries (MAX_ARCHIVE_ENTRIES)`. The API returns `Archive exceeds MAX_ARCHIVE_ENTRIES`.
+For the fixed limits on 7z header size, coders per folder and file name length,
+the API returns `Archive exceeds a limit for 7z`. The status update also
 carries `permanent: true`, because another run would stop at the same cap. The
 cleanup cron does not run such a job again. A manual retry
 (`POST /api/v1/jobs/:id/retry`) still does, with a full set of retries, for use
@@ -230,10 +232,10 @@ large to read in place (over 128 MiB). That zip is `failed`, and so is a refused
 archive of another format, unless `SERVE_ALL_ARCHIVES_ON_ARRIVAL` is on and it
 can be read in place.
 
-When a job runs out of cron retries for another reason, its error becomes
+When a job runs out of cron retries for another reason, its stored error becomes
 `Max retries (5) exceeded; last reported error: ` followed by the last message
 it reported. A later run may have ended without reporting an error, so the
-message can describe an earlier run.
+message can describe an earlier run. The API returns only `Max retries (5) exceeded`.
 
 Extracting a tar or tar.gz reads the archive's headers again, so each pass
 admits every entry against a new budget. An archive that changed after it was
@@ -272,9 +274,8 @@ from its list by the same rule.
 The path and the message of each error are cut to 1 KiB. The cut removes the
 middle, because a message names the path first and the reason last, and leaves a
 mark with the number of bytes removed. The size of a checkpoint therefore depends on neither
-the number of failures nor the length of the paths. The job's error reports the
-total and the error of the first failed entry in archive order, so it is bounded
-too.
+the number of failures nor the length of the paths. The stored job error includes the
+total and the first failed entry in archive order. The API returns only the counts.
 
 The log that is stored next to the archive keeps its first and last 1 MiB, with
 a line between them that gives the number of bytes dropped. Lines about single
@@ -324,14 +325,17 @@ saved none and started again from the first entry after a restart.
   connections do not exhaust it.
 - **At the limit the run stops.** Workers take no new entries and in-flight ones
   finish. An entry that was denied a retry is left for the next run. The run
-  saves its checkpoint and ends with an error that names the limit. The cleanup
-  cron resumes it with a new limit.
+  saves its checkpoint. The API returns `Stopped for now after repeated errors`.
+  If the job has retries left, the cleanup cron resumes it with a new limit.
 - **At most three stops per job.** The checkpoint counts them, and a checkpoint
   without the count has 0. The run after the third stop goes on without retries
   once its limit is used up and records each failure at once. An archive with
-  many bad entries therefore still completes with an error summary. If
-  no file is stored in the fourth run either, that run fails with the error of
-  the first file, and the cron allows two more.
+  many bad entries can still complete with an error summary. For a new job
+  with no progress, the first three stops use three of its five retries.
+  If the fourth run stores nothing, the API reports `No file could be extracted`.
+  The cron starts a fifth run and, if that also stores nothing, a sixth.
+  If all six runs store nothing, the cron closes the job and the API reports
+  `Max retries (5) exceeded`.
 - **Why 10,000.** Retries wait 2 or 4 seconds, so 10,000 of them add at most about
   14 minutes across 48 workers, and four runs at most about 56 minutes. This
   covers only these delays. The storage client also makes up to 3 attempts per
@@ -361,9 +365,11 @@ saved none and started again from the first entry after a restart.
 When the store refuses an upload although its data could be read in full and its
 key is short enough for any store, the entry is not recorded as failed at once. It is
 held back until another upload succeeds. After 20 refused uploads with none
-stored in between, the run saves its checkpoint in front of the first of them
-and stops, as it does at the retry limit. It also stops when entries are still
-held back at its end, as in a small archive. The next run of the cron starts there.
+stored in between, the run saves its checkpoint and stops, as it does at
+the retry limit. It also stops when entries are still
+held back at its end, as in a small archive. In both cases the API returns
+`Stopped for now because the storage refused files`. If retries remain,
+the next run resumes from the checkpoint and retries the files held back.
 Such a stop counts as one of the three. After those, entries are recorded as
 failed at once, so an archive whose uploads are refused for good still ends with
 its count.
@@ -409,9 +415,8 @@ These limits remain:
   may be stored. A manual retry continues from the last
   checkpoint, unless the asset has an expiry that passed in the meantime: a
   failed job does not extend it.
-- A job shows `failed` between a stop and the next run, up to about 10 minutes, and
-  then `running` again. Its text says that the
-  next run starts by itself unless the job is out of retries. An asset that cannot be served before its extraction
+- A job shows `failed` after a stop. If retries remain, the cron starts it again
+  from the checkpoint, usually within 10 minutes. An asset that cannot be served before its extraction
   shows `failed` for that time too. If the
   last files are refused for good, the job completes with their count only after
   the three stops, about 30 minutes later. In a zip, one such file anywhere is

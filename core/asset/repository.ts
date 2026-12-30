@@ -83,6 +83,16 @@ export interface ListOptions extends Partial<Page> {
   scope: ListScope;
 }
 
+export type AssetPatch = {
+  activeVersionId?: string | null;
+  expiresAt?: number;
+  description?: string | null;
+  userMeta?: Record<string, unknown> | null;
+  spa?: boolean;
+};
+
+export type VersionPatch = Pick<AssetPatch, "userMeta"> & Pick<AssetVersion, "status">;
+
 export interface MetadataStore {
   save(asset: Omit<AssetMetadata, "access">, ttlSeconds: number): Promise<void>;
   find(id: string): Promise<AssetMetadata | null>;
@@ -115,7 +125,7 @@ export interface MetadataStore {
    */
   update(
     id: string,
-    patch: { activeVersionId?: string | null; expiresAt?: number; description?: string; userMeta?: Record<string, unknown>; spa?: boolean },
+    patch: AssetPatch,
     options?: { checkExpiry: true },
   ): Promise<boolean>;
   /**
@@ -163,7 +173,7 @@ export interface VersionStore {
    * would read every newer version to find it.
    */
   findByAssetAndNumber(assetId: string, version: number): Promise<AssetVersion | null>;
-  update(id: string, patch: Partial<Pick<AssetVersion, 'status' | 'userMeta'>>): Promise<void>;
+  update(id: string, patch: VersionPatch): Promise<void>;
   delete(id: string): Promise<void>;
   /**
    * Versions stored before `before` whose hash is still `pending` and that no
@@ -340,9 +350,7 @@ export interface AtomicWrites {
    * `CleanupPendingStore.remove`.
    *
    * The asset's active site hosts are released (ADR-013 B3) in the same write,
-   * stamped `releasedAt` (default now). Releasing them in a write of their own
-   * first meant a failed row delete left the asset alive with its names
-   * answering 410 and locked in cooldown for 30 days (compliance#258 REL-11).
+   * stamped `releasedAt` (default now). A failed delete must leave the names serving.
    * Returns the released rows so the caller can drop their cache entries and
    * give up certificates once the write has committed.
    */

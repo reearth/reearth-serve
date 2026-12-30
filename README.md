@@ -40,24 +40,37 @@ npm run cli -- upload ./dist --site --name my-map
 
 `upload <dir>` zips the directory (stored, not deflated) into a temp file and uploads that as `<dirname>.zip`, so the whole path from a build output to a URL is one command. `--site` turns on the SPA fallback, `--name <slug>` claims a named site host, and `--password` prompts for a shared password — all three need a project, so run `project use <id>` first.
 
+By default, `upload` and `asset create` print only the URLs. With `--json`, the result includes the URLs and the asset with any settings applied by `--site` or `--password`.
+
 ### Upload a file (API)
 
 ```bash
-curl -X POST http://localhost:5173/api/v1/assets \
+curl -i -X POST http://localhost:5173/api/v1/assets \
   -H "Content-Type: application/geo+json" \
   -H "X-Filename: myfile.geojson" \
   -H "Content-Length: $(wc -c < myfile.geojson)" \
   --data-binary @myfile.geojson
 ```
 
+For direct uploads of assets and versions, percent-encode the UTF-8 filename once in `X-Filename`. Send `東京.txt` as `%E6%9D%B1%E4%BA%AC.txt`, a space as `%20`, and a literal `%` as `%25`. The server decodes once and returns 400 for malformed encoding or an invalid name. Upload sessions still take the original filename in JSON.
+
+**Breaking change.** Update the server first and all direct upload clients the same day. Raw non-ASCII names and malformed escapes return 400. An old client that sends `a%20b.txt` gets `a b.txt`.
+
+Named URLs reject filenames containing the literal text `%2F`, so `file cp` and `file sync` cannot fetch them. Only single files can use `/files/{id}` instead.
+
 When calling with `Authorization: Bearer <jwt>`, add
 `X-Project-Id: <projectId>` — authenticated uploads must be project-scoped
 and the caller needs `create_asset` on that project (see [Authorization](#authorization)). Anonymous
-(demo-mode) uploads omit both headers and are tracked by `X-Session-Id`.
+(demo-mode) uploads omit both headers and are tracked by `X-Session-Id`. Read
+that ID from the response headers of the first upload, which `-i` prints, and
+keep it secret. Send it in `X-Session-Id` on later requests. Response bodies for
+assets and versions do not include it.
+
+**Asset and version responses.** Unset fields are left out, including in `currentVersion`. A missing `expiresAt` means the asset never expires. A missing `activeVersionId` means no version is pinned. Values inside `userMeta` stay as sent, including `null`.
 
 **Storage by hash.** `BLOB_STORAGE_ENABLED` decides whether bytes are stored by their hash, and it is off by default. While it is off, every upload is stored under `assets/…`, nothing is deduplicated, and a presigned upload whose hash the store did not confirm records no `sha256` and no `integrity`: a wrong hash on a multipart upload is then not noticed. What is said below about `pending` uploads, `integrity-verification` jobs, the backfill and shared bytes applies only while it is on. Before turning it on, read [Rollout in ADR-017](./docs/adr/017-content-addressed-blobs-and-integrity.md#7-rollout): from then on you can only go back to a release that reads storage by hash.
 
-**Integrity.** Add `-H "X-Content-SHA256: $(shasum -a 256 myfile.geojson | cut -d' ' -f1)"` to have the store verify the body: a mismatch answers `422` and nothing is stored, a malformed value `400`. The hash is of the bytes sent (after gzip, for a `Content-Encoding: gzip` upload). Without the header Serve hashes the body itself. Either way the asset (or version) records `sha256` and `integrity: "verified"`, and `/files` sends the hash back as `X-Content-SHA256` whenever it serves those stored bytes, so a consumer can check what it fetched. It sends no hash while an upload is `pending`, or once its bytes were replaced through its upload URL. It notices that by the store's entity tag, if one was recorded when the upload completed. Presigned upload sessions take the same hash as a `sha256` field: a single PUT requires it and signs it into the URL as `x-amz-checksum-sha256`, together with `If-None-Match: *` (send every header in the session's `headers`; if the answer is lost, send the PUT again, and go on to the completion if it gets 412, because an object is then already there); a multipart upload, or a single PUT whose checksum the store did not confirm, records it as `integrity: "pending"`, as does a multipart upload that declared nothing. A pending upload is servable. An `integrity-verification` job (listed under `/api/v1/jobs`) then hashes the stored object once: on a match, or when nothing was declared, the asset becomes `integrity: "verified"` with the computed `sha256`; on a mismatch the asset is deleted with its bytes and anything extracted from it, and the job ends `failed` with the two hashes in its `error`. While a declared upload is still pending, uploading a new version to it answers `409`. If the job runs out of retries, the answer has the code `verification_stopped` and names the job; run it again with `POST /api/v1/jobs/{id}/retry`. Presigned sessions also take `contentEncoding` (`gzip` or `identity`): the encoding the client will upload, which the server stores as stated and echoes back. A client that declares `sha256` should send it, so it never has to guess whether the server would gzip; without it the server decides by file name and size, as before. `skipExtraction: true` on a session stores an archive without extracting it, like the `X-Skip-Extraction: true` header on a direct upload. The upload errors a client acts on carry a stable `code` alongside `detail`. Examples include `checksum_mismatch` (422), `upload_under_verification`, `verification_stopped` and `blob_unavailable` (409).
+**Integrity.** Add `-H "X-Content-SHA256: $(shasum -a 256 myfile.geojson | cut -d' ' -f1)"` to have the store verify the body: a mismatch answers `422` and nothing is stored, a malformed value `400`. The hash is of the bytes sent (after gzip, for a `Content-Encoding: gzip` upload). Without the header Serve hashes the body itself. Either way the asset (or version) records `sha256` and `integrity: "verified"`, and `/files` sends the hash back as `X-Content-SHA256` whenever it serves those stored bytes, so a consumer can check what it fetched. It sends no hash while an upload is `pending`, or once its bytes were replaced through its upload URL. It notices that by the store's entity tag, if one was recorded when the upload completed. Presigned upload sessions take the same hash as a `sha256` field: a single PUT requires it and signs it into the URL as `x-amz-checksum-sha256`, together with `If-None-Match: *` (send every header in the session's `headers`; if the answer is lost, send the PUT again, and go on to the completion if it gets 412, because an object is then already there); a multipart upload, or a single PUT whose checksum the store did not confirm, records it as `integrity: "pending"`, as does a multipart upload that declared nothing. A pending upload is servable. An `integrity-verification` job (listed under `/api/v1/jobs`) then hashes the stored object once: on a match, or when nothing was declared, the asset becomes `integrity: "verified"` with the computed `sha256`; on a mismatch the asset is deleted with its bytes and anything extracted from it, and the job ends `failed` with `error: "SHA-256 mismatch"`. While a declared upload is still pending, uploading a new version to it answers `409`. If the job runs out of retries, the answer has the code `verification_stopped` and names the job; run it again with `POST /api/v1/jobs/{id}/retry`. Presigned sessions also take `contentEncoding` (`gzip` or `identity`): the encoding the client will upload, which the server stores as stated and echoes back. A client that declares `sha256` should send it, so it never has to guess whether the server would gzip; without it the server decides by file name and size, as before. `skipExtraction: true` on a session stores an archive without extracting it, like the `X-Skip-Extraction: true` header on a direct upload. The upload errors a client acts on carry a stable `code` alongside `detail`. Examples include `checksum_mismatch` (422), `upload_under_verification`, `verification_stopped` and `blob_unavailable` (409).
 
 **Assets stored before hashes were recorded.** Assets and versions uploaded before Serve recorded hashes have no `sha256` or `integrity` (the fields are omitted). With `BLOB_STORAGE_ENABLED` on, set `INTEGRITY_BACKFILL_ENABLED=true` (a `[vars]` entry in `wrangler.toml`, or the environment variable on Node) and the cleanup cron hashes them a few at a time: each row gets an `integrity-backfill` job (listed under `/api/v1/jobs`) that reads the stored object once, the way verification does (on Cloudflare the Worker hashes an object of up to 32 MiB itself, and the extractor container a larger one), and records its hash with `integrity: "verified"`. `INTEGRITY_BACKFILL_BATCH_SIZE` (default `2`) caps how many of these jobs are open at once, since one for a large object takes an extractor instance. A backfill never deletes or rejects anything: a row whose object is missing keeps no hash and its job ends `failed` with the reason, and a row is never picked twice (`POST /api/v1/jobs/{id}/retry` runs one again).
 
@@ -138,6 +151,7 @@ SSR on Node is out of scope, and any other path returns 404 saying so.
 | `BASE_URL` | `http://localhost:$PORT` | Public base URL used in generated file links |
 | `SQLITE_PATH` | `:memory:` | SQLite database file; in-memory by default. A file survives restarts: each boot applies only pending migrations and refuses to start if an applied one was edited (ADR-020). A file created before the ledger is refused; recreate it |
 | `INTERNAL_API_SECRET` | (unset) | Shared secret for `/api/internal/*`, except the erasure route, and for `POST /internal/cron`; unset ⇒ both refuse every request |
+| `CLEANUP_SCHEDULED` | (unset) | `"true"` when something calls `POST /internal/cron` regularly, which the server cannot see. Failed jobs then answer `willRetry: true` while the server will start them again. Unset, `"false"`, or no `INTERNAL_API_SECRET` ⇒ always `false`, also when a cron does start jobs again. Any other value fails at startup. The files in `deploy/` set it. On Cloudflare it is a `[vars]` entry in `wrangler.toml`, any other value counts as unset, and the secret needs at least 32 characters |
 | `EVENT_ERASURE_SECRET` | (unset) | Secret of `POST /api/internal/events/erasures` alone (ADR-007 §3): 32 characters or more, and not the value of `INTERNAL_API_SECRET`. Unset, too short or the same ⇒ that route answers 503 |
 | `SIGNING_SECRET` | (unset) | HMAC key for the password cookie of protected sites (ADR-013 B7); at least 32 random characters. Unset or shorter ⇒ protected assets answer 503, setting password protection returns 501, and a GCS access token is refused |
 | `CREDENTIALED_ORIGINS` | (unset) | Comma-separated exact origins, besides Serve's own, whose pages may read a protected file with the visitor's cookie; an entry with a path, a wildcard or `null` fails at startup |
@@ -180,6 +194,9 @@ operator does. One tick (event expiry and webhook upkeep, cleanup, both queue dr
 curl -X POST -H "Authorization: Bearer $INTERNAL_API_SECRET" \
   http://localhost:8788/internal/cron
 ```
+
+When something runs it regularly, set `CLEANUP_SCHEDULED=true`. Otherwise
+`willRetry` is `false` for every failed job.
 
 `npm run check:node` checks the settings without starting the server. The process
 makes thumbnails of images up to `THUMBNAIL_MAX_MEGAPIXELS` (default `16`) itself.
@@ -256,9 +273,15 @@ Prepare the bucket as follows:
 
 ### Public API (`/api/v1`)
 
-Assets, versions, jobs and webhook deliveries accept `limit` from 1 to 100 (default 20). Projects accept 1 to 200 and default to 200. Use decimal digits without leading zeros. Omit `cursor` on the first request. If the response includes a `cursor`, send it as a URL-encoded query parameter with the same filters. Stop when the response has no cursor. Empty or invalid values return `400 invalid_request`.
+Assets, versions, jobs and webhook deliveries accept `limit` from 1 to 100 (default 20). Projects and local workspace members accept 1 to 200 and default to 200. Use decimal digits without leading zeros. Omit `cursor` on the first request. If the response includes a `cursor`, send it as a URL-encoded query parameter with the same filters. Stop when the response has no cursor. Empty or invalid values return `400 invalid_request`.
 
 A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a larger one answers 413. The limit counts the bytes that arrive, whatever `Content-Length` says. It holds for the internal API and the event exporter too, and not for the two routes that take a file, `POST /api/v1/assets` and `POST /api/v1/assets/:id`. The largest bodies are metadata, of which D1 stores at most 2,000,000 bytes in one value, and the list of 10,000 upload parts, about 700 KB. JSON that escapes or indents its text counts with the escapes and spaces.
+
+**Asset and version PATCH.** Omit a field to keep its value. Send `null` to clear an asset's `description` or the `userMeta` of an asset or version. An empty description and `{}` for metadata remain values. The response omits cleared fields on the object you changed. Setting `activeVersionId` to `null` selects the latest version.
+
+Each version, including version 0, keeps its own `userMeta` when you clear the asset's copy, so send `{"userMeta":null}` to `PATCH /api/v1/assets/{id}/versions/{versionId}` to clear that version's copy.
+
+For an asset's `expiresAt`, send `null` for never or a positive whole number of Unix milliseconds. Zero and negative numbers return `400 invalid_request`. A past time makes the file eligible for cleanup. A PATCH cannot extend or remove the deadline of an asset without a project. Extraction progress can still extend that deadline.
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -266,14 +289,14 @@ A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a large
 | `POST` | `/api/v1/assets` | Upload a file (streaming) |
 | `GET` | `/api/v1/assets` | List assets (`?limit=20`) |
 | `GET` | `/api/v1/assets/:id` | Get asset metadata (includes `currentVersion`, `versionCount`) |
-| `PATCH` | `/api/v1/assets/:id` | Update asset (`description`, `userMeta`, `activeVersionId`) |
+| `PATCH` | `/api/v1/assets/:id` | Update asset (`description`, `userMeta`, `expiresAt`, `activeVersionId`) |
 | `POST` | `/api/v1/assets/:id` | Upload new version to existing asset |
 | `GET` | `/api/v1/assets/:id/versions` | List versions (newest first, paginated) |
 | `GET` | `/api/v1/assets/:id/versions/:vid` | Get version metadata |
 | `PATCH` | `/api/v1/assets/:id/versions/:vid` | Update version (`userMeta`) |
 | `DELETE` | `/api/v1/assets/:id/versions/:vid` | Delete a specific version |
 | `PUT` | `/api/v1/assets/:id/active-version` | Set active version (`{"versionId":"…"}`, or `{"versionId":null}` for latest) |
-| `GET` | `/api/v1/assets/:id/files` | List files of the active version (NDJSON stream, `?prefix=` filter). A single file lists its recorded `sha256` and `integrity` when present and omits them if the object's tag differs from its recorded completion tag, unless the file has moved to a shared blob. A readable zip lists on arrival. Without a list, the response is `409` (see [File Delivery](#file-delivery)) |
+| `GET` | `/api/v1/assets/:id/files` | List files of the active version (NDJSON stream, `?prefix=` filter). A single file includes `hash` only if its entity tag has 32 hexadecimal digits. It lists its recorded `sha256` and `integrity` when present and omits them if the object's tag differs from its recorded completion tag, unless the file has moved to a shared blob. A readable zip lists on arrival. Without a list, the response is `409` (see [File Delivery](#file-delivery)) |
 | `DELETE` | `/api/v1/assets/:id` | Delete asset and all versions |
 | `POST` | `/api/v1/assets/uploads` | Create presigned upload session (`sha256` required unless multipart) |
 | `POST` | `/api/v1/assets/:id/uploads` | Create presigned upload session for a new version of an asset (`sha256` required unless multipart) |
@@ -285,19 +308,19 @@ A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a large
 | `POST` | `/api/v1/assets/:id/signed-urls` | Mint a delivery token for a restricted asset (`{ prefix?, versionId?, expiresIn? }`) |
 | `GET` | `/api/v1/assets/:id/hosts` | List the asset's site hosts (named subdomains and custom domains) |
 | `GET` | `/api/v1/assets/:id/hosts/:hostname` | Get one host, with the DNS still to publish while a custom domain is unverified |
-| `POST` | `/api/v1/assets/:id/hosts` | Claim a name or register a custom domain (`{ hostname, kind? }`). A taken name, a release cooldown or the project limit returns 409, a server without `SITE_HOST_SUFFIX` 501 |
+| `POST` | `/api/v1/assets/:id/hosts` | Claim a name or register a custom domain (`{ hostname, kind? }`). A taken name, a custom domain on cooldown or the project limit returns 409, a server without `SITE_HOST_SUFFIX` 501 |
 | `POST` | `/api/v1/assets/:id/hosts/:hostname/verify` | Check a custom domain's TXT record and publish it |
 | `PATCH` | `/api/v1/assets/:id/hosts/:hostname` | Disable/enable a name and toggle previews (`{ disabled?, previews? }`) |
-| `DELETE` | `/api/v1/assets/:id/hosts/:hostname` | Release a name (410 and held for 30 days; a custom domain that was never verified is free at once and answers 404) |
+| `DELETE` | `/api/v1/assets/:id/hosts/:hostname` | Release a host. The project keeps its subdomains (410). Verified custom domains are held for 30 days. Unverified domains are free at once (404) |
 | `GET` | `/api/v1/jobs` | List jobs (`?limit=20`) |
-| `GET` | `/api/v1/jobs/:id` | Get extraction job status |
+| `GET` | `/api/v1/jobs/:id` | Get job status and progress |
 | `POST` | `/api/v1/jobs/:id/retry` | Retry a failed job, at most three times an hour together with `/extract`. `409` when it is completed, nothing is left to run or it changed meanwhile, `429` with `Retry-After` past the limit |
 | `GET` | `/api/v1/me` | Get current user info + every workspace the user belongs to |
 | `GET` | `/api/v1/projects` | List projects you created that have no workspace or are in a workspace you still belong to. With `?workspaceId=`, list all projects in that workspace. Service clients must send `workspaceId` or they get an empty list. |
 | `POST` | `/api/v1/projects` | Create project |
 | `GET` | `/api/v1/projects/:id` | Get project, with its `storageUsage` (`null` while nothing has been counted) |
 | `DELETE` | `/api/v1/projects/:id` | Delete project (409 while it still has an asset) |
-| `GET` | `/api/v1/projects/:id/hosts` | List every site host in the project |
+| `GET` | `/api/v1/projects/:id/hosts` | List active hosts. Use `?released=true` for released names the project still holds, newest first |
 | `GET` | `/api/v1/projects/:id/compat/buckets` | List the project's storage compatibility buckets (ADR-019) |
 | `POST` | `/api/v1/projects/:id/compat/buckets` | Create a bucket (`{ name, mount?, defaultObjectAccess? }`); names are unique across the server, and `storage`, `upload`, `download` and `batch` are refused (400) because the GCS API's paths start with them. `defaultObjectAccess` is `restricted` unless set to `public` |
 | `PATCH` | `/api/v1/projects/:id/compat/buckets/:bucket` | Change `defaultObjectAccess` for objects created after the change; existing objects keep their access. Admin or above |
@@ -308,14 +331,24 @@ A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a large
 | `POST` | `/api/v1/workspaces` | Create workspace |
 | `GET` | `/api/v1/workspaces/:id` | Get workspace, with its `storageUsage` (`null` while nothing has been counted) |
 | `DELETE` | `/api/v1/workspaces/:id` | Delete workspace |
-| `GET` | `/api/v1/workspaces/:id/members` | List workspace members |
+| `GET` | `/api/v1/workspaces/:id/members` | List members by joining time, then user ID. An external directory returns all members without a cursor regardless of `limit`, and an empty page for a valid `cursor` |
 | `POST` | `/api/v1/workspaces/:id/members` | Add member |
 | `PATCH` | `/api/v1/workspaces/:id/members/:userId` | Update member role |
 | `DELETE` | `/api/v1/workspaces/:id/members/:userId` | Remove member |
 | `GET` | `/api/v1/doc` | OpenAPI 3.1 JSON spec |
 | `GET` | `/api/v1/docs` | Scalar interactive API reference |
 
-The OpenAPI document also covers file delivery (`/files/{id}/{path}`, marked `security: []`) and declares the `bearerAuth` / `X-Session-Id` security schemes. Shared models (`Asset`, `AssetVersion`, `FileEntry`, `Job`, `Project`, `Workspace`, `Member`, `Problem`, `Error`, upload sessions) the request bodies (`CreateUploadSessionRequest`, `UpdateAssetRequest`, `UploadPart`, …) and the response envelopes (`AssetResponse`, `ProjectListResponse`, …) are emitted as named `components.schemas` via `component()` in `shared/api.ts` / `shared/openapi.ts`, as are the enums `Role`, `AssetType`, `AssetStatus`, `ArchiveFormat`, `FailureClass`, `Integrity`, `JobType`, `UploadEncoding` and `ErrorCode` (`enumComponent()`) and the upload header enums `ContentEncoding` and `XSkipExtraction`, each with `x-enum-varnames` so Go constants are prefixed (`RoleOwner`), so generated clients such as oapi-codegen get stable type names. Repeated parameters are shared `components.parameters`: path IDs (`Id`, `VersionId`, `UserId`), list queries (`Limit`, `Cursor`, `WorkspaceFilter`, `ProjectFilter`) and upload headers (`ProjectIdHeader`, `FilenameHeader`, …). `core/openapi.ts` swaps every inline parameter identical to one of them for a `$ref`, so routes need no wiring; a copy that differs (say, in its description) stays inline and fails the duplicate-parameter test. Error responses work the same way: routes write `jsonError("Asset not found")`, and any response used by more than one operation must be one of the shared `components.responses` in `core/openapi.ts` (`Unauthorized`, `BadRequest`, `AssetNotFound`, …), which it is swapped for. Success bodies use `jsonResponse(description, schema, examples?)`. `core/openapi.ts` also holds the upload header parameters, `schemaRef()` for pointing at a named schema, and the document metadata. When a handler starts reading a header or returning a new status, declare it in that route's `describeRoute`. Request/response examples (single PUT and multipart upload sessions, completion, upload results, the NDJSON file listing, health) live in `core/openapi-examples.ts`, typed against the shared API types. `npm run check` lints the generated document with Redocly's recommended OpenAPI 3.1 rules plus strict example validation (`core/openapi.test.ts`) and fails on any error.
+**Job responses.** Job details, retry, and extraction return `{"job": ...}`. The list returns `{"jobs": [...]}` with a `cursor` when another page is available. All job times, including `lastRun.startedAt`, are Unix milliseconds. Empty fields are omitted. Pending and running jobs omit `error`, `completedAt`, and `lastRun.endedAt`. A failed job can include one short reason in `error`.
+
+To wait for extraction, poll `GET /api/v1/jobs/{id}` with the archive's `jobId` until `job.status` is `completed`, until it is `failed` with `willRetry: false`, or until your deadline passes. Check `failedFiles` for missing entries. `willRetry` is only on failed jobs. `true` means that the server will start the job again by itself, usually within about ten minutes. `false` means that the server does not promise to start it again. The job can still change after `false`: the server or somebody else can start it again, and a late report can complete an extraction. An older server does not send the field, so keep your deadline there. `retryCount` does not tell you whether a failure is final.
+
+The OpenAPI document requires a bearer token for `/me`, projects and workspaces. Assets and jobs also allow anonymous sessions. Without a bearer token, a malformed `X-Session-Id` returns `401 invalid_session` even on routes that require sign-in. Health needs no credentials. File delivery (`/files/{id}/{path}`) has its own access rules.
+
+Sizes, counts and numeric timestamps use `int64` in the document. Asset responses round positive fractional expiry times up to the next millisecond and cap them at 9007199254740991. Asset and version responses omit `originalSize` unless it is a nonnegative safe integer. Stored values and cleanup times stay the same.
+
+Response fields marked with `x-extensible-enum` can gain new values, so clients must accept values they do not recognize. Request enums stay closed. Use `enumComponent()` for a request list and `responseEnum()` for a response list. For example, `Role` lists the roles a client can send and `RoleValue` lists the roles it can expect to receive. Only request schemas use `x-enum-varnames` to prefix Go constants such as `RoleOwner`.
+
+Shared models, request bodies and response envelopes use named `components.schemas` via `component()` in `shared/api.ts` and `shared/openapi.ts`. Repeated parameters are shared `components.parameters`: path IDs (`Id`, `VersionId`, `UserId`), list queries (`Limit`, `Cursor`, `WorkspaceFilter`, `ProjectFilter`) and upload headers (`ProjectIdHeader`, `FilenameHeader`, …). `core/openapi.ts` swaps every inline parameter identical to one of them for a `$ref`, so routes need no wiring; a copy that differs (say, in its description) stays inline and fails the duplicate-parameter test. Error responses work the same way: routes write `jsonError("Asset not found")`, and any response used by more than one operation must be one of the shared `components.responses` in `core/openapi.ts` (`Unauthorized`, `BadRequest`, `AssetNotFound`, …), which it is swapped for. Success bodies use `jsonResponse(description, schema, examples?)`. `core/openapi.ts` also holds the upload header parameters, `schemaRef()` for pointing at a named schema, and the document metadata. When a handler starts reading a header or returning a new status, declare it in that route's `describeRoute`. Request/response examples (single PUT and multipart upload sessions, completion, upload results, the NDJSON file listing, health) live in `core/openapi-examples.ts`, typed against the shared API types. `npm run check` lints the generated document with Redocly's recommended OpenAPI 3.1 rules plus strict example validation (`core/openapi.test.ts`) and fails on any error.
 
 #### REST API errors
 
@@ -413,7 +446,7 @@ Assets support **versioning** — uploading to an existing asset (`POST /api/v1/
 
 **File lists.** `GET /api/v1/assets/:id/files` lists the active version. For an older version served from two extraction folders, Serve lists the older manifest only while the version folder holds no files. Once it holds a file, even a filtered list returns `409` until delivery switches to a single folder. A readable list returns `200` with an empty body for an empty archive or a prefix with no matches. If no list is available, Serve returns `409` with `files_not_ready` while extraction is pending or running, or `files_not_readable` if extraction finished, failed or was skipped. An automatic or manual retry can return the code to `files_not_ready`. If the reader refuses an indexed archive other than zip, Serve returns `409` even with a manifest because the index may recover. An unrecovered storage error before streaming returns `500`. Discard interrupted lists. `file ls`, `file cp -r` and `file sync` exit with code 1 on either error or an interrupted list. No local files change, even with `--delete`.
 
-**Listing a zip on arrival.** When the active version has been extracted, the listing is the extraction manifest, with `md5:` hashes and, for files extracted since Serve records it, the `sha256` of the stored bytes where it is known. With `SERVE_MISSED_ENTRIES_FROM_ORIGINAL` on (off by default), entries that extraction left out follow the manifest if the original can be listed. If the reader refuses the zip, Serve lists the manifest alone. Before extraction finishes, even if the manifest already exists, Serve reads the zip's central directory in place and lists every file entry with its uncompressed size and a `crc32:<8 hex>` hash, the CRC-32 the zip records. The listing and the extractor name entries by one rule, so every listed path is the path the extracted file is served at: separators normalized, a lone root folder named after the archive stripped, paths that escape the root dropped, and the last of duplicate names kept. A zip that the extractor refuses because of a cap still lists, and its files are served in place, unless its central directory is over 128 MiB. Names without the UTF-8 flag are read as UTF-8 when they are valid UTF-8, then from the Info-ZIP Unicode Path field, then as Shift_JIS when every remaining name of the archive is valid Shift_JIS, and as CP437 otherwise. A name counts as Shift_JIS only when it avoids the bytes that decoders read differently (0x80, the user-defined area, and 0x1A, 0x1C and 0x7F). The shared fixtures in `scripts/fixtures/zip/data/` hold both sides to the same answers. The end record is found the way Go's `archive/zip` finds it, and a zip whose entry count disagrees with its central directory cannot be listed in place. Without a container index (below), a cold listing reads the last MiB of the zip, plus the central directory when it lies before that. The parsed directory stays in memory per isolate. For 24 hours after a signed upload starts, a list compares the original’s current tag from `HEAD` with the cached directory’s tag if the upload recorded a completion tag. A mismatch triggers a fresh read. Shared blobs need no such check. With an index, a repeat listing reads again the parts that no longer fit in memory. When the parsed entries would take more than 32 MiB, Serve keeps only where each entry's record is: a lookup then costs one small read, and a listing reads the directory once and gives the entries in roughly the directory's order. When very many names in it repeat, a listing can take more reads. A zip that could take more than four still serves entries but cannot list them in place. After extraction, listing such a zip with `SERVE_MISSED_ENTRIES_FROM_ORIGINAL` on returns `409 files_not_readable` even for a prefix with no matches. The order of a listing is not part of the API. Serve cannot list a zip in place if its central directory exceeds 128 MiB, the file is truncated or the bytes are not a zip. `reearth-serve file sync` compares a `crc32:` hash together with the size, by computing CRC-32 locally. `file sync` and `file cp -r` skip an entry that `/files` cannot serve yet (404) or cannot decode (501), report how many, and finish with the rest. See [ADR-018](./docs/adr/018-servable-on-arrival.md).
+**Listing a zip on arrival.** After extraction, the list comes from the manifest. When available, `hash` gives the MD5 of the uncompressed entry and `sha256` describes the stored bytes. With `SERVE_MISSED_ENTRIES_FROM_ORIGINAL` on (off by default), entries that extraction left out follow the manifest if the original can be listed. If the reader refuses the zip, Serve lists the manifest alone. Before extraction finishes, even if the manifest already exists, Serve reads the zip's central directory in place and lists every file entry with its uncompressed size and a `crc32:<8 hex>` hash, the CRC-32 the zip records. The listing and the extractor name entries by one rule, so every listed path is the path the extracted file is served at: separators normalized, a lone root folder named after the archive stripped, paths that escape the root dropped, and the last of duplicate names kept. A zip that the extractor refuses because of a cap still lists, and its files are served in place, unless its central directory is over 128 MiB. Names without the UTF-8 flag are read as UTF-8 when they are valid UTF-8, then from the Info-ZIP Unicode Path field, then as Shift_JIS when every remaining name of the archive is valid Shift_JIS, and as CP437 otherwise. A name counts as Shift_JIS only when it avoids the bytes that decoders read differently (0x80, the user-defined area, and 0x1A, 0x1C and 0x7F). The shared fixtures in `scripts/fixtures/zip/data/` hold both sides to the same answers. The end record is found the way Go's `archive/zip` finds it, and a zip whose entry count disagrees with its central directory cannot be listed in place. Without a container index (below), a cold listing reads the last MiB of the zip, plus the central directory when it lies before that. The parsed directory stays in memory per isolate. For 24 hours after a signed upload starts, a list compares the original’s current tag from `HEAD` with the cached directory’s tag if the upload recorded a completion tag. A mismatch triggers a fresh read. Shared blobs need no such check. With an index, a repeat listing reads again the parts that no longer fit in memory. When the parsed entries would take more than 32 MiB, Serve keeps only where each entry's record is: a lookup then costs one small read, and a listing reads the directory once and gives the entries in roughly the directory's order. When very many names in it repeat, a listing can take more reads. A zip that could take more than four still serves entries but cannot list them in place. After extraction, listing such a zip with `SERVE_MISSED_ENTRIES_FROM_ORIGINAL` on returns `409 files_not_readable` even for a prefix with no matches. The order of a listing is not part of the API. Serve cannot list a zip in place if its central directory exceeds 128 MiB, the file is truncated or the bytes are not a zip. `reearth-serve file sync` compares a `crc32:` hash together with the size, by computing CRC-32 locally. `file sync` and `file cp -r` skip an entry that `/files` cannot serve yet (404) or cannot decode (501), report how many, and finish with the rest. See [ADR-018](./docs/adr/018-servable-on-arrival.md).
 
 **Static site hosting.** Zip a built frontend (the `dist/` folder of a Vite/Next/Astro export; a single root folder is stripped automatically), upload it, and `/files/:id/` serves its `index.html`. Nested `index.html` files resolve on trailing-slash URLs, and a directory URL without the slash redirects to it so relative links keep working. The extractor assigns `Content-Type` for web payloads (HTML, JS/MJS, CSS, WASM, SVG, fonts, source maps, web manifests, media). A site renders only on a site host (below). On the apex `/files/:id/…` form, which every asset shares one origin with, a file is `inline` only when its type is one a browser shows without running script (images, `text/plain`, `text/csv`, JSON and GeoJSON, glTF, vector tiles, `application/octet-stream`, MP4/WebM, MP3/Ogg). HTML, SVG, XML, JavaScript, PDF and every other type download as an `attachment` with `Content-Security-Policy: sandbox`. Every `/files` response sends `X-Content-Type-Options: nosniff`. See [ADR-013](./docs/adr/013-static-site-hosting.md).
 
@@ -429,11 +462,11 @@ Assets support **versioning** — uploading to an existing asset (`POST /api/v1/
 
 With either of the first two on, Serve starts the extractor with `ARCHIVE_INDEX=true`, and the extractor reads an archive that is not a zip once or twice more to write the index. An archive stored before that has no index. Entries read from the original pass the same access checks as extracted files. ADR-018 lists [the costs](./docs/adr/018-servable-on-arrival.md#settings) and the archives that [cannot be read this way](./docs/adr/018-servable-on-arrival.md#2-archive-containers-zip-now-every-format-by-design-speed-in-three-levels).
 
-**Files that could not be stored.** An extraction can finish without some files. Its job is then `completed`, `failedFiles` says how many files are missing, and `error` gives the number and the first one. When none of its files could be stored, the job ends as `failed`.
+**Files that could not be stored.** An extraction can finish without some files. Its job is then `completed`, `failedFiles` says how many files are missing, and `error` summarizes the count. When a run reaches the end of the archive and every file failed, the job shows `failed` with `No file could be extracted`. If retries remain, the cron starts another run. Once the job exhausts its five retries, the API reports `Max retries (5) exceeded`. An empty archive completes with zero files.
 
 **When the object store refuses uploads.** After 20 refused uploads with none stored in between, or when the last uploads of a run are refused, the run stops and the job shows `failed`. While the job has retries left, the cron starts the next run, which continues from there. These stops, and those after 10,000 retries in one run, happen at most three times for a job. After that, refused files count as missing. See [ADR-010](./docs/adr/010-large-archive-extraction-hardening.md).
 
-**Failure classes.** Each job carries a `failureClass` that says what a failure means (ADR-018 §6). `missing-feature` means a feature is absent until the job succeeds. `slower-reads` means the asset still serves and reads cost more. `rejected-version` means the version is deleted and never becomes active; no job uses it yet. Extracting a zip is `slower-reads`, so a zip whose extraction fails for good stays `ready` as long as its central directory can be read. One that cannot is `failed`, with `missing-feature`. Its job is `failed`, and its entries are read in place from the original. Restart its extraction with `POST /api/v1/jobs/:id/retry` (`reearth-serve job retry <id>`) or `POST /api/v1/assets/:id/extract`. The extract route refuses only an archive whose extraction completed. Extracting an archive of another format is `missing-feature`, because Serve does not read it in place by default, so a final failure marks the asset or version `failed`. With `SERVE_ALL_ARCHIVES_ON_ARRIVAL` on, a failure of one that can be read in place is recorded as `slower-reads`, as for a zip. A job created before this field existed gets its class on its next status write. `reearth-serve job show` prints it as `Failure class:`. See [ADR-018](./docs/adr/018-servable-on-arrival.md).
+**Failure classes.** Only failed jobs report a `failureClass`. It describes the impact (ADR-018 §6). `missing-feature` means a feature is absent until the job succeeds. `slower-reads` means the asset still serves and reads cost more. Integrity verification uses `rejected-version` because a hash mismatch deletes the upload. Extracting a zip is `slower-reads`, so a zip whose extraction fails for good stays `ready` as long as its central directory can be read. One that cannot is `failed`, with `missing-feature`. Its job is `failed`, and its entries are read in place from the original. Restart its extraction with `POST /api/v1/jobs/:id/retry` (`reearth-serve job retry <id>`) or `POST /api/v1/assets/:id/extract`. The extract route refuses only an archive whose extraction completed. Extracting an archive of another format is `missing-feature`, because Serve does not read it in place by default, so a final failure marks the asset or version `failed`. With `SERVE_ALL_ARCHIVES_ON_ARRIVAL` on, a failure of one that can be read in place is recorded as `slower-reads`, as for a zip. A job created before this field existed gets its class on its next status write. `reearth-serve job show` prints it as `Failure class:`. See [ADR-018](./docs/adr/018-servable-on-arrival.md).
 
 
 **Zipping is optional.** `reearth-serve upload ./dist` packs the directory itself and uploads `dist.zip`, so there is no manual zip step. The archive is **stored, not deflated** — the extractor transmuxes deflate into gzip on the way into storage anyway, so compressing locally would spend CPU on bytes the server immediately undoes. `.DS_Store`, `Thumbs.db`, `.git/` and `node_modules/` are left out at any depth, symbolic links are skipped with a warning rather than followed (a link out of the tree would publish something the user did not mean to), paths keep forward slashes, and the output is byte-for-byte reproducible for the same input. Directories over 4 GiB or 65 535 files need ZIP64 and are refused with a message saying to zip them by hand; sites are not that. See [ADR-013 C2](./docs/adr/013-static-site-hosting.md).
@@ -522,6 +555,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H 'content-type: application/jso
 ```bash
 reearth-serve asset host add <assetId> kawasaki-flood-map   # → https://kawasaki-flood-map.sites.example.net/
 reearth-serve asset host list <assetId>                     # hostname, state, URL
+reearth-serve project hosts <projectId> --released           # hostname, state, release time
 reearth-serve asset host disable <assetId> kawasaki-flood-map   # or --all for every name
 reearth-serve asset host enable <assetId> --all
 reearth-serve asset host update <assetId> kawasaki-flood-map --previews on
@@ -529,7 +563,30 @@ reearth-serve asset host show <assetId> kawasaki-flood-map    # state, kind, ver
 reearth-serve asset host remove <assetId> kawasaki-flood-map
 ```
 
-New names are 3–50 characters of `[a-z0-9-]` with no leading or trailing hyphen and no `--` anywhere (`--` is reserved for preview hosts, and 50 characters leave room for their prefix), are not made up of 16 or more hexadecimal digits, and are not on the reserved list (`v<n>`, and words such as `www`, `api`, `admin` and `latest`, which are also blocked as hyphen-delimited parts, so `api-v2` is out). An existing name of more than 50 characters or of 17 or more hexadecimal digits keeps working, but once it is released nobody can claim it again; `asset host disable` takes its site down and keeps the name. Claiming requires **editor or above** on the asset's **project**: demo-mode assets cannot hold a name, and only archives can, since a single file has no site. Twenty active names per project; one asset may have several names. A name has three states: **enabled** (it serves the site), **disabled** (`asset host disable` — the host answers `503` with a "This site is temporarily unavailable" page, `Retry-After: 3600`, and the name stays held, so taking a site down no longer means deleting the asset), and **released**. Removing a name **releases** it rather than deleting it — for 30 days the host answers `410` with a plain "This site has moved or been removed" page and nobody can claim it, which closes the subdomain-takeover path where a stale link starts serving someone else's content. Deleting an asset releases its names the same way. ID hosts and `/files/:id/` are unaffected by any of this. See [ADR-013 B2–B3](./docs/adr/013-static-site-hosting.md).
+New names are 3–50 characters of `[a-z0-9-]` with no leading or trailing hyphen and no `--` anywhere (`--` is reserved for preview hosts, and 50 characters leave room for their prefix), are not made up of 16 or more hexadecimal digits, and are not on the reserved list (`v<n>`, and words such as `www`, `api`, `admin` and `latest`, which are also blocked as hyphen-delimited parts, so `api-v2` is out). An existing name of more than 50 characters or of 17 or more hexadecimal digits keeps working, but once it is released nobody can claim it again; `asset host disable` takes its site down and keeps the name. Claiming requires **editor or above** on the asset's **project**: demo-mode assets cannot hold a name, and only archives can, since a single file has no site. A project can have 20 active names, including disabled names.
+
+A new subdomain requires **fewer than 100 released subdomains and fewer than 20 active hosts**.
+Reclaiming a subdomain moves it from released to active. Releasing it moves it back.
+At 119 subdomains in total, only an operator can make room by freeing at least one.
+The project can still release names and delete assets. Custom domains count only toward the active limit.
+
+Use `project hosts <projectId> --released` to see released subdomains and verified custom domains still in their 30-day wait.
+Add `--json` for the full list as JSON. Without `--released`, the command shows active hosts.
+Older servers may reject the filter. If a server ignores it, the CLI reports an error when it receives active hosts.
+An empty response still displays as an empty list.
+
+Use `asset host disable` to pause a site. The host answers `503` with `Retry-After: 3600`.
+Removing the name or deleting the asset **releases** the name. The host answers `410`.
+Only the same project can claim that subdomain again, immediately, for any of its archives.
+The site starts enabled with previews off and normally serves immediately.
+If a lookup overlaps the claim, visitors may still see `410` for up to a minute.
+The name stays held even if the project is deleted.
+Only an operator can [free a released subdomain](./docs/self-hosting.md#free-a-released-site-name) for another project.
+
+Deploy this version to all servers and cleanup jobs before issuing the first name.
+An older version can still remove released names.
+
+ID hosts and `/files/:id/` are unaffected by any of this. See [ADR-013 B2–B3](./docs/adr/013-static-site-hosting.md).
 
 **Preview hosts.** A name can also serve its own version history, under `--` (a wildcard certificate covers one label, so `v3.name.serve…` would need a second one): `v3--kawasaki-flood-map.sites.example.net` is version 3, pinned, and `latest--kawasaki-flood-map.sites.example.net` is the newest version, whatever the active one is. It is never cached as immutable, because it moves on the next upload. Every file a preview serves has `X-Robots-Tag: noindex`, so only the production name is indexed. Version numbers are sequential and therefore guessable, so previews are **off by default** and are turned on per name (`asset host update <id> <name> --previews on`); the ID-form hosts (`<versionId>.sites.example.net`) stay available for review either way. `v0` is the original upload, where the asset has a version 0 (see `ORIGINAL_VERSIONS`) and previews were turned on since that exists. `v01` and anything else on the left of the `--` are `404`; a disabled name's previews are `503` and a released name's `410`, like the name itself. See [ADR-013 B4](./docs/adr/013-static-site-hosting.md).
 
@@ -567,9 +624,9 @@ reearth-serve asset host show <assetId> map.city.example.jp   # certificate: pen
    (`rate_limited`) with `Retry-After: 3600`.
 
 The hostname must be a real DNS name of at least two labels and may not be
-under `SITE_HOST_SUFFIX` or equal to the apex. Authorization, the per-project
-quota and disable/enable are exactly as for a name. A verified domain has the
-same 30-day release cooldown, and releasing it also gives its certificate up; a
+under `SITE_HOST_SUFFIX` or equal to the apex. Authorization, the active
+quota and disable/enable are exactly as for a name. Releasing a verified domain gives up its
+certificate and starts a 30-day wait, even for the same project. A
 domain that was never verified has no cooldown. When a domain moves to another
 project, delete the old TXT record. **Previews are
 not available**: `v<n>--` has no meaning on a domain the customer owns, so
@@ -668,6 +725,7 @@ npm run cli -- asset list
 npm run cli -- asset list --limit 50 --cursor <cursor>
 npm run cli -- asset show <id>
 npm run cli -- asset update <id> --description "My dataset" --user-meta '{"tag":"v1"}'
+npm run cli -- asset update <id> --clear-description --user-meta null --clear-expiry
 npm run cli -- asset update <id> --spa on       # SPA fallback: unknown routes get index.html
 npm run cli -- asset delete <id>
 npm run cli -- asset protect <id> --password    # prompts twice; protects a site
@@ -683,6 +741,7 @@ npm run cli -- asset versions <id>                        # list versions
 npm run cli -- asset version list <id>                    # alias for above
 npm run cli -- asset version show <id> <vid>              # version details
 npm run cli -- asset version update <id> <vid> --user-meta '{"note":"fixed"}'
+npm run cli -- asset version update <id> <vid> --user-meta null
 npm run cli -- asset version delete <id> <vid>            # delete specific version
 npm run cli -- asset set-version <id> --vid <vid>         # set active version
 npm run cli -- asset set-version <id> --latest            # reset to latest
@@ -722,7 +781,7 @@ npm run cli -- workspace create <name>
 npm run cli -- workspace show <id>              # with its storage usage
 npm run cli -- workspace delete <id>
 npm run cli -- workspace use <id>               # set default workspace
-npm run cli -- workspace member list
+npm run cli -- workspace member list            # Fetch all pages
 npm run cli -- workspace member add <userId> --role editor
 npm run cli -- workspace member update <userId> --role admin
 npm run cli -- workspace member remove <userId>
@@ -764,7 +823,7 @@ Use `asset.access_changed` and `asset.active_version_changed` in event and webho
 - `verification_stopped` (that verification ran out of retries): the CLI stops at once and prints the job to run again with `job retry <id>`.
 - `blob_unavailable` (a concurrent change on the server kept the upload from being stored): the CLI uploads again at once, up to twice.
 
-`file sync` compares the size and verified SHA-256 of an unencoded file. Otherwise it checks the listing's MD5 or, for a zip entry read in place, its CRC-32 and size. Without a comparable hash, it downloads the file again.
+`file sync` compares the size and verified SHA-256 of an unencoded file. Otherwise it checks the listing's `md5:` value or, for an entry read in place, its CRC-32 and size. A single file's tag with a part count is not listed as `hash`. Without a comparable hash, sync downloads the file again.
 
 For files stored with gzip, sync can skip an unchanged gzip tile when the listing includes a verified SHA-256 and a matching MD5. Without a verified SHA-256, it downloads the tile every time. A single file can also download every time if its MD5 describes the compressed bytes.
 

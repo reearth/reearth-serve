@@ -4,7 +4,8 @@ import { writeFileSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { AssetMetadata, AssetVersion } from "../shared/api";
-import { BASE, ORIGINAL_VERSIONS, uploadFile } from "./helpers";
+import { filenameHeader } from "../shared/filename-header";
+import { BASE, ORIGINAL_VERSIONS, rewriteUrl, uploadFile } from "./helpers";
 
 /** Helper: fetch with session header */
 async function fetchWithSession(path: string, sessionId: string, init?: RequestInit) {
@@ -25,7 +26,7 @@ async function uploadVersion(
     headers: {
       "Content-Type": contentType,
       "Content-Length": String(content.byteLength),
-      "X-Filename": filename,
+      ...filenameHeader(filename),
       "X-Session-Id": sessionId,
     },
     body: content as BodyInit,
@@ -40,6 +41,25 @@ describe("Asset Versioning", () => {
   beforeAll(async () => {
     const res = await fetch(`${BASE}/api/v1/health`);
     if (!res.ok) throw new Error(`Server not reachable at ${BASE}`);
+  });
+
+  test.each(["東京 100% a%20b.txt", "a\u2028b.txt", "a\u2029b.txt"])("direct uploads and versions preserve %j", async (name) => {
+    const first = await uploadFile(new TextEncoder().encode("first"), name, "text/plain");
+    expect(first.body.asset.filename).toBe(name);
+    const check = async (url: string, body: string) => {
+      const file = rewriteUrl(url);
+      expect(new URL(file).pathname).toBe(`/files/${first.body.asset.id}/${encodeURIComponent(name)}`);
+      const response = await fetch(file);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe(body);
+      expect((await fetch(file, { method: "HEAD" })).status).toBe(200);
+      expect((await fetch(file, { method: "OPTIONS" })).status).toBe(204);
+    };
+    await check(first.body.url, "first");
+    const next = await uploadVersion(first.body.asset.id, new TextEncoder().encode("next"), name, "text/plain", first.sessionId!);
+    expect(next.body.version.filename).toBe(name);
+    expect(next.body.url).toBe(first.body.url);
+    await check(next.body.url, "next");
   });
 
   // --- Create initial asset ---
@@ -208,8 +228,7 @@ describe("Asset Versioning", () => {
     });
     expect(res.status).toBe(200);
     const body = await res.json() as any;
-    // activeVersionId should be cleared (null in JSON)
-    expect(body.asset.activeVersionId).toBeNull();
+    expect(body.asset).not.toHaveProperty("activeVersionId");
     // currentVersion should be latest (v2)
     expect(body.asset.currentVersion.version).toBe(2);
   });

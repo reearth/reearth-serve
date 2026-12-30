@@ -85,7 +85,7 @@ beforeEach(async () => {
   const members: MemberStore = {
     find: async (workspaceId, userId) =>
       role && workspaceId === "w1" && userId === "u1" ? { workspaceId, userId, role, createdAt: 0, updatedAt: 0 } : null,
-    list: async () => [], listForCaller: async () => [],
+    list: async () => ({ members: [] }), listForCaller: async () => [],
   };
   const f = await fixture({
     ...recordingStores(sql, new EventRecorder(sql, { webhooks: false })), blobStorageEnabled: true,

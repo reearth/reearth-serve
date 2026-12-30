@@ -1,5 +1,5 @@
 import { notFoundRefusal, type Refusal } from "../../errors";
-import type { MetadataStore, VersionStore } from "../repository";
+import type { AssetPatch, MetadataStore, VersionStore } from "../repository";
 import { checkExpiryChange, type ExpiryCheckResult } from "./set-expiry";
 
 /** Whether `versionId` can become the active version of the asset. Null, which stands for the latest one, always can. */
@@ -16,18 +16,11 @@ export async function updateAsset(
   metadata: MetadataStore,
   versions: VersionStore,
   id: string,
-  patch: {
-    description?: string;
-    userMeta?: Record<string, unknown>;
-    activeVersionId?: string | null;
-    expiresAt?: number;
-    /** ADR-013 C1; validated by `checkSpaChange` before this is called. */
-    spa?: boolean;
-  },
+  patch: AssetPatch,
 ): Promise<ExpiryCheckResult | Refusal | null> {
   if (!(await canActivate(versions, id, patch.activeVersionId))) return notFoundRefusal("version_not_found");
 
-  const updatePatch: { activeVersionId?: string | null; expiresAt?: number; description?: string; userMeta?: Record<string, unknown>; spa?: boolean } = {};
+  const updatePatch: AssetPatch = {};
   if (patch.description !== undefined) updatePatch.description = patch.description;
   if (patch.userMeta !== undefined) updatePatch.userMeta = patch.userMeta;
   if (patch.activeVersionId !== undefined) updatePatch.activeVersionId = patch.activeVersionId;

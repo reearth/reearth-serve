@@ -12,10 +12,10 @@ import { createApp } from "../../core/app";
 import type { Deps } from "../../core/types";
 import type { AssetMetadata, AssetVersion } from "../../core/asset/model";
 import type { SiteHosting } from "../../shared/api";
-import { AssetGone, HoldLost, NotCurrent, ProjectGone, type AccessChange, type AssetProtection, type ListResult, type MetadataStore, type OpenAccess, type ServedAsset, type VersionStore } from "../../core/asset/repository";
+import { AssetGone, HoldLost, NotCurrent, ProjectGone, type AccessChange, type AssetPatch, type AssetProtection, type ListResult, type MetadataStore, type OpenAccess, type ServedAsset, type VersionPatch, type VersionStore } from "../../core/asset/repository";
 import { hashPassword } from "../../core/access/password";
 import type { Session, SessionStore } from "../../core/session/repository";
-import { CERTIFICATE_RELEASED, SITE_HOST_QUOTA, type SiteHost, type SiteHostInsertResult, type SiteHostPatch, type SiteHostStore } from "../../core/site/repository";
+import { CERTIFICATE_RELEASED, claimTime, RELEASED_SUBDOMAIN_QUOTA, SITE_HOST_QUOTA, type SiteHost, type SiteHostClaim, type SiteHostInsertResult, type SiteHostPatch, type SiteHostStore } from "../../core/site/repository";
 import { SqlRequestLimits } from "../sql/request-limits";
 import { createSqliteClient } from "./sqlite-node";
 import { MemoryFileStorage } from "./storage";
@@ -132,13 +132,7 @@ export class MemoryMetadataStore implements MetadataStore {
    */
   async update(
     id: string,
-    patch: {
-      activeVersionId?: string | null;
-      expiresAt?: number;
-      description?: string;
-      userMeta?: Record<string, unknown>;
-      spa?: boolean;
-    },
+    patch: AssetPatch,
     options?: { checkExpiry: true },
   ): Promise<boolean> {
     if (Object.values(patch).every((value) => value === undefined)) return true;
@@ -148,8 +142,8 @@ export class MemoryMetadataStore implements MetadataStore {
     const next = { ...asset };
     if (patch.activeVersionId !== undefined) next.activeVersionId = patch.activeVersionId ?? undefined;
     if (patch.expiresAt !== undefined) next.expiresAt = patch.expiresAt;
-    if (patch.description !== undefined) next.description = patch.description;
-    if (patch.userMeta !== undefined) next.userMeta = patch.userMeta;
+    if (patch.description !== undefined) next.description = patch.description ?? undefined;
+    if (patch.userMeta !== undefined) next.userMeta = patch.userMeta ?? undefined;
     if (patch.spa !== undefined) next.spa = patch.spa;
     this.assets.set(id, next);
     return true;
@@ -206,13 +200,13 @@ export class MemoryVersionStore implements VersionStore {
    */
   async update(
     id: string,
-    patch: Partial<Pick<AssetVersion, "status" | "userMeta" | "hosting">>,
+    patch: VersionPatch & Pick<AssetVersion, "hosting">,
   ): Promise<void> {
     const version = this.versions.get(id);
     if (!version) return;
     const next = { ...version };
     if (patch.status !== undefined) next.status = patch.status;
-    if (patch.userMeta !== undefined) next.userMeta = patch.userMeta;
+    if (patch.userMeta !== undefined) next.userMeta = patch.userMeta ?? undefined;
     if (patch.hosting !== undefined) next.hosting = patch.hosting;
     this.versions.set(id, next);
   }
@@ -255,18 +249,30 @@ export class MemorySiteHostStore implements SiteHostStore {
   async listByProject(projectId: string): Promise<SiteHost[]> {
     return this.active().filter((h) => h.projectId === projectId);
   }
+  async listReleasedByProject(projectId: string, customReleasedAfter: number): Promise<SiteHost[]> {
+    return [...this.hosts.values()]
+      .filter((h) => h.projectId === projectId && h.releasedAt !== null &&
+        (h.kind === "subdomain" || (h.verifiedAt !== null && h.releasedAt > customReleasedAfter)))
+      .sort((a, b) => b.releasedAt! - a.releasedAt! || (a.hostname < b.hostname ? -1 : a.hostname > b.hostname ? 1 : 0));
+  }
   async insert(host: SiteHost, seen: SiteHost | null = null): Promise<SiteHostInsertResult> {
     const current = this.hosts.get(host.hostname);
-    const keys = ["assetId", "projectId", "createdAt", "verifiedAt", "releasedAt"] as const;
+    const keys = ["assetId", "projectId", "createdAt", "verifiedAt", "releasedAt", "kind"] as const;
     if (current && (!seen || keys.some((key) => current[key] !== seen[key]))) return "name_taken";
+    if (current?.kind === "subdomain" &&
+      (current.releasedAt === null || current.projectId !== host.projectId || host.kind !== "subdomain")) return "name_taken";
     if (host.assetId === null || (this.assetExists && !this.assetExists(host.assetId))) return "asset_not_found";
-    if (this.active().filter((h) => h.projectId === host.projectId).length >= SITE_HOST_QUOTA) return "limit_reached";
-    this.hosts.set(host.hostname, { ...host });
+    const { active, released } = this.counts(host.projectId);
+    if (active >= SITE_HOST_QUOTA) return "limit_reached";
+    if (host.kind === "subdomain" && current?.kind !== "subdomain" && released >= RELEASED_SUBDOMAIN_QUOTA) {
+      return { released };
+    }
+    this.hosts.set(host.hostname, { ...host, createdAt: claimTime(host.createdAt, seen) });
     return "claimed";
   }
-  async update(hostname: string, assetId: string, patch: SiteHostPatch): Promise<boolean> {
+  async update({ hostname, assetId, createdAt }: SiteHostClaim, patch: SiteHostPatch): Promise<boolean> {
     const host = this.hosts.get(hostname);
-    if (!host || host.assetId !== assetId || host.releasedAt !== null) return false;
+    if (!host || host.assetId !== assetId || host.createdAt !== createdAt || host.releasedAt !== null) return false;
     this.hosts.set(hostname, {
       ...host,
       ...(patch.disabledAt !== undefined && { disabledAt: patch.disabledAt }),
@@ -276,9 +282,9 @@ export class MemorySiteHostStore implements SiteHostStore {
     });
     return true;
   }
-  async release(hostname: string, assetId: string, releasedAt: number): Promise<boolean> {
+  async release({ hostname, assetId, createdAt }: SiteHostClaim, releasedAt: number): Promise<boolean> {
     const host = this.hosts.get(hostname);
-    if (!host || host.assetId !== assetId || host.releasedAt !== null) return false;
+    if (!host || host.assetId !== assetId || host.createdAt !== createdAt || host.releasedAt !== null) return false;
     this.hosts.set(hostname, { ...host, releasedAt, assetId: null });
     return true;
   }
@@ -300,17 +306,28 @@ export class MemorySiteHostStore implements SiteHostStore {
       .sort((a, b) => (a.releasedAt ?? 0) - (b.releasedAt ?? 0))
       .slice(0, limit);
   }
-  async markCertificateReleased(hostname: string): Promise<void> {
+  async markCertificateReleased(hostname: string, createdAt: number): Promise<boolean> {
     const host = this.hosts.get(hostname);
-    if (!host || host.releasedAt === null) return;
+    if (!host || host.createdAt !== createdAt || host.kind !== "custom" || host.releasedAt === null) return false;
     this.hosts.set(hostname, { ...host, certificateStatus: CERTIFICATE_RELEASED });
+    return true;
   }
-  async countActiveByProject(projectId: string): Promise<number> {
-    return (await this.listByProject(projectId)).length;
+  async countByProject(projectId: string) {
+    return this.counts(projectId);
   }
-  async purgeReleasedBefore(before: number, limit: number): Promise<string[]> {
+  private counts(projectId: string) {
+    let active = 0;
+    let released = 0;
+    for (const h of this.hosts.values()) {
+      if (h.projectId !== projectId) continue;
+      if (h.releasedAt === null) active++;
+      else if (h.kind === "subdomain") released++;
+    }
+    return { active, released };
+  }
+  async purgeCustomDomainsBefore(before: number, limit: number): Promise<string[]> {
     const due = [...this.hosts.values()]
-      .filter((h) => h.releasedAt !== null && h.releasedAt < before)
+      .filter((h) => h.kind === "custom" && h.releasedAt !== null && h.releasedAt < before)
       .sort((a, b) => (a.releasedAt ?? 0) - (b.releasedAt ?? 0))
       .slice(0, limit);
     for (const host of due) this.hosts.delete(host.hostname);
@@ -616,6 +633,7 @@ export async function fixture(overrides?: Partial<Deps>) {
     auth: {},
     containers: unused("containers"),
     extractionStuckThresholdMs: 1000,
+    cleanupScheduled: false,
     limits: { subrequestBudget: 700 },
     backfillSettings: { enabled: false, batchSize: 0 },
     originalVersions: { mode: "off", store: unused("originalVersions") },

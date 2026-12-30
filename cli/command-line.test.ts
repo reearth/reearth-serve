@@ -8,7 +8,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 
 let configDir: string;
 let server: Server;
@@ -63,6 +63,17 @@ afterEach(() => {
   server.close();
   rmSync(configDir, { recursive: true, force: true });
 });
+
+function capturePatches() {
+  const bodies: unknown[] = [];
+  server.prependListener("request", (req) => {
+    if (req.method !== "PATCH") return;
+    let text = "";
+    req.setEncoding("utf8").on("data", chunk => { text += chunk; });
+    req.on("end", () => bodies.push(JSON.parse(text)));
+  });
+  return bodies;
+}
 
 /** Run the CLI the way the README documents it. */
 function cli(...args: string[]): Promise<{ code: unknown; stdout: string; stderr: string }> {
@@ -198,6 +209,71 @@ test.each(["upload", "asset upload"])("%s only tries a direct POST for a missing
   reply.body = JSON.stringify({ detail: "Missing route" });
   await failure(...args, "--json");
   expect(requests.filter(r => r.startsWith("POST "))).toEqual([session, direct]);
+});
+
+test.each([
+  ["upload", "--site"], ["upload", "--password"], ["upload", "--site --password"],
+  ["asset create", "--site"], ["asset create", "--password"], ["asset create", "--site --password"],
+])("%s with %s prints only URLs in text and the configured asset in JSON", { timeout: 60_000 }, async (command, flags) => {
+  const bodies = capturePatches();
+  const password = "test-site-only";
+  vi.stubEnv("REEARTH_SERVE_SITE_PASSWORD", password);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const file = join(configDir, "map.zip");
+  writeFileSync(file, "map");
+  const direct = command === "upload";
+  const named = flags === "--site --password";
+  const args = [...command.split(" "), file, ...flags.split(" "), ...(direct ? ["--direct"] : []), ...(named ? ["--name", "map"] : [])];
+  const asset = {
+    id: "a", projectId: "p", filename: "map.zip", contentType: "application/zip", size: 3, createdAt: 1,
+    type: "archive", status: "pending", access: "public", spa: false,
+  };
+  const urls = { url: origin + "/files/a/map.zip", siteUrl: "https://a.example.test/" };
+  const namedSiteUrl = "https://map.example.test/";
+  const patched = {
+    ...asset, status: "ready", access: flags.includes("--password") ? "password" : "public", spa: flags.includes("--site"),
+  };
+  pages = [
+    { status: 200, body: "{}" },
+    ...(direct ? [] : [
+      { status: 201, body: JSON.stringify({ uploadId: "a", url: origin + "/put", headers: {} }) },
+      { status: 200, body: "" },
+    ]),
+    { status: 201, body: JSON.stringify({ asset, ...urls }) },
+    { status: 200, body: JSON.stringify({ asset: patched }) },
+    ...(named ? [{ status: 201, body: JSON.stringify({ siteUrl: namedSiteUrl }) }] : []),
+  ];
+  const json = await cli(...args, "--json");
+  expect(json.code).toBe(0);
+  expect.soft(JSON.parse(json.stdout)).toEqual({ asset: patched, ...urls, ...(named && { namedSiteUrl }) });
+  expect(requests).toContain("PATCH /api/v1/assets/a");
+  expect(requests).toContain(direct ? "POST /api/v1/assets" : "POST /api/v1/assets/uploads/a/complete");
+
+  requests = [];
+  const text = await cli(...args);
+  expect(text.code).toBe(0);
+  const lines = [urls.url, "Site: " + urls.siteUrl, ...(named ? ["Named site: " + namedSiteUrl] : [])];
+  expect(text.stdout).toBe(lines.join("\n") + "\n");
+  const expected = {
+    ...(flags.includes("--site") && { spa: true }),
+    ...(flags.includes("--password") && { access: "password", password }),
+  };
+  expect(bodies).toEqual([expected, expected]);
+});
+
+test("a refused site change stops the upload command before it claims a name", { timeout: 60_000 }, async () => {
+  const file = join(configDir, "map.zip");
+  writeFileSync(file, "map");
+  pages = [
+    { status: 200, body: "{}" },
+    { status: 201, body: JSON.stringify({ asset: { id: "a", projectId: "p" }, url: origin + "/files/a" }) },
+    { status: 403, body: JSON.stringify({ error: "Forbidden" }) },
+  ];
+  const args = ["upload", file, "--direct", "--site", "--name", "map"];
+  expect(await cli(...args)).toEqual({ code: 1, stdout: "", stderr: "Error: 403: Forbidden\n" });
+  expect(requests.at(-1)).toBe("PATCH /api/v1/assets/a");
+  requests = [];
+  expect(await failure(...args, "--json")).toEqual({ ok: false, status: 403, error: "403: Forbidden" });
 });
 
 test("a refused multipart upload reports the part status", { timeout: 60_000 }, async () => {
@@ -676,4 +752,50 @@ test("project list stops at the first empty page in a cursor cycle", { timeout: 
   pages = ["a", "b", "a"].map(cursor => ({ status: 200, body: JSON.stringify({ projects: [], cursor }) }));
   expect(await failure("project", "list", "--json")).toEqual({ ok: false, error: expect.stringMatching(/try again/i) });
   expect(requests).toHaveLength(1);
+});
+
+test("workspace member list prints every page together and accepts a single page", { timeout: 60_000 }, async () => {
+  writeFileSync(join(configDir, "config.json"), JSON.stringify({ defaultWorkspace: "w" }));
+  const members = Array.from({ length: 205 }, (_, i) => ({ userId: String(i), role: "viewer", createdAt: 1 }));
+  pages = [
+    { status: 200, body: JSON.stringify({ members: members.slice(0, 200), cursor: "+/8=" }) },
+    { status: 200, body: JSON.stringify({ members: members.slice(200) }) },
+  ];
+  const result = await cli("workspace", "member", "list", "--json");
+  expect(result.code).toBe(0);
+  expect(requests).toEqual(["GET /api/v1/workspaces/w/members", "GET /api/v1/workspaces/w/members?cursor=%2B%2F8%3D"]);
+  expect(JSON.parse(result.stdout)).toEqual({ members });
+  requests = [];
+  expect((await cli("workspace", "member", "list")).stdout).toBe(
+    members.map(m => m.userId + "  viewer  (joined 1970-01-01T00:00:00.001Z)\n").join(""));
+  requests = [];
+  pages = [{ status: 200, body: JSON.stringify({ members }) }];
+  expect(JSON.parse((await cli("workspace", "member", "list", "--json")).stdout)).toEqual({ members });
+  expect(requests).toHaveLength(1);
+});
+
+test("workspace member list rejects a nonadjacent repeat even if the role changed", { timeout: 60_000 }, async () => {
+  writeFileSync(join(configDir, "config.json"), JSON.stringify({ defaultWorkspace: "w" }));
+  pages = [
+    { status: 200, body: JSON.stringify({ members: [{ userId: "a", role: "viewer" }, { userId: "b", role: "viewer" }], cursor: "next" }) },
+    { status: 200, body: JSON.stringify({ members: [{ userId: "a", role: "editor" }] }) },
+  ];
+  expect(await cli("workspace", "member", "list")).toEqual({
+    code: 1, stdout: "", stderr: "Error: The server listed a member twice. Try again.\n",
+  });
+});
+
+test("asset update clears selected fields and distinguishes empty values", { timeout: 60_000 }, async () => {
+  const bodies = capturePatches();
+  reply = { status: 200, body: '{"asset":{},"version":{}}' };
+  const update = (...args: string[]) => cli("asset", "update", "a", "--json", ...args);
+  expect((await update("--clear-description", "--user-meta", "null", "--clear-expiry")).code).toBe(0);
+  expect((await update("--description", "", "--user-meta", "{}")).code).toBe(0);
+  expect((await update("--clear-expiry")).code).toBe(0);
+  expect((await cli("asset", "version", "update", "a", "v", "--user-meta", "null", "--json")).code).toBe(0);
+  expect((await update("--description", "keep", "--clear-description")).code).toBe(1);
+  expect(bodies).toEqual([
+    { description: null, userMeta: null, expiresAt: null }, { description: "", userMeta: {} },
+    { expiresAt: null }, { userMeta: null },
+  ]);
 });

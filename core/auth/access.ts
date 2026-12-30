@@ -175,7 +175,7 @@ if (import.meta.vitest) {
       find: vi.fn(async (id: string) => [wsProject, ownerless].find((p) => p.id === id) ?? null),
     };
     const members: MemberStore = {
-      list: vi.fn(async () => []), listForCaller: vi.fn(async () => []),
+      list: vi.fn(async () => ({ members: [] })), listForCaller: vi.fn(async () => []),
       find: vi.fn(async (workspaceId: string, userId: string) =>
         opts.role && workspaceId === "ws1" && userId === opts.user
           ? { workspaceId, userId, role: opts.role, createdAt: 0, updatedAt: 0 }

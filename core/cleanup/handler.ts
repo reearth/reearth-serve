@@ -3,7 +3,7 @@ import { cleanupExpiredAssets, drainPendingCleanups, SubrequestBudget } from "./
 import { endExpiredUploads, EXPIRED_UPLOADS_RESERVE } from "../asset/usecase/end-upload";
 import { deleteResent, RESENT_RESERVE, SWEEP_RESERVE, sweepBlobs } from "../blob/usecase";
 import { hostingOnExtractionComplete } from "../site/hosting";
-import { purgeReleasedSiteHosts, releaseOutstandingCertificates } from "../site/usecase";
+import { purgeReleasedCustomDomains, releaseOutstandingCertificates } from "../site/usecase";
 import { reconcileUsage } from "../usage/reconcile";
 import type { Job } from "../job/model";
 import type { Deps } from "../types";
@@ -24,7 +24,7 @@ import { sweepUploads } from "../compat/upload";
 import { IMPORT_COST, runImports } from "../compat/import";
 import { NOTICE_COST, sendNotices } from "../compat/notice";
 import { purgeRequestLimits } from "../limits/usecase";
-import { MAX_RESTARTS, MAX_RETRIES, outOfRetries } from "../job/retry-budget";
+import { effectiveRetryCount, MAX_RETRIES, outOfRetries, reachedLimit } from "../job/retry-budget";
 
 // As many small ones as the budget pays for, so more than the prefixes that the
 // upload sweep can queue in one run.
@@ -149,9 +149,6 @@ export async function handleScheduled(deps: Deps): Promise<void> {
 
   await step("maintaining version 0", () => maintainOriginalVersions(deps.originalVersions, budget));
 
-  // Released site names whose 30-day cooldown has run out (ADR-013 B3). One
-  // indexed DELETE; the name becomes claimable again only here, which is what
-  // makes the cooldown a real window rather than a suggestion.
   const siteHostDeps = {
     hosts: deps.siteHosts, cache: deps.cache, suffix: deps.siteHostSuffix, provisioner: deps.customHostnames,
   };
@@ -162,9 +159,9 @@ export async function handleScheduled(deps: Deps): Promise<void> {
   if (certificates && certificates.length > 0) {
     console.log(`Cleanup: released ${certificates.length} outstanding custom-domain certificates`);
   }
-  const purged = await step("purging released site hosts", () => purgeReleasedSiteHosts(siteHostDeps));
+  const purged = await step("purging released custom domains", () => purgeReleasedCustomDomains(siteHostDeps));
   if (purged && purged.length > 0) {
-    console.log(`Cleanup: purged ${purged.length} released site hosts past their cooldown`);
+    console.log(`Cleanup: purged ${purged.length} released custom domains past their cooldown`);
   }
 
   budget.hold(afterRecount);
@@ -243,30 +240,6 @@ async function reconcileStuckAssets({ metadata, jobs, storage, writes }: Deps): 
       console.log(`Reconciled stuck asset ${asset.id}: ready (job ${job.id} already completed)`);
     }
   }
-}
-
-// effectiveRetryCount returns the retry budget already consumed by a stuck
-// job. With lossless checkpoint resume, retry_count measures container
-// deaths, not wasted work — and long extractions die for reasons unrelated
-// to the job (deploy rollouts, infra blips). A death *after* measurable
-// progress is not the same failure repeating, so the budget resets; only
-// "died at the same point" repetitions accumulate toward MAX_RETRIES.
-// Jobs whose markers never move (e.g. a single multi-GB entry) keep the
-// plain cumulative count, same as before.
-export function effectiveRetryCount(
-  job: Pick<Job, "retryCount" | "fileCount" | "extractedSize" | "retryFileCount" | "retryExtractedSize">,
-): number {
-  const progressed =
-    (job.fileCount ?? 0) > (job.retryFileCount ?? 0) ||
-    (job.extractedSize ?? 0) > (job.retryExtractedSize ?? 0);
-  return progressed ? 0 : (job.retryCount ?? 0);
-}
-
-/** Which limit the job has reached, if any. */
-function reachedLimit(job: Job, retryCount: number): string | null {
-  if (retryCount >= MAX_RETRIES) return `Max retries (${MAX_RETRIES}) exceeded`;
-  if ((job.restarts ?? 0) >= MAX_RESTARTS) return `Stopped after ${MAX_RESTARTS} restarts`;
-  return null;
 }
 
 function limitError(message: string, lastError: unknown): string {
@@ -408,44 +381,4 @@ async function prepareResend(
     console.error(`Failed to prepare ${job.type} for job ${job.id} (retry budget preserved):`, e);
     return null;
   }
-}
-
-if (import.meta.vitest) {
-  const { test, expect } = import.meta.vitest;
-
-  test("effectiveRetryCount keeps the cumulative count when nothing progressed", () => {
-    expect(effectiveRetryCount({ retryCount: 3 })).toBe(3);
-    expect(effectiveRetryCount({ retryCount: 3, fileCount: 0, extractedSize: 0 })).toBe(3);
-    expect(
-      effectiveRetryCount({
-        retryCount: 4,
-        fileCount: 100,
-        retryFileCount: 100,
-        extractedSize: 5000,
-        retryExtractedSize: 5000,
-      }),
-    ).toBe(4);
-  });
-
-  test("effectiveRetryCount resets when fileCount moved past the last re-enqueue", () => {
-    expect(effectiveRetryCount({ retryCount: 4, fileCount: 101, retryFileCount: 100 })).toBe(0);
-    // Legacy jobs without markers: any progress counts.
-    expect(effectiveRetryCount({ retryCount: 5, fileCount: 1 })).toBe(0);
-  });
-
-  test("effectiveRetryCount resets on byte progress even when fileCount is flat", () => {
-    expect(
-      effectiveRetryCount({
-        retryCount: 2,
-        fileCount: 100,
-        retryFileCount: 100,
-        extractedSize: 6000,
-        retryExtractedSize: 5000,
-      }),
-    ).toBe(0);
-  });
-
-  test("effectiveRetryCount treats missing retryCount as zero", () => {
-    expect(effectiveRetryCount({})).toBe(0);
-  });
 }

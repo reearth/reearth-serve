@@ -43,6 +43,23 @@ with only the first, every API request answers 500.
 | `npm run typegen` | Generate Wrangler + React Router types |
 | `npm run cli -- <command>` | Run CLI commands |
 
+### Compatibility cases
+
+`e2e/compatibility.ndjson` holds examples from earlier releases. Append one JSON
+line with `kind`, `input` and `expected`, ending in LF. Use the original writer
+and synthetic keys unique to this file. Save a signed request and public key
+instead of a private key. The secret scanner skips its two most general rules for
+this file, so read each new line for real secrets. Update the count and reader in
+`core/compatibility.test.ts`.
+
+Keep every existing line in place. If the owner decides to end support for a
+form, append `{"kind":"retired","input":{"line":N},"expected":"reason"}` with
+the original line number and the reason. Leave the original count unchanged.
+When reverting a change, keep its lines in the file. If other cases use a
+retired case's data, retire only those that no longer work.
+For a conflict, merge main, keep its lines first, then append yours and check
+any new retirement numbers.
+
 ### Running E2E Tests
 
 ```bash
@@ -191,7 +208,7 @@ CI runs on push/PR to `main`:
 - TypeScript type check + unit tests
 - Production build
 - Go lint + tests for containers
-- SQL and blob tests against a libSQL server in Docker (`npm run test:libsql`)
+- SQL and blob tests (`npm run test:libsql`) and the end-to-end tests of the Node runtime (`bash scripts/test-libsql.sh -- npm run test:e2e:node`) against a libSQL server in Docker
 - Migration checks (`npm run db:check`)
 - API breaks (`docs/openapi.json` compared with `main`), see [API breaks](#api-breaks)
 
@@ -270,6 +287,7 @@ Set via `npx wrangler secret put <NAME>`:
 | `OIDC_AUDIENCE` | No | JWT audience claim for token validation |
 | `SERVICE_CLIENTS` | No | Programs that may sign in with a client-credentials token of the OIDC provider, as JSON; see [Programs](./README.md#programs). A listed program needs `OIDC_ISSUER_URL` and `OIDC_AUDIENCE`. Not a secret. An invalid value stops Node at startup; on Workers every `/api/` and `/files` request answers `500`. |
 | `CERBOS_ENDPOINT` | No | Cerbos PDP endpoint URL (http or https) for authorization; starting policies in `docs/examples/cerbos/`. An outage answers 503 with `Retry-After: 5`. An invalid value stops Node at startup; on Workers every `/api/` and `/files` request answers `500`. |
+| `CLEANUP_SCHEDULED` | No | `"true"` where a cron trigger runs the cleanup, so that failed jobs answer `willRetry: true` while Serve will start them again. Unset, any other value, or an `INTERNAL_API_SECRET` under 32 characters ⇒ `false`. A var, set in `wrangler.toml` next to its cron. `npm run dev` runs no cron: if your `.dev.vars` has the R2 keys and such a secret, add `CLEANUP_SCHEDULED="false"` |
 | `SIGNING_SECRET` | No‡ | HMAC key for the viewer-authentication cookie of password-protected sites (ADR-013 B7), not used for delivery tokens (ADR-014 §4). Also signs GCS access tokens (ADR-019). At least 32 random characters: a shorter one is not used, which is logged. A secret (`wrangler secret put SIGNING_SECRET`), not a var |
 | `DELIVERY_TOKEN_KEYS` | No | Delivery token key ring, `{"active":"<kid>","keys":{"<kid>":"<base64 secret>"}}`, at most two keys of 32 bytes or more. Generate a secret with `openssl rand -base64 32`. An invalid value stops Node at startup; on Workers every `/api/` and `/files` request answers `500`. |
 | `CREDENTIALED_ORIGINS` | No | Comma-separated exact origins, besides Serve's own, whose pages may read a protected file with the visitor's cookie. An entry with a path, a wildcard or `null` fails at start |

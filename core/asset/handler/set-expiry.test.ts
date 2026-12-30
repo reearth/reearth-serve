@@ -1,6 +1,6 @@
 import { expectProblem, withDetail } from "../../errors.testing";
 import { describe, expect, test, vi } from "vitest";
-import { ASSET_ID, SINGLE_FILE_ID } from "../../../adapters/memory/fixture";
+import { ASSET_ID, SINGLE_FILE_ID, VERSION_ID } from "../../../adapters/memory/fixture";
 import { siteFixture } from "../../../adapters/memory/site-fixture";
 
 const NOW = Date.now();
@@ -24,6 +24,27 @@ async function assets(expiresAt: number) {
 }
 
 describe("the expiry of an asset of a project", () => {
+  test("asset and version lists can represent old sizes and deadlines", async () => {
+    const { metadata, versions, app, auth } = await siteFixture();
+    const asset = metadata.assets.get(ASSET_ID)!;
+    const version = versions.versions.get(VERSION_ID)!;
+    asset.expiresAt = 1e19;
+    asset.originalSize = 2 ** 63;
+    version.originalSize = 2 ** 63;
+    const list = await app.request("/api/v1/assets", { headers: auth });
+    const { assets } = await list.json() as { assets: { id: string }[] };
+    const shown = assets.find((a) => a.id === ASSET_ID);
+    expect(shown).toHaveProperty("expiresAt", Number.MAX_SAFE_INTEGER);
+    expect(shown).not.toHaveProperty("originalSize");
+    const history = await app.request(`/api/v1/assets/${ASSET_ID}/versions`, { headers: auth });
+    const page = await history.json() as { versions: { id: string }[] };
+    const first = page.versions.find((v) => v.id === VERSION_ID);
+    expect(first).toBeDefined();
+    expect(first).not.toHaveProperty("originalSize");
+    expect(asset).toMatchObject({ expiresAt: 1e19, originalSize: 2 ** 63 });
+    expect(version.originalSize).toBe(2 ** 63);
+  });
+
   // Node cannot read a larger number back from the database.
   test.each([2 ** 53, -(2 ** 53), 1.5])("cannot be %d, which is not a safe integer", async (expiresAt) => {
     const f = await assets(EXPIRES);
@@ -46,8 +67,7 @@ describe("the expiry of an asset without a project", () => {
 
   test.each([
     ["later", EXPIRES + 1],
-    ["never", 0],
-    ["never, written as a negative number", -1],
+    ["never", null],
   ])("cannot be moved to %s, and nothing else in the request is changed", async (_, expiresAt) => {
     const f = await assets(EXPIRES);
     const res = await f.demo({ expiresAt, description: "after" });
@@ -63,7 +83,11 @@ describe("the expiry of an asset without a project", () => {
 
   test("can be set when it has none", async () => {
     const f = await assets(0);
-    expect((await f.demo({ expiresAt: 0 })).status).toBe(200);
+    const before = f.row(SINGLE_FILE_ID);
+    const res = await f.demo({ expiresAt: null });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ asset: { id: SINGLE_FILE_ID } });
+    expect(f.row(SINGLE_FILE_ID)).toEqual(before);
     expect((await f.demo({ expiresAt: EXPIRES })).status).toBe(200);
     expect(f.row(SINGLE_FILE_ID).expiresAt).toBe(EXPIRES);
   });
@@ -115,8 +139,19 @@ describe("the expiry of an asset without a project", () => {
   });
 });
 
-test.each([["later", EXPIRES + 1], ["never", 0]])("the expiry of a project's asset can be moved to %s", async (_, expiresAt) => {
+test.each([["later", EXPIRES + 1], ["never", null]])("the expiry of a project's asset can be moved to %s", async (_, expiresAt) => {
   const f = await assets(EXPIRES);
   expect((await f.project({ expiresAt })).status).toBe(200);
-  expect(f.row(ASSET_ID).expiresAt).toBe(expiresAt);
+  expect(f.row(ASSET_ID).expiresAt).toBe(expiresAt ?? 0);
+});
+
+test.each([0, -1])("expiresAt rejects %i and explains how to clear it", async (expiresAt) => {
+  const f = await assets(EXPIRES);
+  for (const patch of [f.project, f.demo]) {
+    const res = await patch({ expiresAt, description: null });
+    const body = await expectProblem(res, 400, "invalid_request", "expiresAt");
+    expect(body).toMatchObject({ errors: [{ detail: expect.stringMatching(/null.*never/i) }] });
+  }
+  expect(f.row(ASSET_ID).expiresAt).toBe(EXPIRES);
+  expect(f.row(SINGLE_FILE_ID)).toMatchObject({ expiresAt: EXPIRES, description: "before" });
 });

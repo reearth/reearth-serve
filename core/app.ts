@@ -8,8 +8,9 @@ import { requestSurface } from "./request-surface";
 import { assetRoutes } from "./asset/handler";
 import { SIGNED_URLS_PATH, signedUrlCors } from "./asset/handler/signed-urls";
 import { deliverUpstream, fileRoutes } from "./file/handler";
-import { bodyNeedsUser, limitedBody, MAX_BODY_BYTES } from "./body-limit";
+import { bodyNeedsUser, limitedBody } from "./body-limit";
 import { jobRoutes, jobInternalRoutes } from "./job/handler";
+import { restartedTypes } from "./job/retry-budget";
 import { refuseUnknown } from "./request";
 import { projectGuards, projectRoutes } from "./project/handler";
 import { registerInternalEventRoutes } from "./event/handler";
@@ -20,7 +21,7 @@ import { authMiddleware, verifyAccessToken } from "./auth/middleware";
 import { sessionMiddleware } from "./session/middleware";
 import { normalizeSiteHostSuffix, siteHostMiddleware } from "./site/middleware";
 import { composeSiteHostResolver } from "./site/resolver";
-import { bindsCaller, tenancyErrorResponse, tenancyMiddleware, TENANCY_RETRY_AFTER_SECONDS } from "./tenancy/middleware";
+import { tenancyErrorResponse, tenancyMiddleware } from "./tenancy/middleware";
 import type { AppEnv, DeliveryHost, Deps } from "./types";
 import type { BearerVerifier } from "./access/restricted";
 import { grantForCallback } from "./container/grant";
@@ -222,61 +223,11 @@ let cachedSpec: ReturnType<typeof buildSpec> | undefined;
  */
 function openApiSpec(app: Hono<AppEnv>): ReturnType<typeof buildSpec> {
   cachedSpec ??= buildSpec(app)
-    .then(declareMiddlewareErrors)
-    .then(declareJsonBodyErrors)
     .catch((e: unknown) => {
       cachedSpec = undefined;
       throw e;
     });
   return cachedSpec;
-}
-
-const TENANCY_UNAVAILABLE_RESPONSE = {
-  description: "Authorization service unavailable (`authorization_unavailable`)",
-  headers: {
-    "Retry-After": {
-      description: "Seconds to wait before retrying",
-      schema: { type: "integer", const: TENANCY_RETRY_AFTER_SECONDS },
-    },
-  },
-  content: { "application/problem+json": { schema: { $ref: "#/components/schemas/Problem" } } },
-} as const;
-
-type Spec = Awaited<ReturnType<typeof buildSpec>>;
-
-function declareMiddlewareErrors(spec: Spec): Spec {
-  spec.components ??= {};
-  spec.components.responses = { ...spec.components.responses, TenancyUnavailable: TENANCY_UNAVAILABLE_RESPONSE };
-  for (const [path, item] of Object.entries(spec.paths ?? {})) {
-    if (!bindsCaller(path)) continue;
-    for (const op of Object.values(item ?? {})) {
-      if (op && typeof op === "object" && "responses" in op && op.responses) {
-        op.responses["400"] ??= { $ref: "#/components/responses/BadRequest" };
-        op.responses["503"] ??= { $ref: "#/components/responses/TenancyUnavailable" };
-      }
-    }
-  }
-  return spec;
-}
-
-const BODY_TOO_LARGE_RESPONSE = {
-  description: `The request body is larger than ${MAX_BODY_BYTES} bytes`,
-  content: { "application/problem+json": { schema: { $ref: "#/components/schemas/Problem" } } },
-} as const;
-
-function declareJsonBodyErrors(spec: Spec): Spec {
-  spec.components ??= {};
-  spec.components.responses = { ...spec.components.responses, BodyTooLarge: BODY_TOO_LARGE_RESPONSE };
-  for (const item of Object.values(spec.paths ?? {})) {
-    for (const op of Object.values(item ?? {})) {
-      if (!op || typeof op !== "object" || !("requestBody" in op) || !op.requestBody || !("responses" in op) || !op.responses) continue;
-      if ("content" in op.requestBody && "application/json" in op.requestBody.content) {
-        op.responses["415"] ??= { $ref: "#/components/responses/UnsupportedMediaType" };
-        op.responses["413"] ??= { $ref: "#/components/responses/BodyTooLarge" };
-      }
-    }
-  }
-  return spec;
 }
 
 /**
@@ -334,6 +285,7 @@ function injectDeps(
   deps: Deps,
   opts: { deliveryHost: DeliveryHost; bearerVerifier: BearerVerifier | null },
 ): MiddlewareHandler<AppEnv> {
+  const types = restartedTypes(deps);
   return async (c, next) => {
     const user = c.get("user");
     const recording = user ? deps.recordAs(actorOf(user)) : deps;
@@ -350,6 +302,7 @@ function injectDeps(
     c.set("thumbnailQueue", deps.thumbnailQueue);
     c.set("verificationQueue", deps.verificationQueue);
     c.set("backfillQueue", deps.backfillQueue);
+    c.set("restartedTypes", types);
     c.set("integrityBackfills", deps.integrityBackfills);
     c.set("thumbnails", deps.thumbnails);
     c.set("requestLimits", deps.requestLimits);

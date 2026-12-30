@@ -81,7 +81,7 @@ function signedInTenancy(check: () => Promise<boolean>, clientId?: string): Tena
         user: { id: "u1", sub: "u1", clientId },
         scope: {
           workspaces: strictFake("workspaces"),
-          members: { find: async () => member, list: async () => [member], listForCaller: async () => [member] },
+          members: { find: async () => member, list: async () => ({ members: [member] }), listForCaller: async () => [member] },
           authorizer: { check },
           admin: null,
         },
@@ -140,6 +140,7 @@ function fakeDeps(overrides: Partial<Deps> = {}): Deps {
     tenancy: anonymousTenancy,
     containers: strictFake("containers"),
     extractionStuckThresholdMs: 1000,
+    cleanupScheduled: false,
     limits: { subrequestBudget: 700 },
     backfillSettings: { enabled: false, batchSize: 0 },
     originalVersions: { mode: "off", store: {} as never },

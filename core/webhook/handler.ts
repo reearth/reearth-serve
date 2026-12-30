@@ -88,7 +88,7 @@ export function registerProjectWebhookRoutes(
         `A project has at most ${ENDPOINTS_PER_PROJECT} webhooks. Admin or above.`,
       responses: {
         201: jsonResponse("Webhook created", webhookSecretResponseSchema),
-        400: jsonError("Bad request"),
+        400: jsonError("The webhook URL was refused (`webhook_url_refused`)"),
         ...guardResponses,
         404: jsonError(NOT_FOUND),
         409: jsonError("The project has the maximum number of webhooks"),
@@ -134,7 +134,7 @@ export function registerProjectWebhookRoutes(
       description: "Deliveries already owed go to the new URL. Admin or above.",
       responses: {
         200: jsonResponse("Webhook updated", webhookResponseSchema),
-        400: jsonError("Bad request"),
+        400: jsonError("The replacement webhook URL was refused (`webhook_url_refused`)"),
         ...guardResponses,
         404: jsonError(NOT_FOUND),
         503: jsonError(UNAVAILABLE),

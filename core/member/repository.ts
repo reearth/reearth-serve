@@ -1,8 +1,9 @@
+import type { Cursor, Page } from "../page";
 import type { Member } from "./model";
 
 export interface MemberStore {
   find(workspaceId: string, userId: string): Promise<Member | null>;
-  list(workspaceId: string): Promise<Member[]>;
+  list(workspaceId: string, page: Page): Promise<{ members: Member[]; cursor?: Cursor }>;
   listForCaller(): Promise<Member[]>;
 }
 
