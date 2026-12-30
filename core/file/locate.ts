@@ -153,12 +153,14 @@ async function readOriginal(
   deps: ArchiveDeps, source: ArchiveSource, path: ArchivePath, { range, ifRange }: Asked,
 ): Promise<Lookup | "unreadable"> {
   for (let attempt = 0; attempt < 2; attempt++) {
-    const opened = await openArchive(deps, source);
+    const opened = await openArchive(deps, source, attempt === 0 ? "entry" : "metadata");
     if (!opened.ok) {
       if (!QUIET.has(opened.reason)) console.warn(`files: ${source.key} is not readable in place (${opened.reason})`);
       return "unreadable";
     }
     const read = await opened.reader.open(path, { range, ifRange });
+    const noBytes = read.ok ? read.originalSize === 0 : read.reason !== "changed";
+    if (noBytes && attempt === 0 && source.replaceableUntil && Date.now() < source.replaceableUntil) continue;
     if (read.ok || read.reason === "unsatisfiable") {
       const length = read.file.range?.length ?? read.file.size;
       return {
@@ -191,7 +193,7 @@ export async function hasIndex(src: FileSource, path: string): Promise<boolean> 
   const original = src.inPlace ?? src.missed;
   const archivePath = toArchivePath(name);
   if (!original || !archivePath) return false;
-  const opened = await openArchive(src, original);
+  const opened = await openArchive(src, original, "entry");
   if (opened.ok) return (await opened.reader.stat(archivePath)) !== null;
   return waitsForIndex(src) && extracted();
 }

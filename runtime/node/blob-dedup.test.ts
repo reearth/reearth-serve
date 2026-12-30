@@ -373,6 +373,7 @@ describe("presigned sessions for bytes already stored", () => {
 
     uploaded = "a file in two parts";
     const file = await run("a.txt", ["a.txt"]);
+    expect(file.before.listed).toEqual([undefined]);
     await uploadDeclared("held.txt", bytes(uploaded));
     const sameFile = await run("a.txt", ["a.txt"]);
 

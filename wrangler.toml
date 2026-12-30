@@ -52,6 +52,10 @@ AUTHORIZATION_SLOW_LOG_MS = "0"
 # by a deploy rollout) and should be re-enqueued to resume from checkpoint.
 # The previous 24h default left orphaned extractions invisible for a day.
 EXTRACTION_STUCK_THRESHOLD_SECONDS = "1800"
+# Says that the first of the `crons` below runs, which starts failed jobs again.
+# Jobs then answer `willRetry`: true while they have retries left. Without the
+# triggers, remove this too, or clients wait for a run that never comes.
+CLEANUP_SCHEDULED = "true"
 # Store uploads by hash (ADR-017, Rollout). Off unless "true". Turn it on only
 # once every instance runs a release that reads hash storage and no rollback to
 # an older one is planned: such a release does not find files stored this way.
@@ -243,4 +247,5 @@ max_concurrency = 10
 [triggers]
 # The second one is for the event log and webhooks (ADR-007), and is matched by
 # its text in runtime/cloudflare/index.ts.
+# Without the first one, remove CLEANUP_SCHEDULED above.
 crons = ["*/10 * * * *", "5-55/10 * * * *"]

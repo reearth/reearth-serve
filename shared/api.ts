@@ -473,7 +473,7 @@ export const uploadPartSchema = component("UploadPart", z.strictObject({
 
 // --- Job ---
 
-export const jobSchema = component("Job", z.object({
+const storedJobSchema = z.object({
   id: z.string(),
   assetId: z.string(),
   type: jobTypeSchema,
@@ -503,7 +503,26 @@ export const jobSchema = component("Job", z.object({
   sessionId: z.string().optional(),
   projectId: z.string().optional(),
   versionId: z.string().optional(),
-}));
+});
+
+const jobTime = z.number().describe("Unix time in milliseconds.");
+export const jobSchema = component("Job", storedJobSchema.omit({
+  sessionId: true, retryFileCount: true, retryExtractedSize: true,
+}).extend({
+  status: jobStatusSchema.describe("A `completed` job has finished. A `failed` job can restart automatically or by hand. A late report can still complete an extraction."),
+  retryCount: z.number().optional().describe("Retry counter for the current job. Progress can reset it. It does not tell you whether a failure is final."),
+  createdAt: jobTime,
+  updatedAt: jobTime,
+  startedAt: jobTime.optional(),
+  completedAt: jobTime.optional().describe("End of a completed or failed job, in Unix milliseconds."),
+  failureClass: failureClassSchema.optional().describe("Impact of the failure. Only present on failed jobs."),
+  willRetry: z.boolean().optional().describe("`true` means that the server will start this failed job again by itself, usually within about ten minutes. `false` means that it does not promise to. A server that does not start jobs again by itself always answers `false`. Only present on failed jobs."),
+  error: z.string().optional().describe("One short reason for failure or a count of entries omitted from a completed extraction."),
+  lastRun: z.object({
+    startedAt: jobTime,
+    endedAt: jobTime.optional().describe("End reported by the run, in Unix milliseconds. Absent while the job is pending or running."),
+  }).optional().describe("The most recent container run to report."),
+}).brand<"JobResponse">());
 
 // --- File entry (archive manifest) ---
 
@@ -512,7 +531,7 @@ export const fileEntrySchema = component("FileEntry", z.object({
   size: z.number(),
   contentType: z.string(),
   contentEncoding: z.string().optional(),
-  hash: z.string().optional().describe("`md5:<hex>` for a single file or an extracted entry. `crc32:<8 hex>` for a zip entry listed in place from the central directory, before or without extraction."),
+  hash: z.string().optional().describe("For a single file, `md5:<32 hex>` only when its entity tag has the form of an MD5. Tags with a part count are left out. For an extracted entry, `md5:<32 hex>` of its uncompressed bytes when available. For an entry listed in place, `crc32:<8 hex>` and the uncompressed size are used together."),
   /**
    * SHA-256 of the stored bytes and its `integrity` (ADR-017), for a single
    * file and for an extracted entry. Absent for rows stored before ADR-017 that
@@ -726,7 +745,9 @@ export type AssetUploadResult = z.infer<typeof assetUploadResultSchema>;
 export type PresignedUploadResult = z.infer<typeof presignedUploadResultSchema>;
 export type MultipartUploadResult = z.infer<typeof multipartUploadResultSchema>;
 export type UploadPart = z.infer<typeof uploadPartSchema>;
-export type Job = z.infer<typeof jobSchema>;
+export type StoredJob = z.infer<typeof storedJobSchema>;
+export type Job = z.input<typeof jobSchema>;
+export type JobResponse = z.infer<typeof jobSchema>;
 export type CreateUploadSessionBody = z.infer<typeof createUploadSessionBodySchema>;
 export type CompleteUploadBody = z.infer<typeof completeUploadBodySchema>;
 export type UpdateJobStatusBody = z.infer<typeof updateJobStatusBodySchema>;

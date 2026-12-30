@@ -68,6 +68,13 @@ describe("isUnchanged", () => {
     expect(await isUnchanged({ ...base, hash: "crc32:00000000" }, path)).toBe(false);
   });
 
+  test("a multipart tag from an older server leaves the decision to verified SHA-256", async () => {
+    const path = await localFile();
+    const entry = { ...base, hash: `${md5}-2` };
+    expect(await isUnchanged(entry, path)).toBe(false);
+    expect(await isUnchanged({ ...entry, sha256: sha, integrity: "verified" }, path)).toBe(true);
+  });
+
   test("an unknown hash scheme requires a download", async () => {
     const path = await localFile();
     expect(await isUnchanged({ ...base, hash: "blake3:abc" }, path)).toBe(false);

@@ -100,11 +100,18 @@ is accepted now:
    that extraction missed answers "not found" (`404`), even though the zip
    still contains it. There is no fallback to the zip. An extraction can
    finish with some entries failed, and the job's error then gives their
-   number and the first one. A finished extraction cannot be started again,
+   count. A finished extraction cannot be started again,
    so the way to get a missed file served is to upload the archive again.
 
 The second limit is an exception to the invariant: once extraction has
 finished, its output decides whether an entry can be served.
+
+A legacy version can serve files from two extraction folders (ADR-005). Before reading a manifest,
+Serve checks for one file in the version folder, regardless of the requested prefix. A file or a
+continuation cursor means Serve cannot confirm the folder is empty, so the list returns `409`.
+Otherwise Serve uses the older manifest if present. Extractions before the 2026-11-05 amendment
+wrote into that older folder, where files from those runs or the first upload can still be served
+without appearing in the manifest. This overlap ends when the version has been extracted again.
 
 In-place entries take precedence over the manifest. After extraction, with `SERVE_MISSED_ENTRIES_FROM_ORIGINAL`
 on, Serve checks the original before sending the manifest and appends missed entries. If the reader refuses a
@@ -274,6 +281,21 @@ remotely without extraction, and Serve does so until its extraction finishes
 (§1, limit 2). In Go, `zip.NewReader(io.ReaderAt, size)` over a `ReaderAt`
 that issues HTTP `Range` requests is enough; ADR-001 already uses this
 adapter to read the central directory.
+
+For signed uploads with a completion tag on the row, Serve checks cached directories for 24 hours
+from the start of the upload. An upload that an older release completed without recording the
+tag is not checked. Shared blobs need no check. Without a tag, Serve reuses
+the directory.
+
+Before reusing a directory for a list or an entry lookup that reads no bytes, Serve compares its
+tag with the original’s current tag from `HEAD`. A mismatch triggers one reload at the recorded
+size. If the `HEAD` request fails or the reloaded directory still has a different tag, the request returns
+`500`. A refusal other than a missing object normally stays cached for one minute.
+
+After a replacement, site rules in memory and entries read from a repacked archive can still come
+from the earlier upload until that instance lists the archive or the 24-hour window ends.
+Serve starts a separate cache entry when the window ends. Site rules saved on the row at upload
+are outside this check.
 
 In steady state, with the central directory cached, an entry costs one
 request. Strictly it is two, because the local file header's extra field
@@ -485,7 +507,7 @@ verification that ADR-017 §2 runs after a presigned multipart upload. It
 is size-proportional, and it does not gate reads, because a `pending`
 version is servable, so it does not fill the bottom-left cell. Its failure
 deletes the version, which is neither a missing feature nor a slower read.
-Each job therefore carries a failure class:
+Serve stores the failure class on the job. The API returns `failureClass` only when the job has failed.
 
 | Failure class | Jobs | A failure means | Handling |
 |---------------|------|-----------------|----------|

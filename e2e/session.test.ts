@@ -1,4 +1,5 @@
 import { describe, test, expect, beforeAll } from "vitest";
+import { filenameHeader } from "../shared/filename-header";
 import { BASE } from "./helpers";
 
 // Helper: generate a well-formed but server-unknown 16-char hex session ID
@@ -22,7 +23,7 @@ async function uploadWithSession(sessionId: string | null, filename: string, con
     headers: {
       "Content-Type": "text/plain",
       "Content-Length": String(new TextEncoder().encode(content).byteLength),
-      "X-Filename": filename,
+      ...filenameHeader(filename),
       ...(sessionId && { "X-Session-Id": sessionId }),
     },
     body: content,
