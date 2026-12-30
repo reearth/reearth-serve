@@ -278,8 +278,8 @@ npx wrangler r2 object get reearth-serve/assets/{assetId}/_archive/_log.txt --pi
 
 ### Container deployment
 
-- `wrangler deploy --containers-rollout immediate` deploys both Worker and container image
-- Container rollout takes ~60-90 seconds; `scripts/deploy.sh` polls for completion
+- Before keeping unchanged containers, CI checks fresh history. Each application needs one completed rollout since the last full CI deploy, started within 30 minutes of it. The record expires after seven days. Manual deploys and the next CI deploy request replacement.
+- The job checks all applications while any rollout is unfinished, for up to 20 minutes. A reverted, replaced, second or timed-out rollout fails the job. Once none is pending, the job warns if a rollout is still missing after two minutes, or at once if access is denied.
 - Docker build cache: `image_build_context` must point to the source directory for Docker to detect file changes
 
 ## Consequences
