@@ -16,7 +16,7 @@ test("lists the caller's workspaces in the order of their memberships, each with
     c.set("user", { id: "me", sub: "idp|me" });
     c.set("tenancy", {
       workspaces: { find: async () => null, findMany: async (ids) => stored.filter((ws) => ids.includes(ws.id)) },
-      members: { find: async () => null, list: async () => [], listForCaller: async () => memberships },
+      members: { find: async () => null, list: async () => ({ members: [] }), listForCaller: async () => memberships },
       authorizer: { check: async () => false },
       admin: null,
     });

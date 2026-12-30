@@ -1622,6 +1622,9 @@
             "items": {
               "$ref": "#/components/schemas/Member"
             }
+          },
+          "cursor": {
+            "type": "string"
           }
         },
         "required": [
@@ -3049,7 +3052,7 @@
         "name": "cursor",
         "schema": {
           "type": "string",
-          "maxLength": 1024
+          "maxLength": 2048
         },
         "description": "Omit for the first page. Pass the previous page's cursor unchanged until a page has no cursor."
       },
@@ -7038,6 +7041,7 @@
           "Workspaces"
         ],
         "summary": "List workspace members",
+        "description": "Local members are ordered by joining time, oldest first, then by ascending user ID. The default and maximum page size is 200. An external directory returns all members at once without a cursor, regardless of limit. A valid cursor then returns an empty page.",
         "responses": {
           "200": {
             "description": "Member list",
@@ -7065,6 +7069,12 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/Id"
+          },
+          {
+            "$ref": "#/components/parameters/ProjectLimit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
           }
         ]
       },

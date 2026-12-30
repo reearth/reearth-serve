@@ -107,7 +107,7 @@ describe.each([
   });
 
   test("cursor accepts only a complete page position", async () => {
-    for (const cursor of ["", "!", previous + " ", btoa("1:"), btoa("1"), btoa("1.5:id"), btoa("-1:id"), btoa("+1:id"),
+    for (const cursor of ["", "!", previous + " ", btoa("1:\xff"), btoa("\xef\xbb\xbf1:id"), btoa("1"), btoa("1.5:id"), btoa("-1:id"), btoa("+1:id"),
       btoa("01:id"), btoa("1:id").replace(/=+$/, ""), btoa("9007199254740992:id")]) {
       await expectProblem(await get(String(new URLSearchParams({ cursor }))), 400, "invalid_request", "cursor");
     }
@@ -122,10 +122,10 @@ describe.each([
     await expectProblem(await get("cursor=" + encodeURIComponent(cursor)), 400, "invalid_request", "cursor");
   });
 
-  test("cursor accepts up to 1024 characters", async () => {
-    const atLimit = btoa("1:" + "a".repeat(766));
-    const overLimit = btoa("1:" + "a".repeat(767));
-    expect(atLimit).toHaveLength(1024);
+  test("cursor accepts up to 2048 characters", async () => {
+    const atLimit = btoa("1:" + "a".repeat(1534));
+    const overLimit = btoa("1:" + "a".repeat(1535));
+    expect(atLimit).toHaveLength(2048);
     expect((await get("cursor=" + encodeURIComponent(atLimit))).status).toBe(200);
     await expectProblem(await get("cursor=" + encodeURIComponent(overLimit)), 400, "invalid_request", "cursor");
   });
@@ -225,6 +225,7 @@ describe("project pages", () => {
     const get = async () => page.parse(await (await creator.request(path + "?" + params)).json());
     const first = await get();
     expect(first.projects).toHaveLength(200);
+    expect(first.cursor).toBe(btoa("1:" + id(6)));
     params.set("cursor", z.string().parse(first.cursor));
     const last = await get();
     expect(last.cursor).toBeUndefined();

@@ -144,7 +144,9 @@ describe.each(MODE_NAMES)("a program with the %s setting", (mode) => {
   test("workspaces and their members are neither shown nor changed", async () => {
     const { call, asked } = await start(mode, "editor");
     expect((await call("GET", "/api/v1/workspaces/ws1")).status).toBe(404);
-    expect((await call("GET", "/api/v1/workspaces/ws1/members")).status).toBe(404);
+    for (const query of ["", "?cursor=" + btoa("1:a"), "?cursor=!"]) {
+      expect((await call("GET", "/api/v1/workspaces/ws1/members" + query)).status).toBe(404);
+    }
     expect(asked).toEqual([]);
     const refused = { status: 405, body: withDetail("A service client cannot manage workspaces or members") };
     expect(await call("POST", "/api/v1/workspaces", { name: "W" })).toEqual(refused);

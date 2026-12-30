@@ -27,7 +27,7 @@ export function admitOnly(tenancy: Tenancy, admitted: AdmittedWorkspaces): Tenan
           admin: null,
           members: {
             find: async (id, userId) => admitted.has(id) ? members.find(id, userId) : null,
-            list: async (id) => admitted.has(id) ? members.list(id) : [],
+            list: async (id, page) => admitted.has(id) ? members.list(id, page) : { members: [] },
             listForCaller: async () => (await members.listForCaller()).filter((m) => admitted.has(m.workspaceId)),
           },
           workspaces: {
