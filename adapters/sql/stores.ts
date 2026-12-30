@@ -57,11 +57,6 @@ const JOB_META_KEYS = [
   "lastRun",
 ];
 
-// Cap unbounded list results so a runaway workspace/project doesn't ship the
-// whole table on every request. Real pagination on these endpoints is tracked
-// for a future change; for now we hard-cap to keep the API safe.
-const PROJECT_LIST_LIMIT = 200;
-
 // Workspace ids travel as one JSON parameter so D1's 100-parameter limit never
 // caps how many workspaces a caller may belong to.
 function buildScopeClause(scope: ListScope): { clause: string; binds: SqlValue[] } {
@@ -159,20 +154,18 @@ export class SqlProjectStore implements ProjectStore {
     return row ? rowToModel<Project>(row) : null;
   }
 
-  async list(scope: ProjectListScope): Promise<Project[]> {
-    const rows = scope.kind === "workspace"
-      ? await queryAll(
-        this.db,
-        "SELECT * FROM projects WHERE workspace_id = ?1 ORDER BY created_at DESC LIMIT ?2",
-        [scope.workspaceId, PROJECT_LIST_LIMIT],
-      )
-      : await queryAll(
-        this.db,
-        `SELECT * FROM projects WHERE owner_id = ?1
-           AND ((?2 AND workspace_id IS NULL) OR workspace_id IN (SELECT value FROM json_each(?3)))
-           ORDER BY created_at DESC LIMIT ?4`,
-        [scope.ownerId, Number(scope.withoutWorkspace), JSON.stringify(scope.memberOf), PROJECT_LIST_LIMIT],
-      );
+  async list(scope: ProjectListScope, { limit, cursor }: Page): Promise<Project[]> {
+    const { clause, binds } = scope.kind === "workspace"
+      ? { clause: "workspace_id = ?", binds: [scope.workspaceId] }
+      : {
+        clause: "owner_id = ? AND ((? AND workspace_id IS NULL) OR workspace_id IN (SELECT value FROM json_each(?)))",
+        binds: [scope.ownerId, Number(scope.withoutWorkspace), JSON.stringify(scope.memberOf)],
+      };
+    const after = cursor ? " AND (created_at, id) < (?, ?)" : "";
+    const rows = await queryAll(this.db,
+      `SELECT * FROM projects WHERE ${clause}${after} ORDER BY created_at DESC, id DESC LIMIT ?`,
+      [...binds, ...(cursor ? [cursor.position, cursor.id] : []), limit],
+    );
     return rows.map((r) => rowToModel<Project>(r));
   }
 
