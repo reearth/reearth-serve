@@ -191,7 +191,7 @@ CI runs on push/PR to `main`:
 - TypeScript type check + unit tests
 - Production build
 - Go lint + tests for containers
-- SQL and blob tests against a libSQL server in Docker (`npm run test:libsql`)
+- SQL and blob tests (`npm run test:libsql`) and the end-to-end tests of the Node runtime (`bash scripts/test-libsql.sh -- npm run test:e2e:node`) against a libSQL server in Docker
 - Migration checks (`npm run db:check`)
 
 To compare the API locally, install oasdiff 1.46.0 and run both checks from the repository root after `npm run openapi:update`.
