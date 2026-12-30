@@ -15,9 +15,9 @@ import {
 } from "../../adapters/memory/site-fixture";
 import { ENTRY_CACHE_CONTROL, PINNED_CACHE_CONTROL } from "../file/caching";
 import { SITE_PREVIEW_HEADER } from "./middleware";
-import { cooldownError, NAME_ERRORS } from "./names";
+import { NAME_ERRORS } from "./names";
 import { SITE_HOST_QUOTA } from "./repository";
-import { RELEASE_COOLDOWN_MS, SITE_HOST_ERRORS, claimSiteHost, purgeReleasedSiteHosts } from "./usecase";
+import { CUSTOM_DOMAIN_COOLDOWN_MS, SITE_HOST_ERRORS, claimSiteHost, purgeReleasedCustomDomains } from "./usecase";
 
 type App = SiteApp;
 
@@ -161,14 +161,14 @@ describe("POST /assets/:id/hosts", () => {
     expect(await again.json()).toEqual(withDetail(NAME_ERRORS.taken, again.status, "name_taken"));
   });
 
-  test.each(["free", "active", "disabled", "cooldown", "expired", "same project", "verified custom"] as const)(
+  test.each(["free", "active", "disabled", "recent release", "old release", "same project", "verified custom"] as const)(
     "a name outside the asset is hidden on asset routes (%s)", async (state) => {
       const { app, auth, siteHosts } = await siteFixture();
       const custom = state === "verified custom";
       const hostname = custom ? "map.example.test" : `harbor${SUFFIX}`;
       const kind = custom ? "custom" : "subdomain";
       const path = `/api/v1/assets/${ASSET_ID}/hosts/${hostname}`;
-      const releasedAt = state === "expired" ? 1 : state === "cooldown" ? Date.now() : null;
+      const releasedAt = state === "old release" ? 1 : state === "recent release" ? Date.now() : null;
       if (state !== "free") {
         siteHosts.hosts.set(hostname, {
           hostname, kind, projectId: state === "same project" ? PROJECT_ID : "p2",
@@ -188,14 +188,13 @@ describe("POST /assets/:id/hosts", () => {
         expect(await response.json()).toEqual({ title: "Not Found", status: 404, code: "host_not_found", detail: "Host not found" });
       }
       const res = await claim(app, auth, { hostname, kind });
-      if (state === "free" || state === "expired") {
+      if (state === "free") {
         expect(res.status).toBe(201);
       } else {
         expect(res.status).toBe(409);
         expect(res.headers.has("Retry-After")).toBe(false);
         expect(await res.json()).toEqual({
-          title: "Conflict", status: 409, code: releasedAt ? "name_released" : "name_taken",
-          detail: releasedAt ? cooldownError(releasedAt + RELEASE_COOLDOWN_MS) : NAME_ERRORS.taken,
+          title: "Conflict", status: 409, code: "name_taken", detail: NAME_ERRORS.taken,
         });
       }
     },
@@ -353,16 +352,16 @@ describe("the site host itself", () => {
     expect((await app.request(`${path}/${hostname}`, { method: "DELETE", headers: auth })).status).toBe(204);
     expect(await list()).toEqual({ hosts: [] });
     expect((await app.request(...site(name))).status).toBe(410);
-    await purgeReleasedSiteHosts({ hosts: siteHosts, cache, suffix: SUFFIX }, {
-      now: Date.now() + RELEASE_COOLDOWN_MS + 1,
+    await purgeReleasedCustomDomains({ hosts: siteHosts, cache, suffix: SUFFIX }, {
+      now: Date.now() + CUSTOM_DOMAIN_COOLDOWN_MS + 1,
     });
-    expect((await app.request(...site(name))).status).toBe(404);
+    expect((await app.request(...site(name))).status).toBe(410);
     const again = await claim(app, auth, { hostname });
     expect(again.status).toBe(400);
     expect(await again.json()).toEqual(withDetail(error));
   });
 
-  test("releasing turns the host into a 410 page and starts the cooldown", async () => {
+  test("a released host answers 410 until the project claims it again", async () => {
     const { app, auth } = await siteFixture();
     await claim(app, auth, { hostname: "flood-map" });
     expect((await app.request(...site("flood-map"))).status).toBe(200);
@@ -380,11 +379,8 @@ describe("the site host itself", () => {
     expect(gone.headers.get("X-Robots-Tag")).toBe("noindex");
     expect(await gone.text()).toContain("This site has moved or been removed");
 
-    // …and the name cannot be claimed again while the cooldown runs.
-    const again = await claim(app, auth, { hostname: "flood-map" });
-    expect(again.status).toBe(409);
-    expect((await again.json() as { detail: string }).detail)
-      .toMatch(/^name was recently released and is on cooldown until \d{4}-/);
+    expect((await claim(app, auth, { hostname: "flood-map" })).status).toBe(201);
+    expect((await app.request(...site("flood-map"))).status).toBe(200);
 
     // The ID host is unaffected by any of this (B3).
     expect((await app.request(...site(ASSET_ID))).status).toBe(200);
@@ -396,6 +392,13 @@ describe("the site host itself", () => {
       method: "DELETE", headers: auth,
     });
     expect(res.status).toBe(404);
+  });
+
+  test("an anonymous request cannot release a name", async () => {
+    const { app, auth, siteHosts } = await siteFixture();
+    await claim(app, auth, { hostname: "harbor" });
+    expect((await app.request(`/api/v1/assets/${ASSET_ID}/hosts/harbor`, { method: "DELETE" })).status).toBe(404);
+    expect((await siteHosts.find(`harbor${SUFFIX}`))?.assetId).toBe(ASSET_ID);
   });
 
   test("a viewer cannot release", async () => {
@@ -670,15 +673,17 @@ describe("preview hosts (ADR-013 B4)", () => {
 
 describe("asset deletion and the cleanup cron", () => {
   test("deleting an asset releases its names rather than cascading them away", async () => {
-    const { app, auth, siteHosts, metadata } = await siteFixture();
+    const { app, auth, siteHosts, metadata, projects } = await siteFixture();
     await claim(app, auth, { hostname: "flood-map" });
     await claim(app, auth, { hostname: "harbor" });
 
     const deleted = await app.request(`/api/v1/assets/${ASSET_ID}`, { method: "DELETE", headers: auth });
     expect(deleted.status).toBe(204);
     expect(metadata.assets.has(ASSET_ID)).toBe(false);
+    expect((await app.request(`/api/v1/assets/${SINGLE_FILE_ID}`, { method: "DELETE", headers: auth })).status).toBe(204);
+    expect(await projects.delete(PROJECT_ID)).toBe("deleted");
 
-    // The rows are still there, released: the name stays held for 30 days.
+    await purgeReleasedCustomDomains({ hosts: siteHosts, suffix: SUFFIX }, { now: Date.now() + CUSTOM_DOMAIN_COOLDOWN_MS + 1 });
     expect(siteHosts.hosts.size).toBe(2);
     for (const host of siteHosts.hosts.values()) {
       expect(host.releasedAt).not.toBeNull();
@@ -690,54 +695,21 @@ describe("asset deletion and the cleanup cron", () => {
     expect(gone.status).toBe(410);
   });
 
-  test("the cron purges a released row once its cooldown ends, and not before", async () => {
-    const { app, auth, siteHosts, cache } = await siteFixture();
-    await claim(app, auth, { hostname: "flood-map" });
-    await app.request(`/api/v1/assets/${ASSET_ID}/hosts/flood-map${SUFFIX}`, {
-      method: "DELETE", headers: auth,
-    });
-    const releasedAt = siteHosts.hosts.get(`flood-map${SUFFIX}`)!.releasedAt!;
-    const deps = { hosts: siteHosts, cache, suffix: SUFFIX };
-
-    // One day short of the cooldown: still held.
-    expect(await purgeReleasedSiteHosts(deps, { now: releasedAt + RELEASE_COOLDOWN_MS - 1 })).toEqual([]);
-    expect(siteHosts.hosts.size).toBe(1);
-
-    // A moment past it: purged, and the name is free.
-    expect(await purgeReleasedSiteHosts(deps, { now: releasedAt + RELEASE_COOLDOWN_MS + 1 }))
-      .toEqual([`flood-map${SUFFIX}`]);
-    expect(siteHosts.hosts.size).toBe(0);
-    expect((await app.request(...site("flood-map"))).status).toBe(404);
-  });
-
-  test("a claim succeeds when cleanup purges the released row during the claim", async () => {
+  test("a custom domain can be claimed while cleanup removes its expired row", async () => {
     const { app, auth, siteHosts } = await siteFixture();
-    const hostname = `flood-map${SUFFIX}`;
-    await claim(app, auth, { hostname });
-    await siteHosts.release(hostname, ASSET_ID, Date.now() - RELEASE_COOLDOWN_MS - 1);
+    const hostname = "map.city.example.test";
+    const body = { hostname, kind: "custom" };
+    expect((await claim(app, auth, body)).status).toBe(201);
+    const current = (await siteHosts.find(hostname))!;
+    await siteHosts.update(current, { verifiedAt: 1 });
+    await siteHosts.release(current, Date.now() - CUSTOM_DOMAIN_COOLDOWN_MS - 1);
     vi.spyOn(siteHosts, "find").mockImplementationOnce(async () => {
       const seen = siteHosts.hosts.get(hostname)!;
-      expect(await purgeReleasedSiteHosts({ hosts: siteHosts, suffix: SUFFIX })).toEqual([hostname]);
+      expect(await purgeReleasedCustomDomains({ hosts: siteHosts, suffix: SUFFIX })).toEqual([hostname]);
       return seen;
     });
-    expect((await claim(app, auth, { hostname })).status).toBe(201);
+    expect((await claim(app, auth, body)).status).toBe(201);
     expect(await siteHosts.find(hostname)).toMatchObject({ assetId: ASSET_ID, releasedAt: null });
-  });
-
-  test("a claim after the cooldown has run out succeeds even before the cron sweeps", async () => {
-    const { app, auth, siteHosts } = await siteFixture();
-    await claim(app, auth, { hostname: "flood-map" });
-    // Back-date the release past the cooldown.
-    const hostname = `flood-map${SUFFIX}`;
-    const row = siteHosts.hosts.get(hostname)!;
-    siteHosts.hosts.set(hostname, {
-      ...row, releasedAt: Date.now() - RELEASE_COOLDOWN_MS - 1, assetId: null,
-    });
-
-    const res = await claim(app, auth, { hostname: "flood-map" });
-    expect(res.status).toBe(201);
-    expect(siteHosts.hosts.get(hostname)?.releasedAt).toBeNull();
-    expect((await app.request(...site("flood-map"))).status).toBe(200);
   });
 
   // The asset is read, then deleted (its names released), then the claim's
