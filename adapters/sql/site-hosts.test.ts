@@ -159,6 +159,65 @@ describe.each(["SQLite", "memory"])("%s released names", (engine) => {
     expect(await hosts.markCertificateReleased(hostname, current.createdAt)).toBe(true);
   });
 
+  test("99 released and 20 active subdomains can all become released", async () => {
+    const { hosts, claim, deps } = await released();
+    const add = (hostname: string) => claimSiteHost(deps, { asset, hostname, userId: "u1" });
+    const release = async (name: string) => (await releaseSiteHost(deps, { hostname: name, assetId: asset.id, now: 3000 })).ok;
+    for (let i = 1; i < 99; i++) {
+      expect((await add(`past-${i}`)).ok).toBe(true);
+      expect(await release(`past-${i}`)).toBe(true);
+    }
+    const names = Array.from({ length: 20 }, (_, i) => `now-${i}`);
+    const pair = await Promise.all([add(names[0]), add(names[1])]);
+    expect(pair.map((r) => r.ok)).toEqual([true, true]);
+    for (const name of names.slice(2)) expect((await add(name)).ok).toBe(true);
+    expect(await add("extra")).toMatchObject({ code: "limit_reached", detail: "project has reached its limit of 20 site names" });
+    for (const name of names) expect(await release(name)).toBe(true);
+    expect(await add("extra")).toMatchObject({ code: "limit_reached", detail: expect.stringContaining("119") });
+    expect(await hosts.listReleasedByProject(asset.projectId, 0)).toHaveLength(119);
+    expect((await claim()).ok).toBe(true);
+    expect(await add("extra")).toMatchObject({ code: "limit_reached", detail: expect.stringContaining("118") });
+  });
+
+  test("a release during a claim fills the last released slot", async () => {
+    const { hosts, deps, claim } = await released();
+    for (let i = 1; i <= 99; i++) {
+      const name = `site-${i}${SUFFIX}`;
+      await hosts.insert(host({ hostname: name }));
+      if (i < 99) await hosts.release(host({ hostname: name }), i);
+    }
+    const add = (target = asset) => claimSiteHost(deps, { asset: target, hostname: "fresh", userId: null });
+    vi.spyOn(hosts, "find").mockImplementationOnce(async () => {
+      expect(await hosts.release(host({ hostname: `site-99${SUFFIX}` }), 100)).toBe(true);
+      return null;
+    });
+    const denied = await add();
+    expect(denied).toMatchObject({ code: "limit_reached", detail: expect.stringMatching(/100.*reclaim.*operator/) });
+    expect(await hosts.find(`fresh${SUFFIX}`)).toBeNull();
+    const write = vi.spyOn(hosts, "insert");
+    expect(await add()).toEqual(denied);
+    expect(write).not.toHaveBeenCalled();
+    expect((await add(other)).ok).toBe(true);
+    expect((await claimSiteHost(deps, { asset, hostname: "maps.example.org", kind: "custom", userId: null })).ok).toBe(true);
+    expect(await hosts.release((await hosts.find("maps.example.org"))!, 200)).toBe(true);
+    expect(await hosts.countByProject(asset.projectId)).toEqual({ active: 0, released: 100 });
+    expect((await claim()).ok).toBe(true);
+    expect((await claimSiteHost(deps, { asset, hostname: "new-name", userId: null })).ok).toBe(true);
+  });
+
+  test("released lists include only this project's held names, newest first", async () => {
+    const { hosts } = await released();
+    for (const [name, time] of [["old", 100], ["recent", 3000], ["unverified", 4000], ["other", 5000]] as const) {
+      const id = name === "other" ? other.id : asset.id;
+      await hosts.insert(host({ hostname: name, kind: "custom", verifiedAt: name === "unverified" ? null : 1,
+        assetId: id, projectId: name === "other" ? other.projectId : asset.projectId }));
+      await hosts.release(host({ hostname: name, assetId: id }), time);
+    }
+    await hosts.insert(host({ hostname: "live" }));
+    expect((await hosts.listReleasedByProject(asset.projectId, 100)).map((h) => h.hostname)).toEqual(["recent", hostname]);
+    expect((await hosts.listByProject(asset.projectId)).map((h) => h.hostname)).toEqual(["live"]);
+  });
+
   test.each([29, 31, 3653])("the project keeps its name after %i days", async (days) => {
     const { deps, hosts, claim } = await released();
     const now = 2000 + days * day;
@@ -227,6 +286,18 @@ describe("site claims", () => {
     contentType: "application/zip", size: 1, createdAt: 0, expiresAt: 0,
   };
 
+  test("a new subdomain refused at the write records no claim event", async () => {
+    const db = createSqliteClient();
+    storeWith(ASSET_IDS, db);
+    await db.execute(`WITH RECURSIVE names(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM names WHERE i < 100)
+      INSERT INTO site_hosts(hostname, project_id, kind, released_at, created_at)
+      SELECT 'name-' || i, 'p1', 'subdomain', i, 0 FROM names`);
+    const hosts = new SqlSiteHostStore(db, new EventRecorder(db, { webhooks: false }));
+    expect(await hosts.insert(host())).toEqual({ released: 100 });
+    expect((await db.execute("SELECT type FROM events")).rows).toEqual([]);
+    expect(await hosts.find(host().hostname)).toBeNull();
+  });
+
   test("release and reclaim record one event each for the corresponding asset", async () => {
     const db = createSqliteClient();
     const seed = storeWith([...ASSET_IDS, "previous"], db);
@@ -252,8 +323,11 @@ describe("site claims", () => {
     const hosts = new SqlSiteHostStore(db, new EventRecorder(db, { webhooks: false }));
     const results = await Promise.all(["harbor", "inlet"].map((hostname) =>
       claimSiteHost({ hosts, suffix: SUFFIX }, { asset, hostname, userId: "u2" })));
-    expect(results.map((r) => r.ok || r.code)).toEqual([true, "limit_reached"]);
-    expect(await hosts.countActiveByProject("p2")).toBe(20);
+    expect(results).toMatchObject([
+      { ok: true },
+      { ok: false, code: "limit_reached", detail: "project has reached its limit of 20 site names" },
+    ]);
+    expect((await hosts.countByProject("p2")).active).toBe(20);
     expect((await db.execute("SELECT type FROM events")).rows).toEqual([{ type: "site_host.claimed" }]);
   });
 
@@ -411,7 +485,7 @@ describe("SqlSiteHostStore", () => {
     expect((await s.listByAsset("3f9a1c2b4d5e6f70")).map((h) => h.hostname)).toEqual([
       `b${SUFFIX}`, `c${SUFFIX}`,
     ]);
-    expect(await s.countActiveByProject("p1")).toBe(2);
+    expect((await s.countByProject("p1")).active).toBe(2);
   });
 
   test("release sets released_at and nulls asset_id", async () => {

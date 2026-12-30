@@ -232,7 +232,7 @@ async function targetNames(
 
 /** The publish state (ADR-013 B3) as `asset host list` prints it. */
 export function hostState(h: SiteHost): string {
-  if (h.releasedAt) return "released";
+  if (h.releasedAt != null) return "released";
   if (h.disabledAt) return "disabled";
   // B5: a custom domain that has not passed its TXT check is claimed but does
   // not resolve, which is neither "enabled" nor any of B3's other states.
