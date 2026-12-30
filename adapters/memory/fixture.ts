@@ -15,7 +15,7 @@ import type { SiteHosting } from "../../shared/api";
 import { AssetGone, HoldLost, NotCurrent, ProjectGone, type AccessChange, type AssetPatch, type AssetProtection, type ListResult, type MetadataStore, type OpenAccess, type ServedAsset, type VersionPatch, type VersionStore } from "../../core/asset/repository";
 import { hashPassword } from "../../core/access/password";
 import type { Session, SessionStore } from "../../core/session/repository";
-import { CERTIFICATE_RELEASED, claimTime, SITE_HOST_QUOTA, type SiteHost, type SiteHostClaim, type SiteHostInsertResult, type SiteHostPatch, type SiteHostStore } from "../../core/site/repository";
+import { CERTIFICATE_RELEASED, claimTime, RELEASED_SUBDOMAIN_QUOTA, SITE_HOST_QUOTA, type SiteHost, type SiteHostClaim, type SiteHostInsertResult, type SiteHostPatch, type SiteHostStore } from "../../core/site/repository";
 import { SqlRequestLimits } from "../sql/request-limits";
 import { createSqliteClient } from "./sqlite-node";
 import { MemoryFileStorage } from "./storage";
@@ -249,6 +249,12 @@ export class MemorySiteHostStore implements SiteHostStore {
   async listByProject(projectId: string): Promise<SiteHost[]> {
     return this.active().filter((h) => h.projectId === projectId);
   }
+  async listReleasedByProject(projectId: string, customReleasedAfter: number): Promise<SiteHost[]> {
+    return [...this.hosts.values()]
+      .filter((h) => h.projectId === projectId && h.releasedAt !== null &&
+        (h.kind === "subdomain" || (h.verifiedAt !== null && h.releasedAt > customReleasedAfter)))
+      .sort((a, b) => b.releasedAt! - a.releasedAt! || (a.hostname < b.hostname ? -1 : a.hostname > b.hostname ? 1 : 0));
+  }
   async insert(host: SiteHost, seen: SiteHost | null = null): Promise<SiteHostInsertResult> {
     const current = this.hosts.get(host.hostname);
     const keys = ["assetId", "projectId", "createdAt", "verifiedAt", "releasedAt", "kind"] as const;
@@ -256,7 +262,11 @@ export class MemorySiteHostStore implements SiteHostStore {
     if (current?.kind === "subdomain" &&
       (current.releasedAt === null || current.projectId !== host.projectId || host.kind !== "subdomain")) return "name_taken";
     if (host.assetId === null || (this.assetExists && !this.assetExists(host.assetId))) return "asset_not_found";
-    if (this.active().filter((h) => h.projectId === host.projectId).length >= SITE_HOST_QUOTA) return "limit_reached";
+    const { active, released } = this.counts(host.projectId);
+    if (active >= SITE_HOST_QUOTA) return "limit_reached";
+    if (host.kind === "subdomain" && current?.kind !== "subdomain" && released >= RELEASED_SUBDOMAIN_QUOTA) {
+      return { released };
+    }
     this.hosts.set(host.hostname, { ...host, createdAt: claimTime(host.createdAt, seen) });
     return "claimed";
   }
@@ -302,8 +312,18 @@ export class MemorySiteHostStore implements SiteHostStore {
     this.hosts.set(hostname, { ...host, certificateStatus: CERTIFICATE_RELEASED });
     return true;
   }
-  async countActiveByProject(projectId: string): Promise<number> {
-    return (await this.listByProject(projectId)).length;
+  async countByProject(projectId: string) {
+    return this.counts(projectId);
+  }
+  private counts(projectId: string) {
+    let active = 0;
+    let released = 0;
+    for (const h of this.hosts.values()) {
+      if (h.projectId !== projectId) continue;
+      if (h.releasedAt === null) active++;
+      else if (h.kind === "subdomain") released++;
+    }
+    return { active, released };
   }
   async purgeCustomDomainsBefore(before: number, limit: number): Promise<string[]> {
     const due = [...this.hosts.values()]

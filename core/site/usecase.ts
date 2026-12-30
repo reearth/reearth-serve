@@ -19,7 +19,7 @@ import {
 import type { DnsResolver } from "./dns";
 import type { CustomHostnameProvisioner } from "./provisioner";
 import { apexHost } from "./middleware";
-import { claimTime, SITE_HOST_QUOTA, type SiteHost, type SiteHostKind, type SiteHostPatch, type SiteHostStore } from "./repository";
+import { claimTime, RELEASED_SUBDOMAIN_QUOTA, SITE_HOST_QUOTA, type SiteHost, type SiteHostKind, type SiteHostPatch, type SiteHostStore } from "./repository";
 
 /** Waiting period for a released, verified custom domain (B5). */
 export const CUSTOM_DOMAIN_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
@@ -34,6 +34,9 @@ export const SITE_HOST_ERRORS = {
   archiveRequired: "names require an archive asset",
   quota: `project has reached its limit of ${SITE_HOST_QUOTA} site names`,
   released: "name has been released",
+  releasedLimit: (count: number) =>
+    `project holds ${count} released site names. A new name needs fewer than ${RELEASED_SUBDOMAIN_QUOTA} released and fewer than ${SITE_HOST_QUOTA} active. ` +
+    "Each reclaim moves one to active. Releasing moves one back. At 119 subdomains, an operator must free at least one.",
 } as const;
 
 type SiteHostResult = { ok: true; host: SiteHost } | Refusal;
@@ -107,7 +110,8 @@ export async function claimSiteHost(deps: SiteHostDeps, params: ClaimParams): Pr
     hostname = `${check.name}${deps.suffix}`;
   }
 
-  if (await deps.hosts.countActiveByProject(params.asset.projectId) >= SITE_HOST_QUOTA) {
+  const counts = await deps.hosts.countByProject(params.asset.projectId);
+  if (counts.active >= SITE_HOST_QUOTA) {
     return { ok: false, code: "limit_reached", detail: SITE_HOST_ERRORS.quota };
   }
 
@@ -117,6 +121,10 @@ export async function claimSiteHost(deps: SiteHostDeps, params: ClaimParams): Pr
   if (existing) {
     const held = await holdError(deps, existing, params.asset.projectId, kind, token, now);
     if (held) return held;
+  }
+
+  if (kind === "subdomain" && existing?.kind !== "subdomain" && counts.released >= RELEASED_SUBDOMAIN_QUOTA) {
+    return { ok: false, code: "limit_reached", detail: SITE_HOST_ERRORS.releasedLimit(counts.released) };
   }
 
   const host: SiteHost = {
@@ -137,6 +145,9 @@ export async function claimSiteHost(deps: SiteHostDeps, params: ClaimParams): Pr
     createdBy: params.userId,
   };
   const result = await deps.hosts.insert(host, existing);
+  if (typeof result === "object") {
+    return { ok: false, code: "limit_reached", detail: SITE_HOST_ERRORS.releasedLimit(result.released) };
+  }
   if (result === "asset_not_found") return notFoundRefusal(result);
   if (result === "name_taken") return { ok: false, code: result, detail: NAME_ERRORS.taken };
   if (result === "limit_reached") return { ok: false, code: result, detail: SITE_HOST_ERRORS.quota };
@@ -496,8 +507,10 @@ export function listAssetSiteHosts(deps: SiteHostDeps, assetId: string): Promise
   return deps.hosts.listByAsset(assetId);
 }
 
-export function listProjectSiteHosts(deps: SiteHostDeps, projectId: string): Promise<SiteHost[]> {
-  return deps.hosts.listByProject(projectId);
+export function listProjectSiteHosts(deps: SiteHostDeps, projectId: string, released = false): Promise<SiteHost[]> {
+  return released
+    ? deps.hosts.listReleasedByProject(projectId, Date.now() - CUSTOM_DOMAIN_COOLDOWN_MS)
+    : deps.hosts.listByProject(projectId);
 }
 
 export async function purgeReleasedCustomDomains(

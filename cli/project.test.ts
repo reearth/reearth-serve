@@ -25,6 +25,11 @@ beforeEach(async () => {
   created = [];
   saveConfig({});
   server = createServer(async (req, res) => {
+    if (req.method === "GET") {
+      const released = req.url === "/api/v1/projects/p1/hosts?released=true";
+      res.end(JSON.stringify({ hosts: [{ hostname: "map.example.test", url: "https://map.example.test/", releasedAt: released ? 1000 : null }] }));
+      return;
+    }
     let text = "";
     for await (const chunk of req) text += chunk;
     const body = JSON.parse(text) as { name: string; workspaceId?: string };
@@ -73,4 +78,19 @@ test("project create works without a workspace where the server allows it", asyn
   needsWorkspace = false;
   await project("create", "maps");
   expect(created).toEqual([{ name: "maps" }]);
+});
+
+test("project hosts shows released names in text and JSON", async () => {
+  await project("hosts", "p1");
+  expect(console.log).toHaveBeenCalledWith("map.example.test  enabled  https://map.example.test/");
+  await project("hosts", "p1", "--released");
+  expect(console.log).toHaveBeenCalledWith("map.example.test  released  1970-01-01T00:00:01.000Z");
+  await project("hosts", "p1", "--released", "--json");
+  expect(JSON.parse(vi.mocked(console.log).mock.calls.at(-1)![0])).toEqual({
+    hosts: [{ hostname: "map.example.test", url: "https://map.example.test/", releasedAt: 1000 }],
+  });
+});
+
+test("project hosts rejects active results when an older server ignores the filter", async () => {
+  await expect(project("hosts", "older", "--released")).rejects.toThrow(/server.*released/);
 });

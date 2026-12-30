@@ -643,6 +643,7 @@ test("each operation accepts its documented query parameters", async () => {
   const examples: Record<string, string> = {
     projectId: ids.project, workspaceId: ids.workspace, assetId: ids.file, type: "asset.created", order: "desc",
     limit: "1", after: "2025-01-01T00:00:00Z", before: "2026-01-01T00:00:00Z", status: "failed", prefix: "dir",
+    released: "true",
   };
   for (const { route, op } of operations) {
     const call = PROBES.api[route].call(ids);
@@ -988,7 +989,7 @@ describe("REST request validation", () => {
   test.each(validators)("$route rejects an invalid $target", async ({ handler, target, route }) => {
     const app = new Hono<AppEnv>();
     app.post("/", handler, (c) => c.body(null, 204));
-    const res = await app.request("/?limit=x&limit=y&prefix=x&prefix=y&workspaceId=x&workspaceId=y", {
+    const res = await app.request("/?limit=x&limit=y&prefix=x&prefix=y&workspaceId=x&workspaceId=y&released=x&released=y", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: "[]",
     });
     const hint = target === "query" ? `Add a repeated query parameter from the schema for ${route}` : route;

@@ -4792,7 +4792,7 @@
           "Assets"
         ],
         "summary": "Claim a site host for an asset",
-        "description": "Claims a name (ADR-013 B2) or registers a custom domain (B5). For `subdomain`, `hostname` may be the bare label or the full host. Only the same project can reclaim a released subdomain. For `custom` it is the whole hostname the customer owns; the response carries the TXT record to publish and the CNAME target, and the host does not resolve until `POST …/verify` passes. A domain that another project claimed but did not verify can be claimed once this project's TXT record is published. Until then the 409 names that record. Project archive assets only; editor or above; 20 active names per project.",
+        "description": "Claims a name (ADR-013 B2) or registers a custom domain (B5). For `subdomain`, `hostname` may be the bare label or the full host. Only the same project can reclaim a released subdomain. For `custom` it is the whole hostname the customer owns; the response carries the TXT record to publish and the CNAME target, and the host does not resolve until `POST …/verify` passes. A domain that another project claimed but did not verify can be claimed once this project's TXT record is published. Until then the 409 names that record. Project archive assets only; editor or above; 20 active names per project. A new subdomain requires fewer than 100 released subdomains and fewer than 20 active hosts. Reclaiming moves a released subdomain to active. Releasing it does the reverse. At 119 subdomains in total, an operator must free at least one before the project can claim a new name.",
         "responses": {
           "201": {
             "description": "Host claimed",
@@ -6300,6 +6300,7 @@
           "Projects"
         ],
         "summary": "List site hosts of a project",
+        "description": "By default, lists active hosts. Set released=true for held subdomains and verified custom domains released in the last 30 days, newest release first.",
         "responses": {
           "200": {
             "description": "Hosts in the project",
@@ -6312,7 +6313,14 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "description": "Invalid released filter. Invalid field, header or parameter (`invalid_request`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6333,6 +6341,17 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/Id"
+          },
+          {
+            "in": "query",
+            "name": "released",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
           }
         ],
         "security": [
