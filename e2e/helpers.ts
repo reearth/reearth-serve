@@ -1,4 +1,5 @@
 import { request as httpRequest } from "node:http";
+import { filenameHeader } from "../shared/filename-header";
 export const BASE = process.env.E2E_ENDPOINT ?? "http://localhost:8787";
 export const ORIGINAL_VERSIONS = process.env.E2E_ORIGINAL_VERSIONS === "on";
 export const MOCK_OIDC = process.env.E2E_MOCK_OIDC ?? "http://localhost:18999";
@@ -56,7 +57,7 @@ export async function uploadFile(
   const headers: Record<string, string> = {
     "Content-Type": contentType,
     "Content-Length": String(content.byteLength),
-    "X-Filename": filename,
+    ...filenameHeader(filename),
   };
   if (sessionId) headers["X-Session-Id"] = sessionId;
   const res = await fetch(`${BASE}/api/v1/assets`, {
@@ -108,7 +109,7 @@ export async function uploadFileWithAuth(
   const headers: Record<string, string> = {
     "Content-Type": contentType,
     "Content-Length": String(content.byteLength),
-    "X-Filename": filename,
+    ...filenameHeader(filename),
     "Authorization": `Bearer ${token}`,
   };
   if (projectId) headers["X-Project-Id"] = projectId;

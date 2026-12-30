@@ -50,6 +50,12 @@ curl -X POST http://localhost:5173/api/v1/assets \
   --data-binary @myfile.geojson
 ```
 
+For direct uploads of assets and versions, percent-encode the UTF-8 filename once in `X-Filename`. Send `東京.txt` as `%E6%9D%B1%E4%BA%AC.txt`, a space as `%20`, and a literal `%` as `%25`. The server decodes once and returns 400 for malformed encoding or an invalid name. Upload sessions still take the original filename in JSON.
+
+**Breaking change.** Update the server first and all direct upload clients the same day. Raw non-ASCII names and malformed escapes return 400. An old client that sends `a%20b.txt` gets `a b.txt`.
+
+Named URLs reject filenames containing the literal text `%2F`, so `file cp` and `file sync` cannot fetch them. Only single files can use `/files/{id}` instead.
+
 When calling with `Authorization: Bearer <jwt>`, add
 `X-Project-Id: <projectId>` — authenticated uploads must be project-scoped
 and the caller needs `create_asset` on that project (see [Authorization](#authorization)). Anonymous

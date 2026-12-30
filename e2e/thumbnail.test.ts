@@ -1,4 +1,5 @@
 import { describe, test, expect, beforeAll } from "vitest";
+import { filenameHeader } from "../shared/filename-header";
 import { BASE, uploadFile } from "./helpers";
 import { tinyImage } from "./tiny-image";
 
@@ -104,7 +105,7 @@ describe.skipIf(!thumbnailsAvailable)("Thumbnail generation and delivery", () =>
     const src = tinyImage();
     const res = await fetch(`${BASE}/api/v1/assets/${assetId}`, {
       method: "POST",
-      headers: { "Content-Type": src.contentType, "X-Filename": src.filename, "X-Session-Id": sessionId },
+      headers: { "Content-Type": src.contentType, ...filenameHeader(src.filename), "X-Session-Id": sessionId },
       body: src.bytes as BodyInit,
     });
     const { version } = await res.json() as { version: { id: string } };
