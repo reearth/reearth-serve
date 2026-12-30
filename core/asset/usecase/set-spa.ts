@@ -6,11 +6,10 @@
  * which is the same rule `access` applies (B7) for the same reasons.
  */
 
+import type { Refusal } from "../../errors";
 import type { AssetMetadata } from "../model";
 
-export type SpaCheckResult =
-  | { ok: true }
-  | { ok: false; status: 400; error: string };
+export type SpaCheckResult = { ok: true } | Refusal;
 
 /**
  * May `asset` have its SPA fallback turned on?
@@ -30,13 +29,13 @@ export type SpaCheckResult =
 export function checkSpaChange(asset: AssetMetadata, spa: boolean): SpaCheckResult {
   if (!spa) return { ok: true };
   if (!asset.projectId) {
-    return { ok: false, status: 400, error: "SPA fallback requires a project asset" };
+    return { ok: false, code: "asset_without_project", detail: "SPA fallback requires a project asset" };
   }
   if (asset.type !== "archive") {
     return {
       ok: false,
-      status: 400,
-      error: "SPA fallback is available for site (archive) assets only",
+      code: "asset_not_archive",
+      detail: "SPA fallback is available for site (archive) assets only",
     };
   }
   return { ok: true };

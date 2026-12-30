@@ -54,7 +54,7 @@ export class MemoryMemberStore implements MemberStore {
   async find(workspaceId: string, userId: string): Promise<Member | null> {
     return this.members.get(`${workspaceId}:${userId}`) ?? null;
   }
-  async list(): Promise<Member[]> { return [...this.members.values()]; }
+  async list(id: string) { return { members: [...this.members.values()].filter(m => m.workspaceId === id) }; }
   async listForCaller(): Promise<Member[]> { return [...this.members.values()]; }
 }
 

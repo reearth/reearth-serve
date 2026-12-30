@@ -1,3 +1,4 @@
+import { notFoundResponse, problem } from "../../errors";
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { param } from "../../request";
@@ -23,27 +24,27 @@ export function registerDeleteRoute(app: Hono<AppEnv>) {
     }),
     param(idParamSchema),
     async (c) => {
-      const admin = requireTenancyAdmin(c);
+      const admin = requireTenancyAdmin(c, "GET, HEAD");
       if (admin instanceof Response) return admin;
 
       const user = c.get("user");
       if (!user) {
-        return c.json({ error: "Authentication required" }, 401);
+        return problem(c, "authentication_required", "Authentication required");
       }
 
       const { id } = c.req.valid("param");
       const access = await authorizeWorkspace(accessCtx(c), id, "delete");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Workspace not found", forbiddenAs: 403 });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "workspace_not_found", forbiddenAs: 403 });
 
       const result = await admin.workspaces.delete(id, access.value);
       if (result === "not_found") {
-        return c.json({ error: "Workspace not found" }, 404);
+        return notFoundResponse(c, "workspace_not_found");
       }
       if (result === "changed") {
-        return c.json({ error: "The membership changed meanwhile. Try again." }, 409);
+        return problem(c, "concurrent_change", "The membership changed meanwhile. Try again.");
       }
       if (result === "has_projects") {
-        return c.json({ error: "Workspace still has projects" }, 409);
+        return problem(c, "workspace_not_empty", "Workspace still has projects");
       }
 
       return c.body(null, 204);

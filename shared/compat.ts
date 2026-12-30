@@ -3,13 +3,15 @@ import { component, enumComponent, roleSchema } from "./api";
 
 export const compatStripRuleSchema = enumComponent("CompatStripRule", z.enum(["none", "skip-top"]));
 
+const mountDescription = "How a key maps to the folder that names one asset: `depth` path segments after `prefix`.";
+
 export const compatMountRuleSchema = component("CompatMountRule", z.object({
   prefix: z.string().refine((p) => p === "" || (p.endsWith("/") && !p.startsWith("/")), {
     message: "prefix must be empty, or end in '/' and not start with it",
   }),
   depth: z.number().int().min(1).max(8),
   strip: compatStripRuleSchema,
-}).describe("How a key maps to the folder that names one asset: `depth` path segments after `prefix`."));
+}).describe(mountDescription));
 
 export const compatObjectAccessSchema = enumComponent("CompatObjectAccess", z.enum(["public", "restricted"]).describe(
   "The access a new object in the bucket gets when its write names no ACL. Applied when the object is created: " +
@@ -31,21 +33,23 @@ export const compatBucketSchema = component("CompatBucket", z.object({
 
 const upstreamNameSchema = z.string().min(1).max(63).describe("An upstream profile the operator set up for this project (`COMPAT_UPSTREAMS`).");
 
-export const createCompatBucketBodySchema = component("CreateCompatBucketRequest", z.object({
+const createCompatMountRuleSchema = component("CreateCompatMountRule", compatMountRuleSchema.strict().describe(mountDescription));
+
+export const createCompatBucketBodySchema = component("CreateCompatBucketRequest", z.strictObject({
   name: z.string().describe("GCS bucket name rules: 3 to 63 lowercase letters, digits, '-', '_' and '.'. Unique across the server."),
-  mount: compatMountRuleSchema.optional(),
+  mount: createCompatMountRuleSchema.optional(),
   defaultObjectAccess: compatObjectAccessSchema.optional().describe("Defaults to `restricted`."),
   upstream: upstreamNameSchema.nullable().optional(),
 }));
 
-export const updateCompatBucketBodySchema = component("UpdateCompatBucketRequest", z.object({
+export const updateCompatBucketBodySchema = component("UpdateCompatBucketRequest", z.strictObject({
   defaultObjectAccess: compatObjectAccessSchema.optional(),
   upstream: upstreamNameSchema.nullable().optional().describe("An upstream profile of this project, or null to stop reading one."),
 }).refine((body) => body.defaultObjectAccess !== undefined || body.upstream !== undefined, { message: "Name a field to change" }));
 
 export const MAX_IMPORT_KEYS = 1000;
 
-export const queueCompatImportsBodySchema = component("QueueCompatImportsRequest", z.object({
+export const queueCompatImportsBodySchema = component("QueueCompatImportsRequest", z.strictObject({
   keys: z.array(z.string().min(1)).min(1).max(MAX_IMPORT_KEYS).describe("Object keys to copy from the bucket's upstream."),
 }));
 
@@ -60,7 +64,7 @@ export const compatImportSummarySchema = component("CompatImportSummary", z.obje
 export const compatBucketResponseSchema = component("CompatBucketResponse", z.object({ bucket: compatBucketSchema }));
 export const compatBucketListSchema = component("CompatBucketList", z.object({ buckets: z.array(compatBucketSchema) }));
 
-export const issueCompatCredentialBodySchema = component("IssueCompatCredentialRequest", z.object({
+export const issueCompatCredentialBodySchema = component("IssueCompatCredentialRequest", z.strictObject({
   bucket: z.string().describe("The one bucket of this project the credential reaches."),
   role: roleSchema,
   protocol: compatProtocolSchema.optional().describe("Defaults to `gcs`."),

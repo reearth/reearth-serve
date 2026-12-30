@@ -1,3 +1,4 @@
+import { notFoundResponse, problem } from "../../errors";
 import type { Hono } from "hono";
 import { describeRoute } from "hono-openapi";
 import { param } from "../../request";
@@ -23,21 +24,21 @@ export function registerGetRoute(app: Hono<AppEnv>) {
     async (c) => {
       const user = c.get("user");
       if (!user) {
-        return c.json({ error: "Authentication required" }, 401);
+        return problem(c, "authentication_required", "Authentication required");
       }
 
-      if (user.clientId) return c.json({ error: "Workspace not found" }, 404);
+      if (user.clientId) return notFoundResponse(c, "workspace_not_found");
 
       const { id } = c.req.valid("param");
       const access = await authorizeWorkspace(accessCtx(c), id, "read");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Workspace not found" });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "workspace_not_found" });
 
       const [workspace, storageUsage] = await Promise.all([
         getWorkspace(c.get("tenancy").workspaces, id),
         c.get("storageUsage").get(workspaceUsageScope(id)),
       ]);
       if (!workspace) {
-        return c.json({ error: "Workspace not found" }, 404);
+        return notFoundResponse(c, "workspace_not_found");
       }
 
       return c.json({ workspace: { ...workspace, storageUsage } });

@@ -72,14 +72,14 @@ async function close(): Promise<void> {
 }
 afterEach(close);
 
-type Sent = { status: number; body: string };
+type Sent = { contentType?: string; status: number; body: string };
 
 function send({ method, target, headers, body }: RawRequest, host = CALLBACK_HOST, to = port): Promise<Sent> {
   return new Promise((resolve, reject) => {
     const request = http.request({ port: to, host: "127.0.0.1", method, path: target, headers: { host, ...headers } }, (response) => {
       const chunks: Buffer[] = [];
       response.on("data", (chunk) => chunks.push(chunk));
-      response.on("end", () => resolve({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString() }));
+      response.on("end", () => resolve({ contentType: response.headers["content-type"], status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString() }));
     });
     request.on("error", reject);
     request.end(body);
@@ -106,7 +106,7 @@ describe("a server for the internal side", () => {
 
   test("passes a signed object request on, both ways", async () => {
     const read = await send(await signed({ method: "GET", target: `${FILES}/assets/a1/v/v1/files/x?x-id=GetObject` }));
-    expect(read).toEqual({ status: 200, body: "stored" });
+    expect(read).toMatchObject({ status: 200, body: "stored" });
     const body = Buffer.alloc(3_000_000, 7);
     expect((await send(await signed({ method: "PUT", target: `${FILES}/assets/a1/v/v1/files/x`, body }))).status).toBe(200);
     expect(store.requests.map((r) => [r.method, r.url, r.headers["content-length"]])).toEqual([
@@ -190,10 +190,11 @@ describe("a port of its own for containers", () => {
     await open(jobs);
     const blocked = await send({ method: "GET", target: "/api/%761/health" }, BASE_HOST);
     expect(blocked.status).toBe(403);
+    expect(blocked.contentType).toBe("application/problem+json");
     const probe = await send({ method: "GET", target: "/api/v1/health" }, "192.0.2.10");
-    expect(JSON.parse(probe.body)).toMatchObject({ code: "forbidden", status: 403 });
+    expect(JSON.parse(probe.body)).toMatchObject({ code: "address_blocked", status: 403 });
     expect(JSON.parse((await send({ method: "GET", target: "/api/v1/health" }, "host.sites.example.net")).body)).toEqual({ error: "Forbidden" });
-    expect(JSON.parse(blocked.body)).toEqual({ title: "Forbidden", status: 403, code: "forbidden", detail: "Forbidden" });
+    expect(JSON.parse(blocked.body)).toEqual({ title: "Forbidden", status: 403, code: "address_blocked", detail: "Forbidden" });
     expect(JSON.parse((await send({ method: "GET", target: "/files/a" }, BASE_HOST)).body)).toEqual({ error: "Forbidden" });
     expect((await send(cron(), CALLBACK_HOST, internalPort)).status).toBe(200);
   });

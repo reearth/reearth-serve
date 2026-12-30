@@ -1,6 +1,8 @@
 import type { UploadPart } from "../../core/asset/model";
 import { sha256HexToBase64 } from "../../core/asset/integrity";
 import type { PresignedPut, PresignedPutOptions, PresignedUrlGenerator } from "../../core/asset/repository";
+import { InvalidPartsError } from "../../core/asset/repository";
+import { invalidParts, S3Error } from "./error";
 import { requireObjectPath, type S3Client } from "./client";
 import { abortUpload, completeUpload, createUpload } from "./multipart";
 
@@ -58,7 +60,12 @@ export class S3PresignedUrlGenerator implements PresignedUrlGenerator {
   }
 
   async completeMultipartUpload(key: string, uploadId: string, parts: UploadPart[]): Promise<void> {
-    await completeUpload(this.#client, requireObjectPath(key), uploadId, parts);
+    try {
+      await completeUpload(this.#client, requireObjectPath(key), uploadId, parts);
+    } catch (e) {
+      if (e instanceof S3Error && invalidParts(e.status, e.code)) throw new InvalidPartsError();
+      throw e;
+    }
   }
 
   async abortMultipartUpload(key: string, uploadId: string): Promise<void> {

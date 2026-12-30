@@ -73,24 +73,24 @@ export const webhookReplayResponseSchema = component("WebhookReplayResponse", z.
   deliveries: z.array(webhookDeliverySchema),
 }));
 
-export const createWebhookBodySchema = component("CreateWebhookRequest", z.object({
+export const createWebhookBodySchema = component("CreateWebhookRequest", z.strictObject({
   url: urlSchema,
   events: eventsSchema,
   description: descriptionSchema.optional(),
 }));
 
-export const updateWebhookBodySchema = component("UpdateWebhookRequest", z.object({
+export const updateWebhookBodySchema = component("UpdateWebhookRequest", z.strictObject({
   url: urlSchema.optional(),
   events: eventsSchema.optional(),
   description: descriptionSchema.optional(),
   enabled: z.boolean().optional().describe("Turning an endpoint off ends the deliveries it is still owed. Turning it on clears its failure count."),
 }));
 
-export const testWebhookBodySchema = component("TestWebhookRequest", z.object({ type: eventTypeSchema }));
+export const testWebhookBodySchema = component("TestWebhookRequest", z.strictObject({ type: eventTypeSchema }));
 
-export const replayWebhookBodySchema = component("ReplayWebhookRequest", z.object({
+export const replayWebhookBodySchema = component("ReplayWebhookRequest", z.strictObject({
   eventIds: z.array(z.string().max(64)).min(1).max(MAX_REPLAY).optional(),
-  filter: z.object({
+  filter: z.strictObject({
     status: z.literal("failed"),
     after: z.number().int().min(0).optional().describe("Unix milliseconds. Only deliveries created then or later."),
   }).optional(),

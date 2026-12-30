@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
-  APP_JS, ASSET_ID, DOCS_HTML, fixture, INDEX_HTML, SINGLE_FILE_ID, VERSION_ID,
+  APP_JS, ASSET_ID, DOCS_HTML, fixture, INDEX_HTML, seedEntry, SINGLE_FILE_ID, VERSION_ID,
 } from "../../adapters/memory/fixture";
 import { ENTRY_CACHE_CONTROL, PINNED_CACHE_CONTROL } from "../file/caching";
 
@@ -53,6 +53,16 @@ describe("site hosts on", () => {
     // Following the asset, not a pinned version: nothing to de-index.
     expect(res.headers.get("X-Robots-Tag")).toBeNull();
     expect(await res.text()).toBe(INDEX_HTML);
+  });
+
+  test("site hosts serve archive entries with Unicode line and paragraph separators", async () => {
+    const { app, storage } = await on();
+    const name = "a\u2028b\u2029c.txt";
+    await seedEntry(storage, name, "entry");
+    const path = "/" + encodeURIComponent(name);
+    expect(await (await app.request(...site(ASSET_ID, path))).text()).toBe("entry");
+    expect((await app.request(...site(ASSET_ID, path, { method: "HEAD" }))).status).toBe(200);
+    expect((await app.request(...site(ASSET_ID, path, { method: "OPTIONS" }))).status).toBe(204);
   });
 
   test("root-relative and nested paths resolve inside the asset", async () => {

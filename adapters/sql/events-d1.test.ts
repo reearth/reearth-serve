@@ -138,10 +138,8 @@ test("the event rename is safe to repeat on D1", async () => {
     expect(await DB.prepare("SELECT type FROM events WHERE id = 'legacy'").first("type")).toBe("asset.access_changed");
     expect(await DB.prepare("SELECT event_type FROM webhook_deliveries WHERE id = 'due'").first("event_type")).toBe("asset.access_changed");
   }
-  const adr = readFileSync(new URL("../../docs/adr/007-webhooks-and-event-log.md", import.meta.url), "utf8");
-  const statements = adr.split("```sql\n")[1].split("```")[0].trim().split(/;\s*$/m).filter(Boolean);
   await DB.prepare(`UPDATE webhook_endpoints SET events = '["asset.*","asset.access.*","asset.access.changed"]' WHERE id = 'wh_1'`).run();
-  await DB.batch(statements.map(sql => DB.prepare(sql)));
+  await migrate(["0025_finish_event_names.sql"]);
   expect(await DB.prepare("SELECT events FROM webhook_endpoints WHERE id = 'wh_1'").first("events"))
     .toBe('["asset.*","asset.access_changed"]');
 });

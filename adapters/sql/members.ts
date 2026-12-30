@@ -1,9 +1,8 @@
+import type { Page } from "../../core/page";
 import type { Member } from "../../core/member/model";
 import type { MemberAdmin, MemberChangeRefusal, MemberInsertRefusal, MemberStore } from "../../core/member/repository";
 import type { Row, SqlClient, SqlValue } from "../../core/sql/port";
 import { queryAll, queryFirst, rowToModel } from "./helpers";
-
-const MEMBER_LIST_LIMIT = 200;
 
 // ?1 is the workspace, ?2 the member, ?3 the caller and ?4 the role that was read for the caller.
 // ?5 is the role that was read for the member, or the new role in an addition.
@@ -38,13 +37,16 @@ export class SqlMemberStore implements MemberStore, MemberAdmin {
     return row ? rowToModel<Member>(row) : null;
   }
 
-  async list(workspaceId: string): Promise<Member[]> {
-    const rows = await queryAll(
-      this.db,
-      "SELECT * FROM members WHERE workspace_id = ?1 ORDER BY created_at LIMIT ?2",
-      [workspaceId, MEMBER_LIST_LIMIT],
+  async list(workspaceId: string, { limit, cursor }: Page) {
+    const after = cursor ? " AND (created_at, user_id) > (?, ?)" : "";
+    const rows = await queryAll(this.db,
+      `SELECT * FROM members WHERE workspace_id = ?${after} ORDER BY created_at, user_id LIMIT ?`,
+      [workspaceId, ...(cursor ? [cursor.position, cursor.id] : []), limit + 1],
     );
-    return rows.map((r) => rowToModel<Member>(r));
+    const members = rows.slice(0, limit).map(r => rowToModel<Required<Member>>(r));
+    if (rows.length <= limit) return { members };
+    const last = members[limit - 1];
+    return { members, cursor: { position: last.createdAt, id: last.userId } };
   }
 
   async listForCaller(): Promise<Member[]> {

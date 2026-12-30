@@ -1,7 +1,7 @@
 import type { Actor, EndpointField, EventFilter, EventType } from "../event/model";
 import { wakeAt, type WebhookDeps } from "./deliver";
 import { SECRET_ROTATION_MS, type WebhookDelivery, type WebhookEndpoint } from "./model";
-import type { DeliveryStatus, EndpointPatch, ListedDelivery, ManualRefusal, ReplaySelection } from "./repository";
+import type { DeliveryQuery, EndpointPatch, ListedDelivery, ManualRefusal, ReplaySelection } from "./repository";
 import { newSigningSecret, type SecretOwner, type SigningSecret } from "./secret";
 import type { LookupError } from "./transport";
 
@@ -28,15 +28,16 @@ export class WebhookService {
 
   async create(
     projectId: string, input: { url: string; events: EventFilter[]; description: string | null }, actor: Actor,
-  ): Promise<Outcome<EndpointWithSecret, UrlRefusal | "too_many">> {
+  ): Promise<Outcome<EndpointWithSecret, UrlRefusal | "too_many" | "project_gone" | "not_found">> {
     const url = await this.checkUrl(input.url);
     if (!url.ok) return url;
     const id = `wh_${crypto.randomUUID().replaceAll("-", "")}`;
     const secret = newSigningSecret();
     const sealed = await this.deps.secrets.seal(secret, { endpointId: id, projectId });
     const created = await this.deps.store.create({ ...input, id, projectId, url: url.value, secret: sealed }, actor);
-    const endpoint = created ? await this.deps.store.find(projectId, id) : null;
-    return endpoint ? { ok: true, value: { endpoint, secret } } : refused("too_many");
+    if (created !== "created") return refused(created);
+    const endpoint = await this.deps.store.find(projectId, id);
+    return endpoint ? { ok: true, value: { endpoint, secret } } : refused("not_found");
   }
 
   async update(projectId: string, id: string, patch: EndpointPatch, actor: Actor): Promise<Outcome<WebhookEndpoint, UrlRefusal | "not_found">> {
@@ -72,7 +73,7 @@ export class WebhookService {
     return endpoint && { endpoint, secret };
   }
 
-  listDeliveries(projectId: string, id: string, query: { status?: DeliveryStatus; limit: number; cursor?: string }): Promise<ListedDelivery> {
+  listDeliveries(projectId: string, id: string, query: DeliveryQuery): Promise<ListedDelivery> {
     return this.deps.store.listDeliveries(projectId, id, query);
   }
 

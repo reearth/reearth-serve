@@ -6,7 +6,7 @@ import { ERROR_CODES, problemSchema, contentEncodingHeaderSchema, openApiCompone
 import { compatBucketParamSchema } from "../shared/compat";
 import { webhookParamSchema } from "../shared/webhooks";
 import {
-  idParamSchema, scopedListQuerySchema, siteHostParamSchema, versionParamSchema,
+  idParamSchema, projectListQuerySchema, scopedListQuerySchema, siteHostParamSchema, versionParamSchema,
   workspaceMemberParamSchema,
 } from "../shared/openapi";
 
@@ -62,7 +62,8 @@ export const filenameHeaderParam: ParameterSpec = {
   in: "header",
   required: true,
   schema: { type: "string" },
-  description: "Filename of the uploaded file",
+  description: "Percent-encoded UTF-8 filename. Encode spaces as %20 and literal percent signs as %25. The server decodes once and validates the resulting filename.",
+  example: "%E6%9D%B1%E4%BA%AC.txt",
 };
 
 export const contentLengthHeaderParam: ParameterSpec = {
@@ -110,6 +111,18 @@ export const contentSha256HeaderParam: ParameterSpec = {
     "SHA-256 of the request body, 64 hex characters (case-insensitive; stored lowercase). The store verifies the body against it and writes nothing on a mismatch (422). Malformed → 400. Without it Serve hashes the body itself; either way the result is recorded as the asset's or version's `sha256` with `integrity: verified`. An empty body is checked against it like any other (422 unless it is the SHA-256 of zero bytes, which stores an empty file; 400 with `Content-Encoding: gzip`); there is no hash-only upload. Whether the workspace already stores the bytes never changes the response.",
 };
 
+/** Response headers of the operations that call `startSession` (core/session/middleware.ts). */
+export const startedSessionHeaders = {
+  "X-Session-Id": {
+    description: "ID of the anonymous session that this request started. Absent when the caller is authenticated or sent the ID of an existing session. The ID is a credential. Keep it secret, and send it in the X-Session-Id request header to read, change or delete what the session owns.",
+    required: false,
+    schema: { type: "string" as const },
+  },
+};
+
+export const uploadCapacityDescription =
+  "The server has insufficient storage space (`storage_capacity_exceeded`), or the upload exceeds a project, workspace or anonymous storage quota (`storage_quota_exceeded`).";
+
 // --- Shared parameters and responses ---
 //
 // Generated clients get one type per shared parameter / response instead of a
@@ -124,27 +137,31 @@ export const contentSha256HeaderParam: ParameterSpec = {
  */
 const sharedErrorResponses = {
   BadRequest: "Bad request",
+  UnsupportedMediaType: "The request body must be JSON (`unsupported_media_type`)",
   Unauthorized: "Authentication required",
   UploadUnauthorized: "Anonymous upload disabled, or invalid token / session ID",
   Forbidden: "Forbidden",
   NotFound: "Not found",
   AssetNotFound: "Asset not found",
   AssetOrHostNotFound: "Asset or host not found",
+  AssetOrVersionNotFound: "Asset or version not found",
   UploadSessionNotFound: "Upload session not found, or the caller may not complete it",
   JobNotFound: "Job not found",
-  MemberNotFound: "Member not found",
-  MembershipChanged: "The membership changed meanwhile",
+  MemberNotFound: "Workspace or member not found",
+  MembershipChanged: "The last owner must remain, or the membership changed meanwhile",
   ProjectNotFound: "Project not found",
   ProjectOrBucketNotFound: "Project or bucket not found",
   WorkspaceNotFound: "Workspace not found",
   ScopeNotAccessible: "Scope not accessible",
-  StorageCapacityExceeded: "Upload exceeds storage capacity or a storage quota",
+  StorageCapacityExceeded: uploadCapacityDescription,
   ChecksumMismatch: "Declared SHA-256 does not match the uploaded bytes; nothing was stored",
   MembersManagedExternally: "Members are managed by an external directory, or the caller is a service client",
   WorkspacesManagedExternally: "Workspaces are managed by an external directory, or the caller is a service client",
   ProjectOrWebhookNotFound: "Project or webhook not found",
+  VerificationLimit: "Too many verification attempts. Retry-After gives the wait in seconds.",
   WebhookDisabled: "The webhook is disabled",
   WebhookManualLimit: "More than 100 test and replay deliveries in the project within a minute",
+  WebhookChangeUnavailable: "The server is busy, access could not be checked, or the host of a given url could not be looked up. The code says which",
   WebhooksNotConfigured: "Webhooks are not configured on this server",
 } satisfies Record<string, string>;
 
@@ -152,7 +169,9 @@ const OPENAPI_DOCUMENTATION: GenerateSpecOptions["documentation"] = {
   info: {
     title: "Serve API",
     version: "1.0.0",
-    description: "Spatial Data Delivery API",
+    description: "Spatial Data Delivery API. Except for health and documentation, /api/v1 rejects unknown query parameters and rejects If-Match and Idempotency-Key on writes with 400 invalid_request. " +
+      "For lists other than events, pass each returned cursor with the same filters until a response omits it. " +
+      "Follow this rule even for lists that fit on one page today. Rows added or deleted between requests may appear or be missing.",
   },
   servers: [{ url: "/" }],
   tags: [
@@ -262,6 +281,7 @@ async function sharedParameters(): Promise<Record<string, Parameter>> {
     ...await parametersFrom("query", scopedListQuerySchema, {
       limit: "Limit", cursor: "Cursor", workspaceId: "WorkspaceFilter", projectId: "ProjectFilter",
     }),
+    ...await parametersFrom("query", projectListQuerySchema, { limit: "ProjectLimit" }),
     // Named `…Header` so they don't collide with the `ContentEncoding` /
     // `XSkipExtraction` schemas: oapi-codegen emits a Go type for each.
     ProjectIdHeader: projectIdHeaderParam,

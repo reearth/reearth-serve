@@ -1,10 +1,29 @@
 import { expect } from "vitest";
-import { ERROR_CODES } from "../shared/api";
+import { ERROR_CODES, problemSchema } from "../shared/api";
 import policy from "./route-policy.snapshot.json";
 
-export const withDetail = (detail: string) => expect.objectContaining({
-  detail, code: expect.any(String), status: expect.any(Number), title: expect.any(String),
-});
+export const withDetail = (detail: string, status?: number, code?: string) => expect.toSatisfy((body) =>
+  body !== null && typeof body === "object" && !("error" in body) && expect.objectContaining({
+    detail, code: code ?? expect.any(String), status: status ?? expect.any(Number), title: expect.any(String),
+  }).asymmetricMatch(body));
+
+export function expectRegisteredProblem(res: Response, body: unknown, route: string) {
+  expect(res.headers.get("Content-Type"), route).toBe("application/problem+json");
+  const { code, status } = problemSchema.parse(body);
+  const codes: Record<string, number> = ERROR_CODES;
+  expect(body, route).not.toHaveProperty("error");
+  expect(status, route).toBe(res.status);
+  expect(codes[code], route).toBe(status);
+}
+
+export async function expectProblem(res: Response, status: number, code: string, field?: string) {
+  const body = await res.json();
+  expect(res.status).toBe(status);
+  expectRegisteredProblem(res, body, code);
+  expect(body).toMatchObject({ code });
+  if (field) expect(body).toMatchObject({ errors: [{ field, code: expect.any(String), detail: expect.any(String) }] });
+  return body;
+}
 
 type RequestRoute = (path: string, init: RequestInit) => Promise<Response>;
 
@@ -38,7 +57,6 @@ export async function checkApiErrors(request: RequestRoute, owner: Record<string
   const doc = await response.json() as {
     paths: Record<string, Record<string, { requestBody?: { content: Record<string, unknown> } }>>;
   };
-  const codes: Record<string, number> = { unauthorized: 401, not_found: 404, ...ERROR_CODES };
   const routes = Object.keys(policy.api).filter((route) => route.includes(" /api/v1/"));
   expect(routes.length).toBeGreaterThan(0);
   expect(jsonRoutes.size).toBeGreaterThan(0);
@@ -57,16 +75,14 @@ export async function checkApiErrors(request: RequestRoute, owner: Record<string
   for (const route of routes) {
     const [method, template] = route.split(" ");
     const path = template.replace("/projects/:id", "/projects/" + project).replace(/:\w+/g, "absent");
-    async function check(init: RequestInit, status: number, code?: string, target = path) {
+    async function check(init: RequestInit, status: number, code: string, target = path) {
       const res = await request(target, init);
       expect(res.status, route).toBe(status);
-      expect(res.headers.get("Content-Type"), route).toBe("application/problem+json");
       const body = await res.json() as { code: string };
-      expect(body, route).toMatchObject({ status, title: expect.any(String), code: code ?? expect.any(String), detail: expect.any(String) });
+      expectRegisteredProblem(res, body, route);
+      expect(body.code, route).toBe(code);
       expect(body).not.toHaveProperty("type");
       expect(body).not.toHaveProperty("data");
-      expect(body).not.toHaveProperty("error");
-      expect(codes[body.code], route).toBe(status);
       if (code === "invalid_request") {
         expect(body).toMatchObject({ errors: [expect.objectContaining({ field: expect.any(String), code: expect.any(String), detail: expect.any(String) })] });
       }
@@ -78,7 +94,7 @@ export async function checkApiErrors(request: RequestRoute, owner: Record<string
       return res;
     }
 
-    if (path !== "/api/v1/health") await check({ method, headers: { Authorization: "invalid" } }, 401);
+    if (path !== "/api/v1/health") await check({ method, headers: { Authorization: "invalid" } }, 401, "invalid_token");
     await check({ method }, 404, "route_not_found", path.replace("/api/v1/", "/api/v1/absent/"));
     const wrong = template.endsWith("/active-version") ? "PATCH" : "PUT";
     const refusal = await check({ method: wrong, headers: owner }, 405, "method_not_allowed");
@@ -93,7 +109,7 @@ export async function checkApiErrors(request: RequestRoute, owner: Record<string
       const headers = { ...owner, "Content-Type": "application/json" };
       for (const body of ["{", '["private"]']) {
         // Completion checks the upload session before parsing any parts.
-        if (path.endsWith("/complete")) await check({ method, headers, body }, 404, "not_found");
+        if (path.endsWith("/complete")) await check({ method, headers, body }, 404, "upload_not_found");
         else await check({ method, headers, body }, 400, body === "{" ? "invalid_json" : "invalid_request");
       }
     }

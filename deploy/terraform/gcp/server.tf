@@ -17,6 +17,7 @@ locals {
       CONTAINER_CALLBACK_URL  = local.callback_url
       TRUSTED_PROXY_HOPS      = tostring(var.trusted_proxy_hops)
       HTTP2                   = "true"
+      CLEANUP_SCHEDULED       = "true"
       OBJECT_STORE_ENDPOINT   = "https://storage.googleapis.com"
       OBJECT_STORE_REGION     = "auto"
       OBJECT_STORE_BUCKET     = google_storage_bucket.files.name

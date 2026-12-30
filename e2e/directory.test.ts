@@ -155,7 +155,7 @@ describe("Serve with an external directory", () => {
 
   test("a warm project request costs one membership read and one check", async () => {
     const { id } = await upload(editor, project);
-    for (const [request, status] of [[() => upload(editor, project), 201], [() => claimHost(editor, id), 503]] as const) {
+    for (const [request, status] of [[() => upload(editor, project), 201], [() => claimHost(editor, id), 501]] as const) {
       const before = (await directory.requests()).length;
       expect((await request()).status).toBe(status);
       expect((await directory.requests()).slice(before)).toEqual(["GET /api/workspaces", CHECK]);

@@ -73,15 +73,15 @@ const anonymousTenancy: Tenancy = {
   },
 };
 
-function signedInTenancy(check: () => Promise<boolean>): Tenancy {
+function signedInTenancy(check: () => Promise<boolean>, clientId?: string): Tenancy {
   const member = { workspaceId: "ws1", userId: "u1", role: "editor" as const, createdAt: 0, updatedAt: 0 };
   return {
     async enter() {
       return {
-        user: { id: "u1", sub: "u1" },
+        user: { id: "u1", sub: "u1", clientId },
         scope: {
           workspaces: strictFake("workspaces"),
-          members: { find: async () => member, list: async () => [member], listForCaller: async () => [member] },
+          members: { find: async () => member, list: async () => ({ members: [member] }), listForCaller: async () => [member] },
           authorizer: { check },
           admin: null,
         },
@@ -140,6 +140,7 @@ function fakeDeps(overrides: Partial<Deps> = {}): Deps {
     tenancy: anonymousTenancy,
     containers: strictFake("containers"),
     extractionStuckThresholdMs: 1000,
+    cleanupScheduled: false,
     limits: { subrequestBudget: 700 },
     backfillSettings: { enabled: false, batchSize: 0 },
     originalVersions: { mode: "off", store: {} as never },
@@ -275,7 +276,9 @@ describe("directory and decision failures", () => {
     logged.mockRestore();
     expect(res.status).toBe(503);
     expect(res.headers.get("Retry-After")).toBe("5");
-    expect(await res.json()).toEqual(withDetail("Authorization service unavailable"));
+    const body = await res.json();
+    expect(body).toEqual(withDetail("Authorization service unavailable", res.status));
+    expect(body).toHaveProperty("code", "authorization_unavailable");
   });
 
   test("with an external directory, a project needs a workspace and none is saved without one", async () => {
@@ -290,7 +293,7 @@ describe("directory and decision failures", () => {
       body: JSON.stringify({ name: "ownerless" }),
     });
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual(withDetail("workspaceId is required"));
+    expect(await res.json()).toEqual(withDetail("workspaceId is required", 400, "workspace_required"));
     expect(save).not.toHaveBeenCalled();
   });
 
@@ -306,17 +309,35 @@ describe("directory and decision failures", () => {
     expect(await res.json()).toEqual({ status: 500, title: "Internal Server Error", code: "internal_error", detail: "Internal server error." });
   });
 
-  test("workspace writes answer 405 when an external directory owns membership", async () => {
-    const app = createApp(fakeDeps({ tenancy: signedInTenancy(async () => true) }));
-    const res = await app.request("/api/v1/workspaces", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: "W" }),
+  describe.each([undefined, "program"])("workspace writes for client %s", (clientId) => {
+    test.each([
+      ["POST", "", { name: "W" }, ""],
+      ["DELETE", "/w", undefined, "GET, HEAD"],
+      ["POST", "/w/members", { userId: "u", role: "editor" }, "GET, HEAD"],
+      ["PATCH", "/w/members/u", { role: "editor" }, ""],
+      ["DELETE", "/w/members/u", undefined, ""],
+    ] as const)("%s /workspaces%s lists the available methods", async (method, path, data, allow) => {
+      const app = createApp(fakeDeps({ tenancy: signedInTenancy(async () => true, clientId) }));
+      const res = await app.request("/api/v1/workspaces" + path, {
+        method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
+      });
+      expect(res.status).toBe(405);
+      expect(await res.json()).toEqual(clientId
+        ? withDetail("A service client cannot manage workspaces or members", 405, "not_for_service_clients")
+        : withDetail("Workspaces and members are managed by an external directory", 405, "managed_externally"));
+      expect(res.headers.get("Allow")).toBe(clientId ? "" : allow);
     });
+  });
+
+  test("a workspace write without sign-in lists no method, as reading needs sign-in too", async () => {
+    const directory = signedInTenancy(async () => false);
+    const app = createApp(fakeDeps({
+      tenancy: { enter: async (...args) => ({ ...await directory.enter(...args), user: null }) },
+    }));
+    const res = await app.request("/api/v1/workspaces/w", { method: "DELETE" });
     expect(res.status).toBe(405);
-    const body = await res.json();
-    expect(body).toEqual(withDetail("Workspaces and members are managed by an external directory"));
-    expect(body).not.toMatchObject({ code: "method_not_allowed" });
+    expect(await res.json()).toMatchObject({ code: "managed_externally" });
+    expect(res.headers.get("Allow")).toBe("");
+    expect((await app.request("/api/v1/workspaces/w")).status).toBe(401);
   });
 });
-

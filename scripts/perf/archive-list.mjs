@@ -22,7 +22,7 @@ const zips = positionals.map((path) => ({ name: basename(path), bytes: readFileS
 async function upload({ name, bytes }) {
   const res = await fetch(`${endpoint}/api/v1/assets`, {
     method: "POST",
-    headers: { "Content-Type": "application/zip", "Content-Length": String(bytes.byteLength), "X-Filename": name },
+    headers: { "Content-Type": "application/zip", "Content-Length": String(bytes.byteLength), "X-Filename": encodeURIComponent(name) },
     body: bytes,
   });
   if (res.status !== 201) throw new Error(`upload ${name}: ${res.status} ${await res.text()}`);
@@ -33,8 +33,9 @@ async function upload({ name, bytes }) {
 async function timedListing({ id, session }) {
   const started = performance.now();
   const res = await fetch(`${endpoint}/api/v1/assets/${id}/files`, { headers: session ? { "X-Session-Id": session } : {} });
+  if (res.status !== 200) throw new Error(`list ${id}: HTTP ${res.status}`);
   const text = await res.text();
-  return { ms: performance.now() - started, entries: text.split("\n").filter(Boolean).length, status: res.status };
+  return { ms: performance.now() - started, entries: text.split("\n").filter(Boolean).length };
 }
 
 const results = [];

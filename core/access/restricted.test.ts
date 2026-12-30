@@ -300,7 +300,7 @@ describe("PATCH /api/v1/assets/:id { access: restricted }", () => {
     const { metadata } = await fixture();
     const demo = metadata.assets.get(SINGLE_FILE_ID)!;
     const result = await setAssetAccess(metadata, demo, { access: "restricted" }, { signingSecret: undefined });
-    expect(result).toEqual({ ok: false, status: 400, error: "protection requires a project asset" });
+    expect(result).toEqual({ ok: false, code: "asset_without_project", detail: "protection requires a project asset" });
     expect(metadata.assets.get(SINGLE_FILE_ID)?.access).toBeUndefined();
   });
 });

@@ -21,7 +21,7 @@ import { deliveryPolicy, type ServiceGrant, type VisitorGrant } from "../access/
 import { readDeliveryRequest } from "../access/request";
 import { toUnixSeconds, type AssetPath } from "../access/token";
 import type { VerifiedCaller } from "../auth/types";
-import { accessCtx, authorizeAsset, deniedResponse } from "../auth/access";
+import { accessCtx, authorizeAsset } from "../auth/access";
 import { enterCaller, tenancyErrorResponse } from "../tenancy/middleware";
 import { UnknownAccountError } from "../tenancy/port";
 import { SITE_PREVIEW_HEADER, type SitePreview } from "../site/middleware";
@@ -144,8 +144,7 @@ function accessDeps(c: Context<AppEnv>, asset: AssetMetadata, urlId: string): Ac
 /**
  * A verified bearer on a restricted asset (ADR-014 §5 step 3.2). The only
  * place `/files` binds a caller, so public and password reads never reach the
- * directory. Every refusal reads like a missing asset, as `deniedResponse`
- * does, except an outage, which the client should retry.
+ * directory. Every refusal reads like a missing asset except an outage, which the client should retry.
  */
 async function authorizeBearer(
   c: Context<AppEnv>,
@@ -159,10 +158,10 @@ async function authorizeBearer(
   try {
     await enterCaller(c, caller);
     const decision = await authorizeAsset(accessCtx(c), asset, "read_asset");
-    return decision.ok ? { ok: true } : refuse(deniedResponse(c, decision, { notFound: "File not found" }));
+    return decision.ok ? { ok: true } : refuse(c.json({ error: "File not found" }, 404));
   } catch (err) {
     if (err instanceof UnknownAccountError) return refuse(c.json({ error: "File not found" }, 404));
-    const outage = tenancyErrorResponse(err as Error, c);
+    const outage = tenancyErrorResponse(err as Error, c, false);
     if (outage) return refuse(outage);
     throw err;
   }
@@ -208,16 +207,18 @@ function corsPolicy(c: Context<AppEnv>, proof: CorsPolicy["proof"]): CorsPolicy 
   return { proof, origin: c.req.header("Origin") ?? null, trustedOrigins: trustedOrigins(c) };
 }
 
+const FILE_PATH = "/:id/:path{[\\s\\S]+}";
+
 // Preflight. It carries no credentials and proves nothing, so it is answered
 // without an access check and without reading the asset (ADR-013 B7).
-fileRoutes.on("OPTIONS", ["/:id", "/:id/", "/:id/:path{.+}"], (c) => preflightResponse(corsPolicy(c, null)));
+fileRoutes.on("OPTIONS", ["/:id", "/:id/", FILE_PATH], (c) => preflightResponse(corsPolicy(c, null)));
 
 // GET /files/:id                 — single-file asset, or an archive's index.html
 // GET /files/:id/:filename       — serve single-file asset
 // GET /files/:id/path/to/file    — serve extracted file from archive asset
 // GET /files/:id/path/to/dir/    — serve path/to/dir/index.html
 // HEAD is answered by Hono re-dispatching as GET and dropping the body.
-async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Response> {
+async function serveRoute(c: Context<AppEnv, typeof FILE_PATH>): Promise<Response> {
   const versions = c.get("versions");
   const storage = c.get("storage");
   const id = c.req.param("id");
@@ -304,7 +305,7 @@ async function serveRoute(c: Context<AppEnv, "/:id/:path{.+}">): Promise<Respons
   const parsedAtUpload = container !== undefined && !("format" in container);
   const hosting = servesSite
     ? src.inPlace
-      ? (version ?? asset).hosting ?? (parsedAtUpload ? null : await readSiteHostingInPlace(src, src.inPlace))
+      ? (version ?? asset).hosting ?? (parsedAtUpload ? null : await readSiteHostingInPlace(src, src.inPlace, "entry"))
       : hostingFor(asset, version)
     : null;
 
@@ -489,7 +490,7 @@ const jsonError = (description: string) => ({
 
 // `/:id` and `/:id/` serve an archive's index.html; only the path form is documented.
 fileRoutes.on("GET", ["/:id", "/:id/"], serveRoute);
-fileRoutes.get("/:id/:path{.+}",
+fileRoutes.get(FILE_PATH,
   describeRoute({
     tags: ["Files"],
     summary: "Download a file",

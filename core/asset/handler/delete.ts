@@ -25,7 +25,7 @@ export function registerDeleteRoute(app: Hono<AppEnv>) {
       const { id } = c.req.valid("param");
 
       const access = await authorizeAsset(accessCtx(c), await getAssetMetadata(metadata, id), "delete_asset");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Asset not found" });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "asset_not_found" });
       const asset = access.value;
 
       await deleteAsset(c.get("writes"), c.get("storage"), asset, {

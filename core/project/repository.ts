@@ -1,3 +1,4 @@
+import type { Page } from "../page";
 import type { Project } from "./model";
 
 export type ProjectListScope =
@@ -10,7 +11,7 @@ export interface ProjectStore {
   /** With `workspaceMustExist`, throws `WorkspaceGone` and writes nothing when the project's workspace has no row. */
   save(project: Project, options?: { workspaceMustExist?: boolean }): Promise<void>;
   find(id: string): Promise<Project | null>;
-  list(scope: ProjectListScope): Promise<Project[]>;
+  list(scope: ProjectListScope, page: Page): Promise<Project[]>;
   /**
    * Remove the project, its usage counter, and every compat bucket of it with
    * the bindings, upload sessions and credentials, all or nothing. A project

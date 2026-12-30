@@ -1,3 +1,4 @@
+import { invalidField, problem } from "../errors";
 import type { Context, Hono } from "hono";
 import { describeRoute, validator as zValidator } from "hono-openapi";
 import { param, query } from "../request";
@@ -34,20 +35,20 @@ export function registerProjectEventRoutes(app: Hono<AppEnv>, get: (c: Context<A
     param(idParamSchema),
     query(eventListQuerySchema),
     async (c) => {
-      if (!c.get("user")) return c.json({ error: "Authentication required" }, 401);
+      if (!c.get("user")) return problem(c, "authentication_required", "Authentication required");
       const access = await authorizeProject(accessCtx(c), c.req.valid("param").id, "manage_webhooks");
-      if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found", forbiddenAs: 403 });
+      if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found", forbiddenAs: 403 });
 
       const { type, assetId, after, before, limit, order = "desc", cursor } = c.req.valid("query");
-      if (type !== undefined && !isEventFilter(type)) return c.json({ error: "Unknown event type" }, 400);
+      if (type !== undefined && !isEventFilter(type)) return invalidField(c, "type", "Unknown event type");
       const projectId = access.value.id;
       if (cursor === LATEST_CURSOR) {
         return order === "asc"
           ? c.json(await followFromNow(get(c), projectId))
-          : c.json({ error: `cursor=${LATEST_CURSOR} needs order=asc` }, 400);
+          : invalidField(c, "cursor", `cursor=${LATEST_CURSOR} needs order=asc`);
       }
       const fromSeq = cursor === undefined ? undefined : decodeEventCursor(cursor, order);
-      if (fromSeq === null) return c.json({ error: "Invalid cursor" }, 400);
+      if (fromSeq === null) return invalidField(c, "cursor", "Invalid cursor");
       try {
         return c.json(await listEvents(get(c), {
           projectId, type, assetId, order, fromSeq,
@@ -57,7 +58,7 @@ export function registerProjectEventRoutes(app: Hono<AppEnv>, get: (c: Context<A
         }));
       } catch (e) {
         if (!(e instanceof CursorAheadOfLog)) throw e;
-        return c.json({ error: "The cursor is ahead of the log, which was restored to an earlier state. Start again without it" }, 400);
+        return problem(c, "cursor_ahead", "The cursor is ahead of the log, which was restored to an earlier state. Start again without it");
       }
     },
   );

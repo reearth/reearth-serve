@@ -9,6 +9,8 @@ import { promisify } from "node:util";
 import { crc32, deflateRawSync, deflateSync } from "node:zlib";
 import { beforeAll, describe, expect, test } from "vitest";
 import { z } from "zod";
+import { filenameHeader } from "../../shared/filename-header";
+import { jobResponseSchema } from "../../shared/openapi";
 import { signedHeaders, type RawRequest } from "../object-gateway/signer";
 
 function required(name: string): string {
@@ -31,7 +33,6 @@ const run = promisify(execFile);
 const docker = async (...args: string[]) => (await run("docker", args, { maxBuffer: 16 * MIB })).stdout.trim();
 
 const uploadSchema = z.object({ asset: z.object({ id: z.string(), jobId: z.string().optional() }), url: z.string() });
-const jobSchema = z.object({ status: z.string(), error: z.string().nullish() });
 const inspectSchema = z.tuple([z.object({
   Config: z.object({ Env: z.array(z.string()), User: z.string() }),
   Mounts: z.array(z.unknown()),
@@ -44,7 +45,7 @@ const inspectSchema = z.tuple([z.object({
 let session: Record<string, string> = {};
 
 async function upload(filename: string, contentType: string, body: Uint8Array<ArrayBuffer>): Promise<string> {
-  const response = await fetch(`${BASE}/api/v1/assets`, { method: "POST", headers: { ...session, "Content-Type": contentType, "X-Filename": filename }, body });
+  const response = await fetch(`${BASE}/api/v1/assets`, { method: "POST", headers: { ...session, "Content-Type": contentType, ...filenameHeader(filename) }, body });
   expect(response.status).toBe(201);
   const id = response.headers.get("X-Session-Id");
   if (id) session = { "X-Session-Id": id };
@@ -58,7 +59,7 @@ async function cron(): Promise<void> {
 
 async function completed(jobId: string): Promise<void> {
   for (;;) {
-    const job = jobSchema.parse(await (await fetch(`${BASE}/api/v1/jobs/${jobId}`, { headers: session })).json());
+    const { job } = jobResponseSchema.parse(await (await fetch(`${BASE}/api/v1/jobs/${jobId}`, { headers: session })).json());
     if (job.status === "completed") return;
     if (job.status === "failed") throw new Error(`job ${jobId} failed: ${job.error}`);
     await sleep(300);

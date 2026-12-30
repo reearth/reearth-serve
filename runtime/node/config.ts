@@ -138,6 +138,8 @@ export type NodeConfig = {
   thumbnailMaxMegapixels: number;
   /** `EXTRACTION_STUCK_THRESHOLD_SECONDS`: how long a job may go without a report before the cron starts it again. */
   extractionStuckThresholdSeconds: number;
+  /** `CLEANUP_SCHEDULED`: something calls the cron regularly. Never without the secret that the call needs. */
+  cleanupScheduled: boolean;
   /** `STOP_TIMEOUT_SECONDS`: how long requests may go on after SIGTERM. Shorter than what the platform waits before it kills. */
   stopTimeoutSeconds: number;
   deliveryTokenKeys: DeliveryKeyRing | null;
@@ -274,6 +276,7 @@ export function loadConfig(env: Env, platform: Platform = PLAIN_NODE): NodeConfi
       "EXTRACTION_STUCK_THRESHOLD_SECONDS",
       launcher === "none" ? DEFAULT_STUCK_THRESHOLD_SECONDS.without : DEFAULT_STUCK_THRESHOLD_SECONDS.withLauncher,
     ),
+    cleanupScheduled: env.CLEANUP_SCHEDULED === "true" && Boolean(env.INTERNAL_API_SECRET),
     stopTimeoutSeconds: positive(env, "STOP_TIMEOUT_SECONDS", DEFAULT_STOP_TIMEOUT_SECONDS),
     deliveryTokenKeys: env.DELIVERY_TOKEN_KEYS ? parseDeliveryTokenKeys(env.DELIVERY_TOKEN_KEYS) : null,
     compatApiHost: compatHosts.api,
@@ -385,7 +388,7 @@ function serveSide(env: Env): "public" | "internal" | null {
 
 /** Read by comparing with "true", so anything else would quietly mean no. */
 const SWITCHES = [
-  "ANONYMOUS_UPLOAD_ENABLED", "ANONYMOUS_UPLOAD_IN_PRODUCTION", "HTTP2", "INTEGRITY_BACKFILL_ENABLED", "SITE_DOMAIN_IS_PUBLIC_SUFFIX", "TRUST_PROXY",
+  "ANONYMOUS_UPLOAD_ENABLED", "ANONYMOUS_UPLOAD_IN_PRODUCTION", "CLEANUP_SCHEDULED", "HTTP2", "INTEGRITY_BACKFILL_ENABLED", "SITE_DOMAIN_IS_PUBLIC_SUFFIX", "TRUST_PROXY",
 ];
 
 function checkSwitches(env: Env): void {

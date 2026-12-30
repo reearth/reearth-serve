@@ -3,9 +3,10 @@ import { createSqliteClient, DOMAIN_MIGRATIONS } from "../memory/sqlite-node";
 import type { Row, SqlClient } from "../../core/sql/port";
 import { MAX_OPEN_DELIVERIES_PER_PROJECT } from "../../core/webhook/model";
 import { EVENT_TYPES, isEventFilter, matchesFilter } from "../../core/event/model";
+import { SqlSiteHostStore } from "./site-hosts";
 import { eventReads } from "./event-reads-fixture";
 import { EventRecorder, ENDPOINT_WANTS_EVENT_SQL } from "./events";
-import { activeVersionChanged, assetAccessChanged, assetCreated, assetDeleted, assetStatusChanged, eventContentType, siteHostTaken } from "./event-drafts";
+import { activeVersionChanged, assetAccessChanged, assetCreated, assetDeleted, assetStatusChanged, eventContentType } from "./event-drafts";
 
 let db: SqlClient;
 beforeEach(() => { db = createSqliteClient(":memory:", [DOMAIN_MIGRATIONS]); });
@@ -124,8 +125,8 @@ describe("EventRecorder", () => {
 
 test("each matching subscription gets one delivery even when several filters match", async () => {
   await addEndpoint("all", "p1", ["*", "asset.*"]);
-  await addEndpoint("access", "p1", ["asset.access.changed", "asset.access.*", "asset.access_changed"]);
-  await addEndpoint("active", "p1", ["asset.active_version.*"]);
+  await addEndpoint("access", "p1", ["asset.access_changed"]);
+  await addEndpoint("active", "p1", ["asset.active_version_changed"]);
   const recorder = new EventRecorder(db, { webhooks: true });
   await recorder.batch([insertAsset("a1", "p1"), assetAccessChanged("a1", "restricted"), activeVersionChanged("a1", "v1")]);
   expect((await all("SELECT endpoint_id, event_type FROM webhook_deliveries ORDER BY endpoint_id, event_type"))
@@ -135,49 +136,36 @@ test("each matching subscription gets one delivery even when several filters mat
   ]);
 });
 
-test.each(["access", "active_version"])("SQL and local filters match both %s names", async (field) => {
-  const old = `asset.${field}.changed`;
-  const current = `asset.${field}_changed`;
-  for (const filter of [old, current, `asset.${field}.*`]) {
-    expect(isEventFilter(filter)).toBe(true);
-    for (const type of [old, current, "asset.created"]) {
-      const { rows } = await db.execute(
-        `SELECT ${ENDPOINT_WANTS_EVENT_SQL} AS wants FROM (SELECT ?1 AS type) e, (SELECT ?2 AS events) w`, [type, JSON.stringify([filter])],
-      );
-      expect(matchesFilter(filter, type)).toBe(type !== "asset.created");
-      expect(Boolean(rows[0].wants)).toBe(type !== "asset.created");
-    }
-  }
-});
-
 test("the SQL filter and the TypeScript filter agree on every type", async () => {
-  const filters = ["*", "asset.*", "asset.version.*", "site_host.*", "webhook.*", "asset.created", "webhook.deleted"];
-  for (const filter of filters) {
-    expect(isEventFilter(filter), filter).toBe(true);
+  const valid = ["*", "asset.*", "asset.version.*", "site_host.*", "webhook.*", ...EVENT_TYPES];
+  const invalid = [
+    "", "asset", "asset.", ".*", "asset*", "nope.*", "asset.ver.*", "asset.*.*",
+    "asset.access.changed", "asset.active_version.changed", "asset.access.*", "asset.active_version.*",
+  ];
+  for (const filter of [...valid, ...invalid]) {
+    expect(isEventFilter(filter), filter).toBe(valid.includes(filter));
     for (const type of EVENT_TYPES) {
       const { rows } = await db.execute(
         `SELECT ${ENDPOINT_WANTS_EVENT_SQL} AS wants FROM (SELECT ?1 AS type) e, (SELECT ?2 AS events) w`, [type, JSON.stringify([filter])],
       );
-      expect(Boolean(rows[0].wants), `${filter} ${type}`).toBe(matchesFilter(filter, type));
+      const matches = matchesFilter(filter, type);
+      if (invalid.includes(filter)) expect(matches, `${filter} ${type}`).toBe(false);
+      expect(Boolean(rows[0].wants), `${filter} ${type}`).toBe(matches);
     }
   }
-  for (const bad of ["", "asset", "asset.", ".*", "asset*", "nope.*", "asset.ver.*", "asset.*.*"]) expect(isEventFilter(bad), bad).toBe(false);
 });
 
-test("a name taken from a project is released in that project's log only", async () => {
-  await db.execute(`INSERT INTO site_hosts (hostname, asset_id, project_id, kind, verified_at, previews, created_at)
-    VALUES ('a.test', 'a1', 'p1', 'custom', NULL, 0, 1)`);
-  const recorder = new EventRecorder(db, { webhooks: false });
-  const seen = { hostname: "a.test", assetId: "a1", projectId: "p1", createdAt: 1, verifiedAt: null, releasedAt: null };
-  for (const other of [{ projectId: "p2" }, { assetId: "a2" }, { assetId: null }, { createdAt: 2 }, { verifiedAt: 3 }, { releasedAt: 3 }]) {
-    await recorder.batch([siteHostTaken({ ...seen, ...other })]);
-  }
+test("claiming a released name records only the new claim", async () => {
+  await db.batch([insertAsset("a2", "p2")]);
+  await db.execute(`INSERT INTO site_hosts (hostname, project_id, kind, released_at, previews, created_at)
+    VALUES ('a.test', 'p1', 'custom', 2, 0, 1)`);
+  const hosts = new SqlSiteHostStore(db, new EventRecorder(db, { webhooks: false }));
+  const seen = (await hosts.find("a.test"))!;
+  const next = { ...seen, projectId: "p2", assetId: "a2", releasedAt: null, createdAt: 3 };
+  await hosts.insert(next, { ...seen, releasedAt: 1 });
   expect(await all("SELECT * FROM events")).toEqual([]);
-  await recorder.batch([siteHostTaken(seen)]);
-  expect(await all("SELECT type, project_id FROM events")).toEqual([{ type: "site_host.released", project_id: "p1" }]);
-  await db.execute("UPDATE site_hosts SET asset_id = NULL");
-  await recorder.batch([siteHostTaken({ ...seen, assetId: null })]);
-  expect(await all("SELECT type FROM events")).toHaveLength(2);
+  await hosts.insert(next, seen);
+  expect(await all("SELECT type, project_id FROM events")).toEqual([{ type: "site_host.claimed", project_id: "p2" }]);
 });
 
 test("eventContentType keeps the media type alone", () => {

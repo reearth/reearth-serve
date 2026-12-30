@@ -23,31 +23,30 @@ export function registerListRoute(app: Hono<AppEnv>) {
       const metadata = c.get("metadata");
       const sessionId = c.get("sessionId");
       const user = c.get("user");
-      const { limit: limitStr, cursor, workspaceId, projectId } = c.req.valid("query");
-      const limit = Math.min(parseInt(limitStr || "20", 10), 100);
+      const { workspaceId, projectId, ...page } = c.req.valid("query");
 
       if (!user) {
         if (!sessionId) return c.json({ assets: [], cursor: undefined });
-        const result = await metadata.list({ limit, cursor, scope: { kind: "session", sessionId } });
+        const result = await metadata.list({ ...page, scope: { kind: "session", sessionId } });
         return c.json({ assets: result.items.map(toAssetResponse), cursor: result.cursor });
       }
 
       if (projectId) {
         const access = await authorizeProject(accessCtx(c), projectId, "read_asset");
-        if (!access.ok) return deniedResponse(c, access, { notFound: "Project not found" });
-        const result = await metadata.list({ limit, cursor, scope: { kind: "project", projectId } });
+        if (!access.ok) return deniedResponse(c, access, { notFound: "project_not_found" });
+        const result = await metadata.list({ ...page, scope: { kind: "project", projectId } });
         return c.json({ assets: result.items.map(toAssetResponse), cursor: result.cursor });
       }
 
       if (workspaceId) {
         const access = await authorizeWorkspace(accessCtx(c), workspaceId, "read");
-        if (!access.ok) return deniedResponse(c, access, { notFound: "Workspace not found" });
-        const result = await metadata.list({ limit, cursor, scope: { kind: "workspace", workspaceId } });
+        if (!access.ok) return deniedResponse(c, access, { notFound: "workspace_not_found" });
+        const result = await metadata.list({ ...page, scope: { kind: "workspace", workspaceId } });
         return c.json({ assets: result.items.map(toAssetResponse), cursor: result.cursor });
       }
 
       const workspaceIds = (await c.get("tenancy").members.listForCaller()).map((m) => m.workspaceId);
-      const result = await metadata.list({ limit, cursor, scope: { kind: "visible", workspaceIds, ownerId: ownerIdOf(user) } });
+      const result = await metadata.list({ ...page, scope: { kind: "visible", workspaceIds, ownerId: ownerIdOf(user) } });
       return c.json({ assets: result.items.map(toAssetResponse), cursor: result.cursor });
     },
   );

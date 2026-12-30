@@ -1,4 +1,4 @@
-import { Command, CommanderError } from "commander";
+import { Command, CommanderError, Option } from "commander";
 import { PATHS } from "../shared/paths";
 import type { AssetMetadata, AssetVersion, CreateSignedUrlBody, Job, SignedUrl } from "../shared/api";
 import { apiGet, apiPost, apiPatch, apiPut, apiDelete, CliError, output, formatAsset, formatExpiry, formatJob, formatVersion, formatBytes, lostFiles, freshCredentials, parseDuration, parseOnOff, printError, promptPasswordTwice } from "./helpers";
@@ -87,7 +87,7 @@ asset
     const opts = program.opts<{ endpoint: string; json: boolean }>();
     const params = new URLSearchParams();
     params.set("limit", cmdOpts.limit);
-    if (cmdOpts.cursor) params.set("cursor", cmdOpts.cursor);
+    if (cmdOpts.cursor !== undefined) params.set("cursor", cmdOpts.cursor);
     const data = await apiGet<{ assets: AssetMetadata[]; cursor?: string }>(opts.endpoint, `${PATHS.assets}?${params}`);
     if (opts.json) {
       output(data, true);
@@ -181,12 +181,16 @@ asset
   .description("Update asset metadata")
   .argument("<id>", "Asset ID")
   .option("--description <text>", "Description")
-  .option("--user-meta <json>", "User metadata (JSON)")
+  .addOption(new Option("--clear-description", "Remove the description").conflicts("description"))
+  .option("--clear-expiry", "Remove the expiry from a project asset")
+  .option("--user-meta <json>", "User metadata (JSON object or null to clear)")
   .option("--spa <on|off>", "SPA fallback: serve the site's index.html for unknown routes (ADR-013 C1)")
-  .action(async (id: string, cmdOpts: { description?: string; userMeta?: string; spa?: string }) => {
+  .action(async (id: string, cmdOpts: { description?: string; clearDescription?: boolean; clearExpiry?: boolean; userMeta?: string; spa?: string }) => {
     const opts = program.opts<{ endpoint: string; json: boolean }>();
     const body: Record<string, unknown> = {};
     if (cmdOpts.description !== undefined) body.description = cmdOpts.description;
+    if (cmdOpts.clearDescription) body.description = null;
+    if (cmdOpts.clearExpiry) body.expiresAt = null;
     if (cmdOpts.userMeta !== undefined) body.userMeta = parseUserMeta(cmdOpts.userMeta);
     if (cmdOpts.spa !== undefined) body.spa = parseOnOff(cmdOpts.spa, "--spa");
     const data = await apiPatch<{ asset: AssetMetadata }>(opts.endpoint, PATHS.asset(id), body);
@@ -279,7 +283,7 @@ asset
     const opts = program.opts<{ endpoint: string; json: boolean }>();
     const params = new URLSearchParams();
     params.set("limit", cmdOpts.limit);
-    if (cmdOpts.cursor) params.set("cursor", cmdOpts.cursor);
+    if (cmdOpts.cursor !== undefined) params.set("cursor", cmdOpts.cursor);
     const data = await apiGet<{ versions: AssetVersion[]; cursor?: string }>(opts.endpoint, `${PATHS.assetVersions(id)}?${params}`);
     if (opts.json) {
       output(data, true);
@@ -313,7 +317,7 @@ version
     const opts = program.opts<{ endpoint: string; json: boolean }>();
     const params = new URLSearchParams();
     params.set("limit", cmdOpts.limit);
-    if (cmdOpts.cursor) params.set("cursor", cmdOpts.cursor);
+    if (cmdOpts.cursor !== undefined) params.set("cursor", cmdOpts.cursor);
     const data = await apiGet<{ versions: AssetVersion[]; cursor?: string }>(opts.endpoint, `${PATHS.assetVersions(assetId)}?${params}`);
     if (opts.json) {
       output(data, true);
@@ -367,7 +371,7 @@ version
   .description("Update version metadata")
   .argument("<assetId>", "Asset ID")
   .argument("<versionId>", "Version ID")
-  .option("--user-meta <json>", "User metadata (JSON)")
+  .option("--user-meta <json>", "User metadata (JSON object or null to clear)")
   .action(async (assetId: string, versionId: string, cmdOpts: { userMeta?: string }) => {
     const opts = program.opts<{ endpoint: string; json: boolean }>();
     const body: Record<string, unknown> = {};
@@ -422,7 +426,7 @@ job
     const opts = program.opts<{ endpoint: string; json: boolean }>();
     const params = new URLSearchParams();
     params.set("limit", cmdOpts.limit);
-    if (cmdOpts.cursor) params.set("cursor", cmdOpts.cursor);
+    if (cmdOpts.cursor !== undefined) params.set("cursor", cmdOpts.cursor);
     const data = await apiGet<{ jobs: Job[]; cursor?: string }>(opts.endpoint, `${PATHS.jobs}?${params}`);
     if (opts.json) {
       output(data, true);

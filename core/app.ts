@@ -3,15 +3,16 @@ import { describeRoute } from "hono-openapi";
 import { Scalar } from "@scalar/hono-api-reference";
 import { HTTPException } from "hono/http-exception";
 import { matchedRoutes } from "hono/route";
-import { isApiRequest, problem } from "./errors";
+import { isApiRequest, notFoundResponse, problem, requestError } from "./errors";
 import { requestSurface } from "./request-surface";
-import { problemMiddleware } from "./error-bridge";
 import { assetRoutes } from "./asset/handler";
 import { SIGNED_URLS_PATH, signedUrlCors } from "./asset/handler/signed-urls";
 import { deliverUpstream, fileRoutes } from "./file/handler";
 import { bodyNeedsUser, limitedBody, MAX_BODY_BYTES } from "./body-limit";
 import { jobRoutes, jobInternalRoutes } from "./job/handler";
-import { projectRoutes } from "./project/handler";
+import { restartedTypes } from "./job/retry-budget";
+import { refuseUnknown } from "./request";
+import { projectGuards, projectRoutes } from "./project/handler";
 import { registerInternalEventRoutes } from "./event/handler";
 import { actorOf } from "./event/model";
 import { workspaceRoutes } from "./workspace/handler";
@@ -54,16 +55,18 @@ export function createApp(deps: Deps) {
   const app = new Hono<AppEnv>();
 
   app.onError((err, c) => {
-    const tenancyError = tenancyErrorResponse(err, c);
-    if (tenancyError) return tenancyError;
-    if (err instanceof QuotaExceeded) return c.json({ error: err.message }, 413);
     const api = requestSurface(c.req.raw, deps) === "api";
-    if (api && err instanceof HTTPException && err.status === 400 && err.message === "Malformed JSON in request body") {
-      return problem(c, "invalid_json", "Malformed JSON in request body.");
+    const tenancyError = tenancyErrorResponse(err, c, api);
+    if (tenancyError) return tenancyError;
+    if (err instanceof QuotaExceeded) return requestError(c, "storage_quota_exceeded", err.message, api);
+    if (api && err instanceof HTTPException && err.status === 400) {
+      if (err.message === "Malformed JSON in request body") return problem(c, "invalid_json", "Malformed JSON in request body.");
+      if (err.message === "Invalid Content-Type") return problem(c, "unsupported_media_type", "Send JSON with Content-Type: application/json.");
     }
     if ("getResponse" in err) {
       const res = err.getResponse();
-      return c.newResponse(res.body, res);
+      if (!api || res.status < 400) return c.newResponse(res.body, res);
+      for (const [name, value] of res.headers) c.header(name, value);
     }
     console.error(err);
     return api ? problem(c, "internal_error", "Internal server error.") : c.text("Internal Server Error", 500);
@@ -103,7 +106,6 @@ export function createApp(deps: Deps) {
       : undefined,
   }));
 
-  app.use("/api/v1/*", problemMiddleware);
   app.notFound((c) => missingRoute(app, c));
 
   // Ahead of sign-in and sessions, so a probe asks nothing of any store.
@@ -158,6 +160,8 @@ export function createApp(deps: Deps) {
   app.use("/api/v1/projects/*", bodyNeedsUser);
   app.use("/api/v1/workspaces/*", bodyNeedsUser);
   app.use("/api/v1/*", limitedBody);
+  app.route("/api/v1/projects", projectGuards);
+  app.use("/api/v1/*", refuseUnknown);
 
   // Public API (versioned)
   app.route("/api/v1/assets", assetRoutes);
@@ -206,7 +210,7 @@ function missingRoute(app: Hono<AppEnv>, c: Context<AppEnv>) {
   methods.delete("ALL");
   const allow = [...methods].filter((method) =>
     app.router.match(method, c.req.path)[0].some(([[, route]]) => route.method === method));
-  if (!allow.length) return problem(c, "route_not_found", "Route not found.");
+  if (!allow.length) return notFoundResponse(c, "route_not_found");
   if (allow.includes("GET")) allow.push("HEAD");
   if (matchedRoutes(c).some((route) => route.path === SIGNED_URLS_PATH)) allow.push("OPTIONS");
   c.header("Allow", allow.sort().join(", "));
@@ -223,8 +227,8 @@ let cachedSpec: ReturnType<typeof buildSpec> | undefined;
  */
 function openApiSpec(app: Hono<AppEnv>): ReturnType<typeof buildSpec> {
   cachedSpec ??= buildSpec(app)
-    .then(declareTenancyUnavailable)
-    .then(declareBodyTooLarge)
+    .then(declareMiddlewareErrors)
+    .then(declareJsonBodyErrors)
     .catch((e: unknown) => {
       cachedSpec = undefined;
       throw e;
@@ -233,7 +237,7 @@ function openApiSpec(app: Hono<AppEnv>): ReturnType<typeof buildSpec> {
 }
 
 const TENANCY_UNAVAILABLE_RESPONSE = {
-  description: "Authorization service unavailable",
+  description: "Authorization service unavailable (`authorization_unavailable`)",
   headers: {
     "Retry-After": {
       description: "Seconds to wait before retrying",
@@ -245,13 +249,14 @@ const TENANCY_UNAVAILABLE_RESPONSE = {
 
 type Spec = Awaited<ReturnType<typeof buildSpec>>;
 
-function declareTenancyUnavailable(spec: Spec): Spec {
+function declareMiddlewareErrors(spec: Spec): Spec {
   spec.components ??= {};
   spec.components.responses = { ...spec.components.responses, TenancyUnavailable: TENANCY_UNAVAILABLE_RESPONSE };
   for (const [path, item] of Object.entries(spec.paths ?? {})) {
     if (!bindsCaller(path)) continue;
     for (const op of Object.values(item ?? {})) {
       if (op && typeof op === "object" && "responses" in op && op.responses) {
+        op.responses["400"] ??= { $ref: "#/components/responses/BadRequest" };
         op.responses["503"] ??= { $ref: "#/components/responses/TenancyUnavailable" };
       }
     }
@@ -264,13 +269,14 @@ const BODY_TOO_LARGE_RESPONSE = {
   content: { "application/problem+json": { schema: { $ref: "#/components/schemas/Problem" } } },
 } as const;
 
-function declareBodyTooLarge(spec: Spec): Spec {
+function declareJsonBodyErrors(spec: Spec): Spec {
   spec.components ??= {};
   spec.components.responses = { ...spec.components.responses, BodyTooLarge: BODY_TOO_LARGE_RESPONSE };
   for (const item of Object.values(spec.paths ?? {})) {
     for (const op of Object.values(item ?? {})) {
       if (!op || typeof op !== "object" || !("requestBody" in op) || !op.requestBody || !("responses" in op) || !op.responses) continue;
       if ("content" in op.requestBody && "application/json" in op.requestBody.content) {
+        op.responses["415"] ??= { $ref: "#/components/responses/UnsupportedMediaType" };
         op.responses["413"] ??= { $ref: "#/components/responses/BodyTooLarge" };
       }
     }
@@ -353,6 +359,7 @@ function injectDeps(
   deps: Deps,
   opts: { deliveryHost: DeliveryHost; bearerVerifier: BearerVerifier | null },
 ): MiddlewareHandler<AppEnv> {
+  const types = restartedTypes(deps);
   return async (c, next) => {
     const user = c.get("user");
     const recording = user ? deps.recordAs(actorOf(user)) : deps;
@@ -369,6 +376,7 @@ function injectDeps(
     c.set("thumbnailQueue", deps.thumbnailQueue);
     c.set("verificationQueue", deps.verificationQueue);
     c.set("backfillQueue", deps.backfillQueue);
+    c.set("restartedTypes", types);
     c.set("integrityBackfills", deps.integrityBackfills);
     c.set("thumbnails", deps.thumbnails);
     c.set("requestLimits", deps.requestLimits);

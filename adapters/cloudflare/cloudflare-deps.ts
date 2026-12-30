@@ -36,6 +36,7 @@ import { parseStorageQuotas } from "../../core/usage/quota";
 import { SqlCompatStore } from "../sql/compat";
 import { SqlBlobRefStore } from "../sql/blob-refs";
 import { DohDnsResolver } from "../doh/dns";
+import { MIN_GRANT_SECRET_LENGTH } from "../../core/container/grant";
 import { CloudflareCustomHostnames } from "./custom-hostnames";
 import { NoopProvisioner, type CustomHostnameProvisioner } from "../../core/site/provisioner";
 import { apexHost } from "../../core/site/middleware";
@@ -224,6 +225,8 @@ export function buildDeps(env: Env, archives: ArchiveCache): Deps {
     containers,
     extractionStuckThresholdMs:
       parseInt(env.EXTRACTION_STUCK_THRESHOLD_SECONDS || "", 10) * 1000 || DEFAULT_STUCK_THRESHOLD_MS,
+    // No container starts with a shorter secret.
+    cleanupScheduled: env.CLEANUP_SCHEDULED === "true" && (env.INTERNAL_API_SECRET ?? "").length >= MIN_GRANT_SECRET_LENGTH,
     limits: {
       subrequestBudget: CLEANUP_SUBREQUEST_BUDGET,
       hashedBytesPerRequest: HASHED_BYTES_PER_REQUEST,
