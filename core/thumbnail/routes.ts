@@ -12,7 +12,7 @@ import { regenerateThumbnails } from "./regenerate";
 
 const responses = (subject: "asset" | "version", notFound: string) => ({
   202: jsonResponse(`Queued. When it is done, \`thumbnails.generatedAt\` on the ${subject === "asset" ? "current version, or on an asset without versions," : subject} is at least \`requestedAt\``, thumbnailRequestResponseSchema),
-  401: jsonError(`The caller is anonymous, and this server takes no anonymous uploads, so no new thumbnails for the ${subject} either`),
+  401: jsonError(`Sign in to request thumbnails for this ${subject} when anonymous uploads are disabled (\`authentication_required\`)`),
   404: jsonError(notFound),
   409: jsonError(`The ${subject}'s source file is missing from storage`),
   422: jsonError(`The ${subject} gets no thumbnails: not a JPEG, PNG, WebP or GIF, an archive, stored compressed, or too large`),

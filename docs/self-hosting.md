@@ -209,9 +209,6 @@ Cloud Run ends a request after an hour. An extraction that reads one archive for
 longer starts again from the last point it saved. For a very large `tar.gz` that is
 the beginning, so it may never finish.
 
-A new `database.digest` or `public_key` replaces the database's machine. Its data is
-on another disk and stays. Serve cannot answer for a minute or two.
-
 The cron runs every minute, and Cloud Run bills each run as a full minute. Change
 `cron_schedule` to run it less often. Extraction and thumbnails then start later.
 
@@ -254,6 +251,35 @@ megapixels, and to 1.2 GB at 24. It makes one at a time. An image that takes lon
 Apart from files, Serve reads at most 2 MiB of a request, and it has to arrive within
 30 seconds.
 
+### The libSQL server
+
+Under many parallel writes, a libSQL server can stop taking writes
+([libsql#2286](https://github.com/tursodatabase/libsql/issues/2286)). Writes then
+hang, while reads and its health path still answer. A restart ends it. The Compose
+file and the cloud modules set `SQLD_CHECKPOINT_INTERVAL_S=10`. The server then
+writes its log back into the database file every 10 seconds instead of after
+commits, which takes away the known trigger. The log then holds everything that was
+written since the last run, so its size has no fixed limit. It reached about 110 MiB
+under many small writes and 712 MiB while we loaded 703 MiB of data. Leave free disk
+for the most that you write in 10 seconds, also when you import a database.
+
+With the timer, the server also rebuilds its database file after a large delete,
+once the file has at least 256 MiB and more than half of it is free. The file then
+shrinks to the data that is left. Writes wait until the rebuild ends: 2 to 3 seconds
+in our tests with 270 MiB left, and longer with more data or a slower disk. Serve
+gives up on a write after 15 seconds. A database that is already in this state is
+rebuilt soon after its first start with the timer.
+
+The rebuild needs free disk for about three times the data that is left. Part of
+that is a temporary copy. `SQLITE_TMPDIR=/var/lib/sqld` puts it, and SQLite's other
+temporary files, on the data disk because `/tmp` is in memory. If the copy does not
+fit, the file keeps its size, and the server logs `vacuum failed` and tries again
+every 10 seconds. Each try can fill the disk and make writes wait, so add disk when
+you see that message.
+
+On a libSQL server that you run yourself, set the same timer, and set
+`SQLITE_TMPDIR` to a folder on its data disk.
+
 ## Move from Cloudflare
 
 Do this before the first start of the new server, because its database has to be
@@ -280,13 +306,56 @@ empty.
 5. Set `SIGNING_SECRET` to the old value, so that password cookies and signed links
    stay valid. Then start Serve.
 
+## Free a released site name
+
+This command supports a Node SQLite file or D1. It cannot connect to a
+running sqld server.
+
+A released subdomain stays with its project indefinitely, even if the project
+is deleted. Leave it alone if the same project will use it again.
+
+**Freeing removes only the reservation.** The current site suffix, naming
+rules and project limits still apply. No project can reclaim a label longer
+than 50 characters, a label made up of 16 or more hexadecimal digits, or
+a reserved name. There is no undo command. The project event log does
+not record this operation.
+
+1. Inspect the full lowercase host, including the port for a local site.
+   The command shows the project ID, the project name or `deleted`, and the
+   release time. It changes nothing.
+
+   ```sh
+   npm run site-names:free -- --sqlite serve.sqlite --name map.sites.example.net
+   ```
+
+2. Check that the project can give up the address. To free it, repeat the
+   command with `--free` and the exact project ID shown in step 1.
+
+   ```sh
+   npm run site-names:free -- --sqlite serve.sqlite --name map.sites.example.net --free --project p1
+   ```
+
+For D1, replace `--sqlite serve.sqlite` with `--d1 <database> --local` or
+`--d1 <database> --remote`. Use `--config <file>` to select the configuration.
+Local D1 also accepts `--persist-to <directory>`.
+
+The command refuses active hosts, custom domains, missing names and mismatched
+projects. It checks the claim and release times again when it deletes the row.
+If the name changed during the command, inspect it again. The host can still answer
+`410` for up to a minute. A new claim clears the cached answer.
+
 ## Backups and updates
 
 - The database and the bucket belong together. Restore the database first. Files
   that it does not name are only wasted space.
 - The AWS and Google Cloud modules take a snapshot of the database's disk every
   6 hours and keep a week of them. They keep deleted files for 30 days. With
-  Docker, back up both volumes yourself.
+  Docker, back up both volumes yourself. Stop the database before you copy its
+  volume, because a copy made while it writes can lack data.
+- On AWS and Google Cloud, a new database image, a new `public_key` or a module
+  update that changes the machine's start-up text replaces the database's machine.
+  Its data is on another disk and stays. Serve cannot answer for a minute or two, and
+  while the old machine stops. Apply such a change at a quiet time.
 - To update, build the new images, those of the jobs included, and start the server. The server applies new migrations
   when it starts. It stops cleanly on SIGTERM.
 - When `DATABASE_AUTH_TOKEN` expires or changes, store the new one and restart.

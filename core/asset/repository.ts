@@ -350,9 +350,7 @@ export interface AtomicWrites {
    * `CleanupPendingStore.remove`.
    *
    * The asset's active site hosts are released (ADR-013 B3) in the same write,
-   * stamped `releasedAt` (default now). Releasing them in a write of their own
-   * first meant a failed row delete left the asset alive with its names
-   * answering 410 and locked in cooldown for 30 days (compliance#258 REL-11).
+   * stamped `releasedAt` (default now). A failed delete must leave the names serving.
    * Returns the released rows so the caller can drop their cache entries and
    * give up certificates once the write has committed.
    */
