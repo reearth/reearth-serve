@@ -21,7 +21,7 @@ A budget in `budgets.ts` goes up only for a written reason, such as a security c
 `perf:budgets:check` also compares three figures with `limits.ts`. They are not recorded in `counts/`, and `perf:budgets:update` does not change them. A failure prints `OVER BUDGET` with the request, the figure, its limit and what to do. A limit goes up only for a written reason. When a change makes a figure clearly smaller, lower its limit.
 
 - **Rows read**, for every request on Workers. A missing index shows here and not in the number of calls. The figure is the same with 1,000 and with 10,000 assets, except where the limit has a comment, so the small fixtures of the check are enough. Tables with few rows in the fixtures, such as webhooks and site hosts, can be scanned without going over.
-- **Processor time**, for the file list of a zip of 20,000 entries and for an upload of 8 MiB, on Workers. Milliseconds differ between machines, so the limit is a multiple of a fixed piece of work (`work.ts`) that runs just before each measurement. It is the processor time of the whole local runtime, with its database and store.
+- **Processor time**, for the file list of a zip of 20,000 entries and for an upload of 8 MiB, on Workers. Milliseconds differ between machines, so the limit is a multiple of a fixed piece of work (`work.ts`) that runs just before each measurement. It is the processor time of the whole local runtime, with its database and store. A ratio over its limit is measured again, up to three times in all, and the check fails only when the smallest is over: a busy machine raises one ratio now and then, a slower request raises each. The limits are about 1.4 times the usual ratio, so a request that takes twice as long fails, and one that grows by less than about 40 percent passes. Building the list of the zip twice fails. Hashing the upload twice passes, because it adds only 5 percent.
 - **Size of the Worker**, from `npm run build`: the server code, the server part of the web UI, and the WebAssembly modules, without compression. This is the "Total Upload" of `wrangler deploy`. Source maps and the files for the browser are not in it. [Cloudflare allows 64 MiB](https://developers.cloudflare.com/workers/platform/limits/#worker-size) and has no limit on the compressed size. The budget is far below that, because a larger Worker starts more slowly.
 
 To see how far the processor time spreads on a machine, run:
@@ -30,7 +30,7 @@ To see how far the processor time spreads on a machine, run:
 npm run perf:cpu -- --runs 20
 ```
 
-The last lines give the median and the range of each request. The limit is safe when the largest ratio stays well below it, and it is useful when twice the smallest ratio is well above it.
+This measures each request 20 times, whether or not a ratio is over its limit. The last lines give the median and the range of each request. The limit is safe when the largest ratio stays below it. It is useful when the smallest ratio of a version with the fault you want to catch is above it.
 
 ### Processor time that is not checked
 

@@ -9,7 +9,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { BUDGETS, DIRECTORY_CALLS, type Budget, type RequestType } from "./budgets";
 import { casesOf, type Case } from "./cases";
-import { rowsAllowed } from "./limits";
+import { ROWS_OF_CASE, rowsAllowed } from "./limits";
 import { summarize, type Operation, type Summary } from "./recorder";
 import { startServer, type Reply, type Runtime, type Server, type Taken } from "./server";
 import { buildWorld } from "./world";
@@ -58,7 +58,10 @@ try {
 
 async function main(server: Server): Promise<void> {
   const world = await buildWorld(server, { large: !(values.small || recording), entries: values.entries ? Number(values.entries) : undefined });
-  const cases = casesOf(server, world).filter((c) => (values.memory || !c.heavy) && (!values.directory || SIGNED_IN.has(c.type)) && (!values.only || values.only.split("|").some((text) => c.name.includes(text))));
+  const all = casesOf(server, world);
+  const unknown = Object.keys(ROWS_OF_CASE).filter((name) => !all.some((c) => c.name === name));
+  if (values.check && unknown.length > 0) throw new Error(`no case ${unknown.join(", ")}, which has a limit in limits.ts`);
+  const cases = all.filter((c) => (values.memory || !c.heavy) && (!values.directory || SIGNED_IN.has(c.type)) && (!values.only || values.only.split("|").some((text) => c.name.includes(text))));
   if (cases.length === 0) throw new Error(`no case matches ${values.only}`);
   const results: Result[] = [];
   for (const c of cases) {
@@ -127,7 +130,6 @@ function report(results: Result[]): void {
   console.table(rows);
 }
 
-/** Only D1 reports the rows it read. */
 function checkRows(results: Result[]): void {
   if (!results.some((r) => r.counts.rowsRead > 0)) throw new Error("the database no longer reports the rows it read");
   for (const { name, type, counts: { rowsRead }, operations } of results) {

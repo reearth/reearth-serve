@@ -3,7 +3,8 @@
  *
  *   npm run perf:cpu -- [--runs N]
  *
- * More than one run shows how far the ratios spread on this machine.
+ * A ratio over its limit is measured again, because a busy machine raises one now and then and a slower request raises each.
+ * Only the smallest counts. With `--runs` every case is measured N times, which shows how far the ratios spread on this machine.
  */
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -13,7 +14,8 @@ import { CPU } from "./limits";
 import { startServer, type Ask, type Server } from "./server";
 import { buildWorld } from "./world";
 
-const { values } = parseArgs({ options: { runs: { type: "string", default: "1" } } });
+const { values } = parseArgs({ options: { runs: { type: "string" } } });
+const MOST_RUNS = 3;
 const ROUNDS = 5;
 /** The clock of a process counts in steps of 10 ms, so each measurement repeats its work to some 200 ms. */
 const WORK_REPEATS = 15;
@@ -21,29 +23,31 @@ const WORK_REPEATS = 15;
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[xs.length >> 1];
 
 const ratios = new Map<string, number[]>();
-for (let run = 0; run < Number(values.runs); run++) {
+const smallest = (name: string) => Math.min(...ratios.get(name)!);
+let names = Object.keys(CPU);
+for (let run = 0; run < Number(values.runs ?? MOST_RUNS) && names.length > 0; run++) {
   const server = await startServer("workers");
   try {
     const cpuMs = clockOf(workerdOf(process.pid));
     const cases = casesOf(server, await buildWorld(server, { large: false }));
-    for (const [name, { repeats }] of Object.entries(CPU)) {
+    for (const name of names) {
       const c = cases.find((c) => c.name === name);
       if (!c) throw new Error(`no case ${name}, which has a limit in limits.ts`);
-      const { ratio, work, request } = await ratioOf(server, c, repeats, cpuMs);
+      const { ratio, work, request } = await ratioOf(server, c, CPU[name].repeats, cpuMs);
       ratios.set(name, [...(ratios.get(name) ?? []), ratio]);
       console.log(`${name}: ${ratio.toFixed(2)} times the fixed work, limit ${CPU[name].limit} (${request.toFixed(1)} ms and ${work.toFixed(1)} ms of processor time here)`);
     }
   } finally {
     await server.stop();
   }
+  if (!values.runs) names = names.filter((name) => smallest(name) > CPU[name].limit);
 }
 
 for (const [name, all] of ratios) {
   const { limit } = CPU[name];
-  if (all.length > 1) console.log(`${name}: ${all.length} runs, median ${median(all).toFixed(2)}, ${Math.min(...all).toFixed(2)} to ${Math.max(...all).toFixed(2)}, limit ${limit}`);
-  const over = all.filter((ratio) => ratio > limit);
-  if (over.length === 0) continue;
-  console.error(`OVER BUDGET: ${name}, processor time ${Math.max(...over).toFixed(2)} > ${limit} times the fixed work, in ${over.length} of ${all.length} runs. Find the function with: npm run perf:profile -- --runtime workers --small --requests 20 --only "${name}"\nRaise the limit in scripts/perf/budgets/limits.ts only for a written reason.`);
+  if (all.length > 1) console.log(`${name}: ${all.length} runs, median ${median(all).toFixed(2)}, ${smallest(name).toFixed(2)} to ${Math.max(...all).toFixed(2)}, limit ${limit}`);
+  if (smallest(name) <= limit) continue;
+  console.error(`OVER BUDGET: ${name}, processor time ${smallest(name).toFixed(2)} > ${limit} times the fixed work, the smallest of ${all.length}. Find the function with: npm run perf:profile -- --runtime workers --small --requests 20 --only "${name}"\nRaise the limit in scripts/perf/budgets/limits.ts only for a written reason.`);
   process.exitCode = 1;
 }
 

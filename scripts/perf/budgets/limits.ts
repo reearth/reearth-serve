@@ -2,8 +2,9 @@
 import type { RequestType } from "./budgets";
 
 /**
- * The most rows the database may read for a request. The check has some 2,000 assets, 200 versions and 100 events, so a scan of
- * one of those is over the limit. Of projects and members it has about 35, so the limits of their lists are close to what they read.
+ * The most rows the database may read for a request. The check has some 2,000 assets, and a scan of them is over every limit here.
+ * A scan of its 200 versions or 100 events is over the limits up to 45, but not over that of a list of the API. Of projects and
+ * members it has about 35, so the limits of their lists are close to what they read.
  */
 const ROWS = {
   "health": 0,
@@ -16,7 +17,7 @@ const ROWS = {
 } satisfies Record<RequestType, number>;
 
 /** Requests that read more than the others of their type. */
-const ROWS_OF_CASE: Record<string, number> = {
+export const ROWS_OF_CASE: Record<string, number> = {
   // Five for each workspace.
   "GET me, 30 workspaces": 200,
   "list projects": 30,
@@ -37,9 +38,13 @@ export const WORKER_KIB = 5_520;
 
 /**
  * The most processor time of the Worker, as a multiple of the fixed work in `work.ts`, by the name of the case. Each limit is
- * about 1.4 times the ratio measured when it was set, which twice the work exceeds. When a change makes a request cheaper, lower its limit.
+ * about 1.4 times the ratio measured when it was set, and a request fails only when three measurements are over it. So twice the
+ * whole work fails, and a part that grows the request by less than about 40 percent does not. When a change makes a request
+ * cheaper, lower its limit.
  */
 export const CPU: Record<string, { limit: number; repeats: number }> = {
-  "file list, zip of many, cold": { limit: 2.8, repeats: 10 },
-  "upload 8 MiB, project": { limit: 13.5, repeats: 3 },
+  // Building the list twice gives 2.65 or more.
+  "file list, zip of many, cold": { limit: 2.4, repeats: 10 },
+  // Hashing the bytes twice adds only 5 percent, so that passes.
+  "upload 8 MiB, project": { limit: 9, repeats: 3 },
 };

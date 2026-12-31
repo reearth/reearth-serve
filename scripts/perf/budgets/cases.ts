@@ -20,7 +20,7 @@ export interface Case {
   /** Runs before each request and is not measured. */
   prepare?: () => Promise<Ask>;
   ask?: Ask;
-  /** Moves too many bytes to run except when memory is measured. */
+  /** Moves too many bytes to run with the others. Runs with `--memory`, or when `cpu.ts` or `profile.ts` names it. */
   heavy?: true;
   /** Start without the archives held in memory, or without anything a new process or isolate lacks. */
   cold?: "archives" | "process";
