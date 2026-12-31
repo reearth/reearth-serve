@@ -210,22 +210,7 @@ CI runs on push/PR to `main`:
 - Go lint + tests for containers
 - SQL and blob tests (`npm run test:libsql`) and the end-to-end tests of the Node runtime (`bash scripts/test-libsql.sh -- npm run test:e2e:node`) against a libSQL server in Docker
 - Migration checks (`npm run db:check`)
-
-To compare the API locally, install oasdiff 1.46.0 and run both checks from the repository root after `npm run openapi:update`.
-
-```sh
-git fetch --no-tags origin main
-base=$(mktemp)
-git show FETCH_HEAD:docs/openapi.json > "$base"
-oasdiff breaking "$base" docs/openapi.json
-node --experimental-strip-types scripts/openapi-changes.ts "$base" docs/openapi.json
-rm "$base"
-```
-
-An oasdiff exit code of 1 indicates findings. The OpenAPI job reports possible breaking changes in the run summary and runs independently of the required `CI` job.
-
-The report can miss a removed `anyOf` alternative, a schema replaced by a plain object, or a narrower range of response values.
-Check the diff for these changes and for changes to server addresses or the meaning of a field, even when the report finds nothing.
+- API breaks (`docs/openapi.json` compared with `main`), see [API breaks](#api-breaks)
 
 Deployment is triggered on push to `main`, once the `CI` job passes, via `scripts/deploy.sh`:
 1. `deploy.sh build` builds the code. This step does not get `CLOUDFLARE_API_TOKEN`
@@ -241,6 +226,38 @@ Before the migrations, `scripts/deploy-order.ts` compares the commit with the on
 | Cannot be read, or `main` cannot be fetched | Changes nothing and fails. Run the job again |
 
 A run uses the scripts of its own commit, so do not rerun a run on `main` from before this check: it still deploys its old commit. To return to an older version, revert on `main`: the revert is the newest commit. `npm run deploy` by hand records its commit too, without any uncommitted changes, but is not checked.
+
+### API Breaks
+
+CI stops a pull request that breaks clients of the API. To break the API on purpose, add a file to [`docs/api-breaks/`](docs/api-breaks/README.md) that says so. A push to `main` only reports breaks, but it fails, and does not deploy, when the comparison itself fails.
+
+CI merges the pull request into `main` and compares the result with that `main`. A stacked pull request also shows the breaks of the ones below it that are not on `main` yet, together with the files that accept them. A change of its base branch starts no new CI run, so after the pull request below it is merged, change the base to `main`, then merge `main` into the branch and push. Otherwise every check still shows its old result.
+
+A local run compares your branch with the commit where it left `main`, so merge `main` first to get the result of CI. Install Node 22 or later, jq and [oasdiff 1.46.0](https://github.com/oasdiff/oasdiff/releases/tag/v1.46.0), run `npm run openapi:update`, commit, and run this from the repository root:
+
+```sh
+git fetch --no-tags origin main
+base=$(git merge-base HEAD refs/remotes/origin/main)
+findings=$(mktemp)
+bash scripts/openapi-findings.sh "$base" > "$findings"
+node --experimental-strip-types scripts/openapi-breaks.ts check "$findings" "$base"
+```
+
+No output means that the check passes. If it stops at a break that you want, and neither your branch nor one below it has a file yet, write one:
+
+```sh
+node --experimental-strip-types scripts/openapi-breaks.ts draft "$findings" > docs/api-breaks/short-name.md
+```
+
+Replace the two comments in the file with words, commit it, and run the check again. After another break in the same branch, do not write the file again. Add the lines that the check prints to its findings.
+
+The check can miss:
+
+- a removed `anyOf` alternative, a schema replaced by a plain object, or a narrower range of response values
+- server addresses, the meaning of a field, and any behavior that the document does not describe, such as refusing input that was ignored before
+- everything, when the pull request changes the check: its job in `ci.yml`, `scripts/openapi-*`, `.oasdiff.*` or `oasdiff-levels.txt`
+
+Look for these in the review, even when the check passes.
 
 ### Container rollouts
 
