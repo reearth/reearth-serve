@@ -259,6 +259,20 @@ The check can miss:
 
 Look for these in the review, even when the check passes.
 
+### Container rollouts
+
+A full CI deploy records its commit, UTC start time and application names in `CONTAINER_ROLLOUTS`. CI keeps the containers and carries the record forward only when all these checks pass.
+
+- Production runs one Worker version at a known commit of `main`. The recorded deploy began less than seven days ago at this commit or an ancestor.
+- The applications, container sources, Wrangler configuration, lockfile, `.dockerignore`, `.gitattributes` and deploy scripts still match.
+- Each application has exactly one rollout since that start time. It began within 30 minutes and completed. CI reads fresh history before it skips replacement.
+
+The next deploy after seven days rebuilds the images for updates to packages installed during the build. Changing a pinned base image digest in a Dockerfile triggers replacement on the next deploy. To force replacement, run `npm run deploy` from current `main`. A manual deploy records `manual` instead of the commit, so CI requests replacement again next time.
+
+The Worker is already live during the wait. The job checks every application while any rollout is unfinished, for up to 20 minutes. Once none is pending, the job warns if a rollout is still missing after two minutes, or at once if access is denied. This can happen when an image needs no change.
+
+A reverted, replaced or second rollout fails the job immediately. An unfinished rollout fails the job at the 20-minute limit, even if it disappears. Check each application in Cloudflare Containers, fix the cause and rerun the deploy job for current `main`.
+
 ### GitHub Secrets
 
 | Secret | Description |
