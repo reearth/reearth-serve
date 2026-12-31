@@ -13,7 +13,7 @@ import { UploadUnderVerificationError } from "../integrity";
 import { newVersionVerificationJob, versionVerificationMessage, type VersionVerificationMessage } from "../version-verification";
 import { closeUpload, endUpload, openUpload } from "./end-upload";
 import { finaliseArchive } from "./finalise-archive";
-import { earlierRefusal, inspectUpload, rememberRefusal, uploadedObject } from "./session-object";
+import { dropCompletedSession, earlierRefusal, inspectUpload, rememberRefusal, uploadedObject } from "./session-object";
 import { versionRoot, versionStorageKey } from "./shared";
 import { enqueueVersionWork, versionRows, versionUploadResult, type UploadVersionResult } from "./version-row";
 
@@ -41,6 +41,8 @@ export interface CompleteVersionUploadDeps {
   /** `BLOB_STORAGE_ENABLED`. Off: no adoption, and no hash that a job would have to confirm. */
   blobStorage: boolean;
   storageUsage: Pick<StorageUsageStore, "admit">;
+  /** Takes the removal of the completed session. Without it, the answer waits. */
+  afterAnswer?: (work: Promise<void>) => void;
 }
 
 /**
@@ -68,7 +70,7 @@ export async function completeVersionUpload(
 
   const existing = await alreadyWritten();
   if (existing) {
-    await sessions.delete(session.id);
+    await dropCompletedSession(deps, session.id);
     return answer(existing);
   }
   const refused = earlierRefusal(session);
@@ -85,7 +87,7 @@ export async function completeVersionUpload(
     const reserved = (await blobRefs.find(key))?.state === "uploading";
     const written = await alreadyWritten();
     if (written) {
-      await sessions.delete(session.id);
+      await dropCompletedSession(deps, session.id);
       return answer(written);
     }
     if (!(e instanceof AssetGone) && reserved) throw e;
@@ -107,7 +109,7 @@ export async function completeVersionUpload(
     const closed = await closeUpload(deps, openUpload(session));
     const faster = await alreadyWritten();
     if (faster) {
-      await sessions.delete(session.id);
+      await dropCompletedSession(deps, session.id);
       return answer(faster);
     }
     if (closed) await rememberRefusal(sessions, session, refusal);
@@ -168,7 +170,7 @@ export async function completeVersionUpload(
       console.error("Failed to enqueue integrity verification:", e);
     }
   }
-  await sessions.delete(session.id);
+  await dropCompletedSession(deps, session.id);
   return answer(committed, true);
 }
 
