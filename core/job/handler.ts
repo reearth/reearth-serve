@@ -103,7 +103,7 @@ jobRoutes.post("/:id/retry",
     responses: {
       200: jsonResponse("Job restarted", jobResponseSchema),
       404: jsonError("Job not found"),
-      409: jsonError("Job already completed, nothing left to run, or the job changed meanwhile"),
+      409: jsonError("Unsupported job type, job already completed, nothing left to run, or the job changed meanwhile"),
       429: tooManyStartsSpec("job"),
     },
   }),
@@ -114,6 +114,9 @@ jobRoutes.post("/:id/retry",
     const access = await authorizeJob(accessCtx(c), await jobs.find(id), "retry_job");
     if (!access.ok) return deniedResponse(c, access, { notFound: "job_not_found" });
     const job = access.value;
+    if (job.type !== "archive-extraction" && job.type !== VERIFICATION_JOB_TYPE && job.type !== BACKFILL_JOB_TYPE) {
+      return problem(c, "nothing_to_run", "This server does not run jobs of this type.");
+    }
     if (job.status === "completed") {
       return problem(c, "job_completed", "Job already completed");
     }

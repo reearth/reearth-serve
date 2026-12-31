@@ -80,15 +80,15 @@ export const contentEncodingHeaderParam: ParameterSpec = {
   in: "header",
   required: false,
   schema: schemaRef(contentEncodingHeaderSchema),
-  description: "Only `gzip` is supported. Omit this header for uncompressed bytes. Clients must not send other values.",
+  description: "Encoding of the bytes sent, in upper or lower case. `gzip` requires gzip data. `identity`, an empty value or no header means that the bytes have no content encoding. Any other value, including a list, answers 415.",
 };
 
 export const originalSizeHeaderParam: ParameterSpec = {
   name: "X-Original-Size",
   in: "header",
   required: false,
-  schema: { type: "integer", format: "int64", maximum: Number.MAX_SAFE_INTEGER },
-  description: "Original uncompressed size (when Content-Encoding: gzip). Without it, or when gzip cannot hold that much in the uploaded bytes, a Range request for the file is answered with the whole file",
+  schema: { type: "integer", format: "int64", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+  description: "Original uncompressed size, written only with digits. It is used only with Content-Encoding: gzip but always checked. An empty value counts as no header. Any other value answers 400. Without it, or when gzip cannot hold that much in the uploaded bytes, a Range request for the file is answered with the whole file",
 };
 
 export const skipExtractionHeaderParam: ParameterSpec = {
@@ -124,6 +124,8 @@ export const startedSessionHeaders = {
 export const uploadCapacityDescription =
   "The server has insufficient storage space (`storage_capacity_exceeded`), or the upload exceeds a project, workspace or anonymous storage quota (`storage_quota_exceeded`).";
 
+export const unsupportedContentEncodingDescription = "Content-Encoding is neither `gzip` nor `identity` (`unsupported_media_type`)";
+
 // --- Shared parameters and responses ---
 //
 // Generated clients get one type per shared parameter / response instead of a
@@ -138,6 +140,7 @@ export const uploadCapacityDescription =
 const sharedErrorResponses = {
   BadRequest: "Bad request",
   UnsupportedMediaType: "The request body must be JSON (`unsupported_media_type`)",
+  UnsupportedContentEncoding: unsupportedContentEncodingDescription,
   Unauthorized: "Authentication required",
   UploadUnauthorized: "Anonymous upload disabled, or invalid token / session ID",
   Forbidden: "Forbidden",

@@ -2,8 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 
 /**
- * Tells scripts/deploy.sh whether this commit may be deployed. Prints "deploy",
- * or "skip" when production runs a newer commit of main. Fails when it cannot
+ * Skip the deploy when production runs a newer commit of main. Fail when we cannot
  * find out, and nothing is deployed then.
  *
  * Each deploy stores its commit as a variable of the Worker. Unlike the tag of
@@ -19,13 +18,13 @@ function git(...args: string[]): string {
   return execFileSync("git", args, { encoding: "utf8" }).trim();
 }
 
-function gitTest(...args: string[]): boolean {
+export function gitTest(...args: string[]): boolean {
   const { status, stderr } = spawnSync("git", args, { encoding: "utf8" });
   if (status === 0 || status === 1) return status === 0;
   throw new Error(`git ${args[0]} failed: ${stderr}`);
 }
 
-const isAncestor = (a: string, b: string) => gitTest("merge-base", "--is-ancestor", a, b);
+export const isAncestor = (a: string, b: string) => gitTest("merge-base", "--is-ancestor", a, b);
 
 /** Where the deployed commit stands on main, seen from `own`. */
 function relationOf(deployed: string | null, own: string): Relation {
@@ -57,29 +56,33 @@ type Deployment = { versions: { version_id: string }[] };
 type Version = { resources: { bindings: { type: string; name: string; text?: string }[] } };
 
 /** The commit of each version that production runs: more than one while traffic is split. */
-function deployedCommits(): (string | null)[] {
+function deployedVersions() {
   const deployment = wranglerJson("deployments", "status") as Deployment | null;
   if (!deployment) return [];
   return deployment.versions.map(({ version_id }) => {
     const version = wranglerJson("versions", "view", version_id) as Version;
-    const record = version.resources.bindings.find((b) => b.type === "plain_text" && b.name === RECORD)?.text;
-    return record && /^[0-9a-f]{40}$/.test(record) ? record : null;
+    const variable = (name: string) => version.resources.bindings.find((b) => b.type === "plain_text" && b.name === name)?.text;
+    const record = variable(RECORD);
+    return {
+      commit: typeof record === "string" && /^[0-9a-f]{40}$/.test(record) ? record : null,
+      containers: variable("CONTAINER_ROLLOUTS"),
+    };
   });
 }
 
-function report(level: "notice" | "warning" | "error", text: string): void {
+export function report(level: "notice" | "warning" | "error", text: string): void {
   console.error(process.env.GITHUB_ACTIONS ? `::${level}::${text}` : text);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
 }
 
-function decide(): "deploy" | "skip" {
+export function checkOrder() {
   // Without the history every deployed commit would look unknown.
   if (git("rev-parse", "--is-shallow-repository") === "true") throw new Error("the checkout has no history");
   // In a run of a push, actions/checkout sets origin/main to the commit of the
   // run, so a newer deployed commit would look as if it were not on main.
   git("fetch", "--quiet", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main");
   const own = git("rev-parse", "HEAD");
-  const deployed = deployedCommits().map((commit) => ({ commit, relation: relationOf(commit, own) }));
+  const deployed = deployedVersions().map(({ commit, containers }) => ({ commit, containers, relation: relationOf(commit, own) }));
 
   const newer = deployed.find(({ relation }) => relation === "newer");
   if (newer) {
@@ -88,14 +91,7 @@ function decide(): "deploy" | "skip" {
   }
   if (deployed.length === 0 || deployed.some(({ relation }) => relation === "unknown")) {
     report("warning", `Production does not say which commit of main it runs. Deploying ${own}.`);
+    return { containers: undefined };
   }
-  return "deploy";
-}
-
-try {
-  console.log(decide());
-} catch (error) {
-  console.error(error);
-  report("error", "Not deployed: could not compare this commit with the one production runs. Nothing was changed. Run this job again.");
-  process.exitCode = 1;
+  return { containers: deployed.length === 1 ? deployed[0].containers : undefined };
 }

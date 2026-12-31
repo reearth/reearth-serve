@@ -56,6 +56,8 @@ For direct uploads of assets and versions, percent-encode the UTF-8 filename onc
 
 **Breaking change.** Update the server first and all direct upload clients the same day. Raw non-ASCII names and malformed escapes return 400. An old client that sends `a%20b.txt` gets `a b.txt`.
 
+**Breaking change.** Direct uploads accept only `gzip` or `identity` in `Content-Encoding`, in upper or lower case. Any other value, including a list, returns `415 unsupported_media_type`. Send a file that has another encoding uncompressed or as gzip. A body labelled `GZIP` must now be gzip data. `identity` means the same as no header. `X-Original-Size` must contain only digits and be at most 9007199254740991. Any other value returns `400 invalid_request`. You can leave out both headers or send them empty.
+
 Named URLs reject filenames containing the literal text `%2F`, so `file cp` and `file sync` cannot fetch them. Only single files can use `/files/{id}` instead.
 
 When calling with `Authorization: Bearer <jwt>`, add
@@ -315,7 +317,7 @@ For an asset's `expiresAt`, send `null` for never or a positive whole number of 
 | `DELETE` | `/api/v1/assets/:id/hosts/:hostname` | Release a host. The project keeps its subdomains (410). Verified custom domains are held for 30 days. Unverified domains are free at once (404) |
 | `GET` | `/api/v1/jobs` | List jobs (`?limit=20`) |
 | `GET` | `/api/v1/jobs/:id` | Get job status and progress |
-| `POST` | `/api/v1/jobs/:id/retry` | Retry a failed job, at most three times an hour together with `/extract`. `409` when it is completed, nothing is left to run or it changed meanwhile, `429` with `Retry-After` past the limit |
+| `POST` | `/api/v1/jobs/:id/retry` | Retry a failed job, at most three times an hour together with `/extract`. `409` when it is completed, nothing is left to run, it changed meanwhile or this server does not run its type, `429` with `Retry-After` past the limit |
 | `GET` | `/api/v1/me` | Get current user info + every workspace the user belongs to |
 | `GET` | `/api/v1/projects` | List projects you created that have no workspace or are in a workspace you still belong to. With `?workspaceId=`, list all projects in that workspace. Service clients must send `workspaceId` or they get an empty list. |
 | `POST` | `/api/v1/projects` | Create project |

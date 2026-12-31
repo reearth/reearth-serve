@@ -101,7 +101,7 @@ export const jobStatusSchema = z.enum(["pending", "running", "completed", "faile
 // Upload request headers (`Content-Encoding`, `X-Skip-Extraction`). Named so
 // the header parameters of both direct-upload routes share one type
 // (oapi-codegen only reuses a parameter's type when its schema is a $ref).
-export const contentEncodingHeaderSchema = enumComponent("ContentEncoding", z.enum(["gzip"]));
+export const contentEncodingHeaderSchema = enumComponent("ContentEncoding", z.enum(["gzip", "identity"]));
 export const skipExtractionHeaderSchema = enumComponent("XSkipExtraction", z.enum(["true"]));
 /**
  * The encoding a client states it will upload in an upload session
