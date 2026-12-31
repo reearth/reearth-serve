@@ -3,6 +3,7 @@ import runtime, * as instrumented from "../../../runtime/cloudflare/index";
 import { resetJWKSCache } from "../../../core/auth/jwks";
 import type { SqlStatement } from "../../../core/sql/port";
 import { kindOfFetch, missed, record, recorded, taken, type Operation } from "./recorder";
+import { work } from "./work";
 
 export { ArchiveExtractorContainer, ThumbnailContainer } from "../../../runtime/cloudflare/index";
 
@@ -79,6 +80,7 @@ const controls: Record<string, (request: Request, env: Env, url: URL) => Promise
   async reset() {},
   async take() { return { operations: await taken() }; },
   async missed() { return missed(); },
+  async work() { return work(); },
   async cold(_request, _env, url) {
     resetArchives();
     if (url.searchParams.has("process")) resetJWKSCache();

@@ -9,6 +9,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { BUDGETS, DIRECTORY_CALLS, type Budget, type RequestType } from "./budgets";
 import { casesOf, type Case } from "./cases";
+import { rowsAllowed } from "./limits";
 import { summarize, type Operation, type Summary } from "./recorder";
 import { startServer, type Reply, type Runtime, type Server, type Taken } from "./server";
 import { buildWorld } from "./world";
@@ -83,6 +84,7 @@ async function main(server: Server): Promise<void> {
   const missed = await server.control<string[]>("missed");
   if (missed.length > 0) throw new Error(`began after their request was counted:\n${missed.join("\n")}`);
   if (recording) await compare(results);
+  if (values.check && runtime === "workers") checkRows(results);
 }
 
 async function once(server: Server, c: Case, query: string): Promise<{ taken: Taken; reply: Reply }> {
@@ -123,6 +125,18 @@ function report(results: Result[]): void {
     over: overOf(r, results),
   }));
   console.table(rows);
+}
+
+/** Only D1 reports the rows it read. */
+function checkRows(results: Result[]): void {
+  if (!results.some((r) => r.counts.rowsRead > 0)) throw new Error("the database no longer reports the rows it read");
+  for (const { name, type, counts: { rowsRead }, operations } of results) {
+    const allowed = rowsAllowed(name, type);
+    if (rowsRead <= allowed) continue;
+    const [most] = operations.flatMap((op) => op.statements ?? []).sort((a, b) => (b.rowsRead ?? 0) - (a.rowsRead ?? 0));
+    console.error(`OVER BUDGET: ${name} (${type}), rows read ${rowsRead} > ${allowed}. ${most.rowsRead} of them by: ${most.sql.replace(/\s+/g, " ").trim()}\nAn index is probably missing or not used. Raise the limit in scripts/perf/budgets/limits.ts only for a written reason.`);
+    process.exitCode = 1;
+  }
 }
 
 /** How far each count is over its budget, by the text that names it. */

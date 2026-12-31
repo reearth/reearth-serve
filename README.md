@@ -856,4 +856,13 @@ See [ROADMAP.md](./ROADMAP.md) for the full development roadmap.
 
 The end-to-end tests, also those with an external directory, compare each `/api/v1` and `/files` answer they receive with the OpenAPI document of the running server. A status, media type, field or value the document does not name fails the test, so change the answer or its `describeRoute`.
 
+CI also stops a change that makes a request ask for more than its budget:
+
+```bash
+npm run perf:budgets:check   # compares calls, rows read, processor time and the size of the Worker with their budgets
+npm run perf:budgets:update  # records the calls of each request again, after a change that is meant
+```
+
+Both run on your machine and need no credentials. See [Request budgets](./scripts/perf/budgets/README.md) for what is measured and what to do when the check fails.
+
 See [CONTRIBUTING.md](./CONTRIBUTING.md) for development setup, scripts, deployment, testing, and database migrations.

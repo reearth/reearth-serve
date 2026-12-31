@@ -32,6 +32,8 @@
     "perf:budgets": "tsx scripts/perf/budgets/run.ts",
     "perf:budgets:check": "bash scripts/perf/budgets/every.sh --check",
     "perf:budgets:update": "bash scripts/perf/budgets/every.sh --update",
+    "perf:size": "tsx scripts/perf/budgets/size.ts",
+    "perf:cpu": "tsx scripts/perf/budgets/cpu.ts",
     "perf:profile": "tsx scripts/perf/budgets/profile.ts",
     "db:hash": "bash scripts/atlas.sh migrate hash --env d1 && bash scripts/atlas.sh migrate hash --env node",
     "db:check": "bash scripts/db-check.sh",

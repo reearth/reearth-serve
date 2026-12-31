@@ -139,6 +139,7 @@ export function casesOf(server: Server, w: World): Case[] {
   cases.push(
     { name: "upload 1 KiB, project", type: "upload", prepare: async () => send("u.bin", fresh(1024), project), status: 201, check: holds('"id":"') },
     { name: "upload 1 MiB, project", type: "upload", prepare: async () => send("u.bin", fresh(MIB), project), status: 201, check: holds('"id":"') },
+    { name: "upload 8 MiB, project", type: "upload", heavy: true, prepare: async () => send("u.bin", fresh(8 * MIB), project), status: 201, check: holds('"id":"') },
     { name: "upload 64 MiB, project", type: "upload", heavy: true, prepare: async () => send("u.bin", fresh(64 * MIB), project), status: 201, check: holds('"id":"') },
     { name: "upload 1 KiB, declared hash", type: "upload", prepare: async () => { const b = fresh(1024); return send("u.bin", b, { ...project, "X-Content-SHA256": sha256(b) }); }, status: 201, check: holds('"id":"') },
     { name: "upload 1 KiB, new session", type: "upload-new-session", prepare: async () => send("u.bin", fresh(1024), {}), status: 201, check: holds('"id":"') },
