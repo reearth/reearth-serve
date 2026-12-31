@@ -1,8 +1,11 @@
-/** `R2FileStorage.put` in the Workers runtime: Node has no `DigestStream`, no `FixedLengthStream` and no `readAtLeast`. */
+/**
+ * `R2FileStorage` in the Workers runtime: Node has no `DigestStream`, no
+ * `FixedLengthStream` and no `readAtLeast`, and R2's errors are the binding's.
+ */
 import { createHash, randomBytes } from "node:crypto";
 import { build } from "esbuild";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
-import { afterAll, beforeAll, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
 const WORKER = `
 import { R2FileStorage } from "./storage";
@@ -12,6 +15,15 @@ addEventListener("unhandledrejection", (event) => unhandled.push(String(event.re
 
 export default {
   async fetch(request, { BUCKET }) {
+    if (request.method === "GET") {
+      const { key, range } = JSON.parse(request.headers.get("x-case"));
+      try {
+        const file = await new R2FileStorage(BUCKET).get(key, range);
+        return Response.json(file && { ...file, body: await new Response(file.body).text() });
+      } catch (e) {
+        return Response.json({ error: e.message });
+      }
+    }
     const { size, chunk, source, end, store, locked, options } = JSON.parse(request.headers.get("x-case"));
     const bytes = new Uint8Array(await request.arrayBuffer());
     let given = 0, taken = 0, ahead = 0, pieces = 0, cancelled = false;
@@ -145,4 +157,34 @@ test("a slow store holds the body back", async () => {
   const { ahead, stored } = await put(bytes, { store: "slowly" });
   expect(stored).toBe(sha256(bytes));
   expect(ahead).toBeLessThan(3 * PIECE);
+});
+
+describe("a range of an object", () => {
+  const read = async (key: string, offset: number, length: number) =>
+    (await worker.dispatchFetch("http://storage/", { headers: { "x-case": JSON.stringify({ key, range: { offset, length } }) } })).json();
+
+  beforeAll(async () => {
+    const bucket = await worker.getR2Bucket("BUCKET");
+    await bucket.put("ten", "0123456789", { httpMetadata: { contentType: "text/plain" }, customMetadata: { "original-size": "5000" } });
+    await bucket.put("empty", "");
+  });
+
+  test.each([
+    { name: "inside it", offset: 3, length: 4, body: "3456" },
+    { name: "that ends past its end", offset: 8, length: 100, body: "89" },
+    { name: "that is open ended", offset: 8, length: Number.MAX_SAFE_INTEGER, body: "89" },
+    { name: "of no bytes", offset: 4, length: 0, body: "" },
+  ])("$name has those bytes and the full size", async ({ offset, length, body }) => {
+    expect(await read("ten", offset, length)).toMatchObject({
+      body, size: 10, contentType: "text/plain", originalSize: 5000, etag: expect.stringMatching(/^".+"$/), range: { offset, length: body.length, totalSize: 10 },
+    });
+  });
+
+  test.each([["ten", 10, 10], ["ten", 11, 10], ["empty", 0, 0], ["empty", 1, 0]])("of %s that starts at %i has no bytes and the full size", async (key, offset, size) => {
+    expect(await read(key, offset, 5)).toMatchObject({ body: "", size, range: { offset: size, length: 0, totalSize: size } });
+  });
+
+  test("whose key is missing is null", async () => {
+    expect(await read("missing", 0, 5)).toBeNull();
+  });
 });

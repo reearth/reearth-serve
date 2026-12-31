@@ -142,11 +142,18 @@ export class R2FileStorage implements FileStorage {
       ? { range: { offset: range.offset, length: range.length } }
       : {};
 
-    const obj = await this.bucket.get(key, options);
+    const obj = await this.bucket.get(key, options).catch(async (e: unknown) => {
+      // R2 throws for a range without a byte of the object in it. The text of
+      // that error is not the same everywhere, so the size decides.
+      if (!range) throw e;
+      const found = await this.bucket.head(key).catch(() => { throw e; });
+      if (!found || range.length === 0 || range.offset >= found.size) return found;
+      throw e;
+    });
     if (!obj) return null;
 
     const result: StoredFile = {
-      body: obj.body,
+      body: "body" in obj ? obj.body : new Blob([]).stream(),
       size: obj.size,
       contentType: obj.httpMetadata?.contentType ?? "application/octet-stream",
       contentEncoding: obj.httpMetadata?.contentEncoding,
@@ -155,9 +162,10 @@ export class R2FileStorage implements FileStorage {
     };
 
     if (range) {
+      const offset = Math.min(range.offset, obj.size);
       result.range = {
-        offset: range.offset,
-        length: range.length,
+        offset,
+        length: Math.min(range.length, obj.size - offset),
         totalSize: obj.size,
       };
     }

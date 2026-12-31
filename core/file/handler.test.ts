@@ -532,7 +532,7 @@ describe("X-Content-SHA256 (ADR-017 §2)", () => {
     });
 
     test("a Range whose second read finds other bytes is refused, and sends no hash", async () => {
-      const f = await upload({});
+      const f = await upload({ size: 1 });
       const get = f.storage.get.bind(f.storage);
       vi.spyOn(f.storage, "get").mockImplementation(async (key, range) => {
         if (range?.length === 2) await f.replace();

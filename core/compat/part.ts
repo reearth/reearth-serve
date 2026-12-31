@@ -12,10 +12,10 @@ const NO_RANGE: Refused = { refused: 501, error: "A range of this object cannot 
 
 /**
  * The object's own bytes, or one range within them, as its info describes
- * them. A stored object is read again at the range; an archive entry has no
- * such read and takes the range as it is opened. A deflated entry is opened
- * wrapped as gzip, which its info does not say, so it is decoded here. Null
- * when storage holds none.
+ * them. A stored object that did not come at the range is read again; an
+ * archive entry has no such read. A deflated entry is opened wrapped as gzip,
+ * which its info does not say, so it is decoded here. Null when storage holds
+ * none.
  */
 export function openBytes(
   object: Pick<OpenObject, "locate"> & { info: Pick<ObjectInfo, "contentEncoding"> }, part: Part | null,
