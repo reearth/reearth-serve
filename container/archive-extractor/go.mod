@@ -11,7 +11,7 @@ require (
 	github.com/klauspost/compress v1.20.2
 	github.com/reearth/compressible/go v0.1.0
 	github.com/ulikunitz/xz v0.5.18
-	golang.org/x/text v0.31.0
+	golang.org/x/text v0.41.0
 )
 
 require (
