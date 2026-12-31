@@ -132,17 +132,11 @@ describe("a range of an object", () => {
     });
   });
 
-  test.each([["ten", 10], ["empty", 0]])("that starts past the end of %s has no bytes and the full size", async (key, size) => {
-    expect(await read(key, size + 1, 5)).toMatchObject({ body: "", size, range: { offset: size, length: 0, totalSize: size } });
+  test.each([["ten", 10, 10], ["ten", 11, 10], ["empty", 0, 0], ["empty", 1, 0]])("of %s that starts at %i has no bytes and the full size", async (key, offset, size) => {
+    expect(await read(key, offset, 5)).toMatchObject({ body: "", size, range: { offset: size, length: 0, totalSize: size } });
   });
 
   test("whose key is missing is null", async () => {
     expect(await read("missing", 0, 5)).toBeNull();
-  });
-
-  // Miniflare lets this start through its own check and then fails without R2's
-  // code. When this test fails, Miniflare answers as R2 does: move the two above.
-  test.each([["ten", 10], ["empty", 0]])("that starts at the end of %s is an error of Miniflare's own, which is passed on", async (key, size) => {
-    expect(await read(key, size, 5)).toEqual({ error: "get: Unspecified error (0)" });
   });
 });

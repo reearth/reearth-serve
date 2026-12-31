@@ -149,12 +149,13 @@ describe("the object decides", () => {
   });
 });
 
-test("a store that fails is asked once", async () => {
+test("a store that fails is asked for the bytes once", async () => {
   const { get, reads } = await stored();
   for (const path of [FILE, ENTRY]) {
     reads.mockRejectedValueOnce(new Error("get: We encountered an internal error. Please try again. (10001)"));
-    expect(await get(path, { Range: "bytes=3-9" })).toMatchObject({ status: 500, reads: 1 });
+    expect(await get(path, { Range: "bytes=3-9" })).toMatchObject({ status: 500, reads: 2 });
   }
+  expect(reads.mock.calls.at(-1)![1], "the second call asks for the size only").toBeUndefined();
 });
 
 test("a file with a name that is compressed as a rule is not asked for a part that would be of no use", async () => {

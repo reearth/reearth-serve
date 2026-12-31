@@ -48,8 +48,12 @@ test("a range that R2 refuses of an object deleted since is null", async () => {
   expect(await failing(NOT_SATISFIABLE, null).storage.get("k", { offset: 50, length: 5 })).toBeNull();
 });
 
-test.each(["get: Unspecified error (0)", "get: Internal error; 10039 (10001)", "Network connection lost."])("the error %j of a range is passed on at once", async (message) => {
-  const { storage, head } = failing(message, 10);
-  await expect(storage.get("k", { offset: 50, length: 5 })).rejects.toThrow(message);
-  expect(head).not.toHaveBeenCalled();
+test.each(["get: Unspecified error (0)", "Network connection lost."])("the error %j of a range inside the object is passed on", async (message) => {
+  await expect(failing(message, 10).storage.get("k", { offset: 9, length: 5 })).rejects.toThrow(message);
+});
+
+test("a range of a store that fails altogether is passed on with its own error", async () => {
+  const { storage, head } = failing("Network connection lost.", 10);
+  head.mockRejectedValueOnce(new Error("another"));
+  await expect(storage.get("k", { offset: 50, length: 5 })).rejects.toThrow("Network connection lost.");
 });
