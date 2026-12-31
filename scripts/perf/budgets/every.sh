@@ -9,7 +9,7 @@ for how in "--runtime node" "--runtime workers" "--runtime workers --directory";
   npm run --silent perf:budgets -- $how "$1" || status=1
 done
 if [ "$1" = --check ]; then
-  npm run --silent perf:cpu || status=1
+  npm run --silent perf:cpu -- --runs 10 || status=1
   if built=$(npm run --silent build 2>&1); then
     npm run --silent perf:size || status=1
   else
