@@ -327,7 +327,6 @@ jobs:
         env:
           DB_CHECK_BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
 
-  # Outside ci.needs so a failed comparison is visible without delaying a deploy.
   openapi:
     name: OpenAPI changes
     runs-on: ubuntu-latest
@@ -341,19 +340,32 @@ jobs:
           egress-policy: audit
       - uses: actions/checkout@v4.4.0
         with:
+          # Finding the commit of main to compare with needs the history.
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4.4.0
         with:
           node-version: 22
       - name: Compare the API with main
+        id: compare
         shell: bash
         env:
-          # Even stacked pull requests compare with current main. Pushes compare with main before the push.
-          BASE: ${{ github.event_name == 'push' && github.event.before || 'refs/heads/main' }}
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
         run: |
+          # Names from the change can reach this log and must not act as workflow commands.
+          echo "::stop-commands::$(openssl rand -hex 16)"
           echo '## OpenAPI changes since main' >> "$GITHUB_STEP_SUMMARY"
-          git fetch --no-tags --depth=1 origin "$BASE"
-          git show FETCH_HEAD:docs/openapi.json > "$RUNNER_TEMP/main.json"
+
+          # A push compares with main before it. For a pull request, the checked out commit is the
+          # merge into its base branch, so this finds the newest commit of main in that merge.
+          if [[ "$EVENT" == push ]]; then
+            base=$BEFORE
+          elif ! base=$(git merge-base HEAD refs/remotes/origin/main); then
+            echo 'Cannot find the commit where this change left main.' | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
 
           curl --fail --silent --show-error --location --proto '=https' --retry 2 --connect-timeout 15 --max-time 60 \
             https://github.com/oasdiff/oasdiff/releases/download/v1.46.0/oasdiff_1.46.0_linux_amd64.tar.gz \
@@ -361,24 +373,27 @@ jobs:
           echo "f426537c8798109d096d2b72e63b02bfcc1de03f3b732c215032b872f76b39c9  $RUNNER_TEMP/oasdiff.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/oasdiff.tar.gz" -C "$RUNNER_TEMP" oasdiff
 
-          # Exit 1 means findings only when oasdiff produced a nonempty report.
-          rc=0
-          "$RUNNER_TEMP/oasdiff" breaking --config .oasdiff.yaml --allow-external-refs=false --format json \
-            "$RUNNER_TEMP/main.json" docs/openapi.json > "$RUNNER_TEMP/report.json" || rc=$?
-          jq -se --argjson rc "$rc" '
-            length == 1 and (.[0] | type == "array" and ($rc == 0 or ($rc == 1 and length > 0)))
-          ' "$RUNNER_TEMP/report.json" >/dev/null
-          jq -r '.[] | "[\(.id)] \(.operation // "") \(.path // "") \(.text)"' "$RUNNER_TEMP/report.json" > "$RUNNER_TEMP/findings"
-          node --experimental-strip-types scripts/openapi-changes.ts "$RUNNER_TEMP/main.json" docs/openapi.json >> "$RUNNER_TEMP/findings"
-
+          OASDIFF="$RUNNER_TEMP/oasdiff" bash scripts/openapi-findings.sh "$base" > "$RUNNER_TEMP/findings"
           if [[ -s "$RUNNER_TEMP/findings" ]]; then
             sed 's/^/    /' "$RUNNER_TEMP/findings" >> "$GITHUB_STEP_SUMMARY"
           else
             echo 'No breaking changes found.' >> "$GITHUB_STEP_SUMMARY"
           fi
+      # Not on a push: the change is on main already, and the next push compares with this one.
+      - name: Stop a break that is not accepted in writing
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ steps.compare.outputs.base }}
+        shell: bash
+        run: |
+          echo "::stop-commands::$(openssl rand -hex 16)"
+          node --experimental-strip-types scripts/openapi-breaks.ts check "$RUNNER_TEMP/findings" "$BASE" |
+            tee "$RUNNER_TEMP/problems" >> "$GITHUB_STEP_SUMMARY"
       - name: Report comparison failure
         if: failure()
-        run: echo 'OpenAPI comparison failed. See the job log.' >> "$GITHUB_STEP_SUMMARY"
+        # The step above prints problems when it stops a break, and nothing when it crashes.
+        run: |
+          [[ -s "$RUNNER_TEMP/problems" ]] || echo 'OpenAPI comparison failed. See the job log.' >> "$GITHUB_STEP_SUMMARY"
 
   compatibility:
     name: Preserve compatibility cases
@@ -408,7 +423,7 @@ jobs:
   # above so the ruleset can require "CI" instead of tracking job names.
   ci:
     name: CI
-    needs: [check, build, e2e-node, e2e-workers, e2e-directory, s3-storage, libsql, e2e-accounts, container-archive-extractor, container-thumbnail, migrations, compatibility]
+    needs: [check, build, e2e-node, e2e-workers, e2e-directory, s3-storage, libsql, e2e-accounts, container-archive-extractor, container-thumbnail, migrations, compatibility, openapi]
     # Runs when a job above failed too: GitHub counts a skipped check as passed.
     # After a cancel it reports "cancelled", which does not pass. With always()
     # it would still run, and the newer run would wait for it.

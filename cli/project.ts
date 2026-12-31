@@ -2,7 +2,7 @@ import type { Command } from "commander";
 import { PATHS } from "../shared/paths";
 import { hostState } from "./host";
 import type { SiteHost, StorageUsage } from "../shared/api";
-import { ApiError, CliError, apiGet, apiList, apiPost, apiDelete, formatStorageUsage, output } from "./helpers";
+import { ApiError, CliError, apiGet, apiList, apiPost, apiDelete, formatStorageUsage, formatTimestamp, output } from "./helpers";
 import { loadConfig, saveConfig } from "./config";
 
 interface Project {
@@ -19,8 +19,8 @@ export function formatProject(p: Project): string {
     `ID:      ${p.id}`,
     `Name:    ${p.name}`,
     `Owner:   ${p.ownerId}`,
-    `Created: ${new Date(p.createdAt).toISOString()}`,
-    `Updated: ${new Date(p.updatedAt).toISOString()}`,
+    `Created: ${formatTimestamp(p.createdAt)}`,
+    `Updated: ${formatTimestamp(p.updatedAt)}`,
   ];
   if (p.storageUsage !== undefined) lines.push(`Storage: ${formatStorageUsage(p.storageUsage)}`);
   return lines.join("\n");
@@ -66,7 +66,7 @@ export function registerProjectCommands(
       if (opts.json) return output(data, true);
       if (!data.hosts.length) console.log("No site hosts");
       for (const h of data.hosts) {
-        const value = h.releasedAt == null ? h.url : new Date(h.releasedAt).toISOString();
+        const value = h.releasedAt == null ? h.url : formatTimestamp(h.releasedAt);
         console.log(`${h.hostname}  ${hostState(h)}  ${value}`);
       }
     });
