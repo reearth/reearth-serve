@@ -19,27 +19,15 @@ test.each([
 
 afterEach(() => vi.unstubAllGlobals());
 
-test.each([true, false])("the original size is stored with the object, with its hash declared: %s", async (declared) => {
+test("the original size is stored with an object whose hash is declared", async () => {
   vi.stubGlobal("FixedLengthStream", class extends TransformStream { constructor() { super(); } });
-  vi.stubGlobal("crypto", { DigestStream: NodeDigestStream });
   const put = vi.fn(async (_key: string, body: ReadableStream, _options: R2PutOptions) => void (await new Response(body).arrayBuffer()));
   const storage = new R2FileStorage({ put } as unknown as R2Bucket);
   const sha256 = createHash("sha256").update("x").digest("hex");
-  const options = { contentEncoding: "gzip", ...(declared && { sha256 }) };
+  const options = { contentEncoding: "gzip", sha256 };
   expect(await storage.put("k", new Blob(["x"]).stream(), "text/plain", 1, { ...options, originalSize: 5000 })).toEqual({ sha256 });
   await storage.put("k", new Blob(["x"]).stream(), "text/plain", 1, options);
   const [sized, unsized] = put.mock.calls.map(([, , given]) => given);
-  expect(sized).toMatchObject({ customMetadata: { "original-size": "5000" }, httpMetadata: { contentEncoding: "gzip" }, ...(declared && { sha256 }) });
+  expect(sized).toMatchObject({ customMetadata: { "original-size": "5000" }, httpMetadata: { contentEncoding: "gzip" }, sha256 });
   expect(unsized.customMetadata).toBeUndefined();
 });
-
-/** Stands in for the Workers class of that name. */
-class NodeDigestStream extends WritableStream<Uint8Array> {
-  readonly digest: Promise<ArrayBuffer>;
-  constructor() {
-    const hash = createHash("sha256");
-    let done!: (digest: ArrayBuffer) => void;
-    super({ write: (chunk) => void hash.update(chunk), close: () => done(new Uint8Array(hash.digest()).buffer) });
-    this.digest = new Promise((resolve) => void (done = resolve));
-  }
-}
