@@ -62,7 +62,9 @@ async function completeVersion(c: Context<AppEnv>, session: VersionUploadSession
     blobScope: uploadScope(c, project, asset.sessionId, session.sha256),
   });
   if (!result) return nothingToComplete(c);
-  return c.json({ ...result, version: toVersionResponse(result.version) }, 201);
+  const { created, ...upload } = result;
+  if (!created && !(await authorizeAsset(accessCtx(c), asset, "read_asset")).ok) return nothingToComplete(c);
+  return c.json({ ...upload, version: toVersionResponse(upload.version) }, 201);
 }
 
 async function canReplayAsset(c: Context<AppEnv>, asset: AssetMetadata) {
@@ -75,9 +77,7 @@ async function completedUpload(c: Context<AppEnv>, uploadId: string): Promise<Re
   const version = await c.get("versions").find(uploadId);
   if (version && isOriginal(version)) return nothingToComplete(c);
   const asset = await getAssetMetadata(c.get("metadata"), version?.assetId ?? uploadId);
-  if (!asset) return nothingToComplete(c);
-  const allowed = version ? (await authorizeAsset(accessCtx(c), asset, "create_asset")).ok : await canReplayAsset(c, asset);
-  if (!allowed) return nothingToComplete(c);
+  if (!asset || !(await canReplayAsset(c, asset))) return nothingToComplete(c);
 
   const body = await completionParts(c);
   if (body instanceof Response) return body;
@@ -94,7 +94,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
     describeRoute({
       tags: ["Assets"],
       summary: "Complete upload session",
-      description: "Confirm the upload and create the asset, or the version when the session came from `POST /api/v1/assets/{id}/uploads`. For multipart uploads, send parts with ETags in JSON body. Repeat completion to get the same version or the current asset. An asset retry requires both create and read access. Correct the parts and retry after `400 invalid_parts`. An upload whose content is refused (`400` or `422`) cannot be completed any more. Later calls get the same answer while the server has a record of the refusal. Without one, the file is checked again if the upload is still open, and the answer is `404` if it is not. Under a storage quota, an upload in parts then gives its room back as soon as its file is deleted, and an upload of a single file from an hour after its URL expired.",
+      description: "Confirm the upload and create the asset, or the version when the session came from `POST /api/v1/assets/{id}/uploads`. For multipart uploads, send parts with ETags in JSON body. Repeat completion to get the same version or the current asset. A retry requires both create and read access. Correct the parts and retry after `400 invalid_parts`. An upload whose content is refused (`400` or `422`) cannot be completed any more. Later calls get the same answer while the server has a record of the refusal. Without one, the file is checked again if the upload is still open, and the answer is `404` if it is not. Under a storage quota, an upload in parts then gives its room back as soon as its file is deleted, and an upload of a single file from an hour after its URL expired.",
       requestBody: {
         required: false,
         description: "Required for multipart sessions. Send any parts as JSON.",

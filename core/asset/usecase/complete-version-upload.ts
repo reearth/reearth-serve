@@ -58,9 +58,9 @@ export interface CompleteVersionUploadDeps {
 export async function completeVersionUpload(
   deps: CompleteVersionUploadDeps, session: VersionUploadSession, asset: AssetMetadata,
   options: { parts?: UploadPart[]; usageScopes: string[]; blobScope: string | null },
-): Promise<UploadVersionResult | null> {
+): Promise<(UploadVersionResult & { created: boolean }) | null> {
   const { sessions, versions, storage, blobRefs } = deps;
-  const answer = (version: AssetVersion) => versionUploadResult(version, deps.baseUrl, deps.siteHostSuffix);
+  const answer = (version: AssetVersion, created = false) => ({ created, ...versionUploadResult(version, deps.baseUrl, deps.siteHostSuffix) });
   const alreadyWritten = async () => {
     const version = await versions.find(session.id);
     return version?.assetId === asset.id ? version : null;
@@ -169,7 +169,7 @@ export async function completeVersionUpload(
     }
   }
   await sessions.delete(session.id);
-  return answer(committed);
+  return answer(committed, true);
 }
 
 /** Until then a URL of the session can write its key again. */

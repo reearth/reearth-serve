@@ -145,10 +145,12 @@
       "ContentEncoding": {
         "type": "string",
         "enum": [
-          "gzip"
+          "gzip",
+          "identity"
         ],
         "x-enum-varnames": [
-          "ContentEncodingGzip"
+          "ContentEncodingGzip",
+          "ContentEncodingIdentity"
         ]
       },
       "XSkipExtraction": {
@@ -3385,7 +3387,7 @@
         "schema": {
           "$ref": "#/components/schemas/ContentEncoding"
         },
-        "description": "Only `gzip` is supported. Omit this header for uncompressed bytes. Clients must not send other values."
+        "description": "Encoding of the bytes sent, in upper or lower case. `gzip` requires gzip data. `identity`, an empty value or no header means that the bytes have no content encoding. Any other value, including a list, answers 415."
       },
       "OriginalSizeHeader": {
         "name": "X-Original-Size",
@@ -3394,9 +3396,10 @@
         "schema": {
           "type": "integer",
           "format": "int64",
+          "minimum": 0,
           "maximum": 9007199254740991
         },
-        "description": "Original uncompressed size (when Content-Encoding: gzip). Without it, or when gzip cannot hold that much in the uploaded bytes, a Range request for the file is answered with the whole file"
+        "description": "Original uncompressed size, written only with digits. It is used only with Content-Encoding: gzip but always checked. An empty value counts as no header. Any other value answers 400. Without it, or when gzip cannot hold that much in the uploaded bytes, a Range request for the file is answered with the whole file"
       },
       "SkipExtractionHeader": {
         "name": "X-Skip-Extraction",
@@ -3431,6 +3434,16 @@
       },
       "UnsupportedMediaType": {
         "description": "The request body must be JSON (`unsupported_media_type`)",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "UnsupportedContentEncoding": {
+        "description": "Content-Encoding is neither `gzip` nor `identity` (`unsupported_media_type`)",
         "content": {
           "application/problem+json": {
             "schema": {
@@ -4040,7 +4053,7 @@
           "Assets"
         ],
         "summary": "Complete upload session",
-        "description": "Confirm the upload and create the asset, or the version when the session came from `POST /api/v1/assets/{id}/uploads`. For multipart uploads, send parts with ETags in JSON body. Repeat completion to get the same version or the current asset. An asset retry requires both create and read access. Correct the parts and retry after `400 invalid_parts`. An upload whose content is refused (`400` or `422`) cannot be completed any more. Later calls get the same answer while the server has a record of the refusal. Without one, the file is checked again if the upload is still open, and the answer is `404` if it is not. Under a storage quota, an upload in parts then gives its room back as soon as its file is deleted, and an upload of a single file from an hour after its URL expired.",
+        "description": "Confirm the upload and create the asset, or the version when the session came from `POST /api/v1/assets/{id}/uploads`. For multipart uploads, send parts with ETags in JSON body. Repeat completion to get the same version or the current asset. A retry requires both create and read access. Correct the parts and retry after `400 invalid_parts`. An upload whose content is refused (`400` or `422`) cannot be completed any more. Later calls get the same answer while the server has a record of the refusal. Without one, the file is checked again if the upload is still open, and the answer is `404` if it is not. Under a storage quota, an upload in parts then gives its room back as soon as its file is deleted, and an upload of a single file from an hour after its URL expired.",
         "requestBody": {
           "required": false,
           "description": "Required for multipart sessions. Send any parts as JSON.",
@@ -4396,6 +4409,9 @@
           },
           "413": {
             "$ref": "#/components/responses/StorageCapacityExceeded"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedContentEncoding"
           },
           "422": {
             "$ref": "#/components/responses/ChecksumMismatch"
@@ -5714,6 +5730,9 @@
           },
           "413": {
             "$ref": "#/components/responses/StorageCapacityExceeded"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedContentEncoding"
           },
           "422": {
             "$ref": "#/components/responses/ChecksumMismatch"
@@ -8696,7 +8715,7 @@
             }
           },
           "301": {
-            "description": "A directory without its trailing slash; `Location` adds it. An archive's `_redirects` rules may also answer `302`, `307` or `308`",
+            "description": "A directory without its trailing slash, or a permanent redirect from the archive's `_redirects` rules",
             "headers": {
               "X-Content-Type-Options": {
                 "description": "`nosniff`, on every `/files` response",
@@ -8729,7 +8748,48 @@
                 }
               },
               "Location": {
-                "description": "The same path with a trailing slash",
+                "description": "Target path on the same origin",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "302": {
+            "description": "Temporary redirect from the archive's `_redirects` rules",
+            "headers": {
+              "X-Content-Type-Options": {
+                "description": "`nosniff`, on every `/files` response",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Access-Control-Allow-Origin": {
+                "description": "`*`, or the request's `Origin` for a cookie-authorized read from Serve's own origin or one listed in `CREDENTIALED_ORIGINS`",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Access-Control-Allow-Credentials": {
+                "description": "`true`, only alongside an echoed `Origin`",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Access-Control-Expose-Headers": {
+                "description": "`WWW-Authenticate, Retry-After`, on every `/files` response",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Vary": {
+                "description": "`Accept-Encoding` for a gzip-stored file; `Cookie, Authorization, Origin` for a password asset; `Authorization, X-Serve-Token, Origin` for a restricted asset",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "description": "Target path on the same origin",
                 "schema": {
                   "type": "string"
                 }
@@ -8783,6 +8843,88 @@
               },
               "Content-Disposition": {
                 "description": "`inline; filename=\"<name>\"` on a site host, and on the apex for an inline type (images, text/plain, text/csv, JSON, GeoJSON, glTF, vector tiles, octet-stream, MP4/WebM, MP3/Ogg); `attachment; filename=\"<name>\"` for every other type. Not sent on thumbnails",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "307": {
+            "description": "Temporary redirect preserving the method",
+            "headers": {
+              "X-Content-Type-Options": {
+                "description": "`nosniff`, on every `/files` response",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Access-Control-Allow-Origin": {
+                "description": "`*`, or the request's `Origin` for a cookie-authorized read from Serve's own origin or one listed in `CREDENTIALED_ORIGINS`",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Access-Control-Allow-Credentials": {
+                "description": "`true`, only alongside an echoed `Origin`",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Access-Control-Expose-Headers": {
+                "description": "`WWW-Authenticate, Retry-After`, on every `/files` response",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Vary": {
+                "description": "`Accept-Encoding` for a gzip-stored file; `Cookie, Authorization, Origin` for a password asset; `Authorization, X-Serve-Token, Origin` for a restricted asset",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "description": "Target path on the same origin",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "308": {
+            "description": "Permanent redirect preserving the method",
+            "headers": {
+              "X-Content-Type-Options": {
+                "description": "`nosniff`, on every `/files` response",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Access-Control-Allow-Origin": {
+                "description": "`*`, or the request's `Origin` for a cookie-authorized read from Serve's own origin or one listed in `CREDENTIALED_ORIGINS`",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Access-Control-Allow-Credentials": {
+                "description": "`true`, only alongside an echoed `Origin`",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Access-Control-Expose-Headers": {
+                "description": "`WWW-Authenticate, Retry-After`, on every `/files` response",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Vary": {
+                "description": "`Accept-Encoding` for a gzip-stored file; `Cookie, Authorization, Origin` for a password asset; `Authorization, X-Serve-Token, Origin` for a restricted asset",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "description": "Target path on the same origin",
                 "schema": {
                   "type": "string"
                 }
@@ -8970,6 +9112,11 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }

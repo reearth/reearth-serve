@@ -193,7 +193,10 @@ describe("OpenAPI document", () => {
     };
     walk(await loadSpec(), "#");
     const repeated = [...counts].filter(([, at]) => at.length > 1);
-    expect(repeated).toEqual([]);
+    // The upload header and the upload session keep their own type names in generated clients.
+    expect(repeated).toEqual([
+      ['["gzip","identity"]', ["#/components/schemas/ContentEncoding", "#/components/schemas/UploadEncoding"]],
+    ]);
   });
 
   const sharedEnums = [
@@ -393,7 +396,7 @@ describe("OpenAPI document", () => {
       expect(params.find((p) => p.name === "X-Skip-Extraction")?.schema, path).toEqual({ $ref: "#/components/schemas/XSkipExtraction" });
     }
     expect(components.schemas.ContentEncoding).toEqual({
-      type: "string", enum: ["gzip"], "x-enum-varnames": ["ContentEncodingGzip"],
+      type: "string", enum: ["gzip", "identity"], "x-enum-varnames": ["ContentEncodingGzip", "ContentEncodingIdentity"],
     });
     expect(components.schemas).toHaveProperty("XSkipExtraction");
   });
@@ -476,7 +479,7 @@ describe("OpenAPI document", () => {
     }
     check(spec, "");
     expect(spec.components.parameters?.OriginalSizeHeader.schema).toEqual({
-      type: "integer", format: "int64", maximum: Number.MAX_SAFE_INTEGER,
+      type: "integer", format: "int64", minimum: 0, maximum: Number.MAX_SAFE_INTEGER,
     });
   });
 
@@ -530,9 +533,11 @@ describe("OpenAPI document", () => {
         expect(description(400), at).toContain("invalid_request");
         const body = op.requestBody as { content: Record<string, unknown> } | undefined;
         const json = !!body?.content["application/json"];
-        expect(415 in op.responses, at).toBe(json);
+        const file = !!body?.content["*/*"];
+        expect(415 in op.responses, at).toBe(json || file);
+        if (file) expect(description(415), at).toMatch(/Content-Encoding.*unsupported_media_type/);
         if (json) expect(description(400), at).toContain("invalid_json");
-        const buffered = method !== "get" && !body?.content["*/*"];
+        const buffered = method !== "get" && !file;
         expect(408 in op.responses, at).toBe(buffered);
         expect(description(503).includes("server_busy"), at).toBe(buffered);
         if (buffered) {
@@ -577,6 +582,7 @@ describe("OpenAPI document", () => {
     const spec = await loadSpec();
     const op = spec.paths["/files/{id}/{path}"]?.get;
     expect(op).toBeDefined();
+    expect(op.responses[404]).toHaveProperty(["content", "text/html"]);
     expect(op.responses[500]).toMatchObject({ content: {
       "text/plain": { schema: { type: "string" } },
       "application/json": { schema: { $ref: "#/components/schemas/Error" } },
@@ -585,7 +591,7 @@ describe("OpenAPI document", () => {
     expect(paramsOf(spec, op).map((p) => `${p.in}:${p.name}`)).toEqual(
       expect.arrayContaining(["path:id", "path:path", "query:thumb", "header:Range", "header:Accept-Encoding", "header:If-None-Match"]),
     );
-    expect(Object.keys(op.responses).sort()).toEqual(["200", "206", "301", "304", "400", "401", "403", "404", "412", "416", "429", "500", "501", "502", "503"]);
+    expect(Object.keys(op.responses).sort()).toEqual(["200", "206", "301", "302", "304", "307", "308", "400", "401", "403", "404", "412", "416", "429", "500", "501", "502", "503"]);
   });
 });
 

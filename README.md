@@ -56,6 +56,8 @@ For direct uploads of assets and versions, percent-encode the UTF-8 filename onc
 
 **Breaking change.** Update the server first and all direct upload clients the same day. Raw non-ASCII names and malformed escapes return 400. An old client that sends `a%20b.txt` gets `a b.txt`.
 
+**Breaking change.** Direct uploads accept only `gzip` or `identity` in `Content-Encoding`, in upper or lower case. Any other value, including a list, returns `415 unsupported_media_type`. Send a file that has another encoding uncompressed or as gzip. A body labelled `GZIP` must now be gzip data. `identity` means the same as no header. `X-Original-Size` must contain only digits and be at most 9007199254740991. Any other value returns `400 invalid_request`. You can leave out both headers or send them empty.
+
 Named URLs reject filenames containing the literal text `%2F`, so `file cp` and `file sync` cannot fetch them. Only single files can use `/files/{id}` instead.
 
 When calling with `Authorization: Bearer <jwt>`, add
@@ -838,5 +840,7 @@ Before fetching the list, `--delete` refuses an empty destination argument. It a
 See [ROADMAP.md](./ROADMAP.md) for the full development roadmap.
 
 ## Contributing
+
+The end-to-end tests, also those with an external directory, compare each `/api/v1` and `/files` answer they receive with the OpenAPI document of the running server. A status, media type, field or value the document does not name fails the test, so change the answer or its `describeRoute`.
 
 See [CONTRIBUTING.md](./CONTRIBUTING.md) for development setup, scripts, deployment, testing, and database migrations.
