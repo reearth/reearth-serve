@@ -72,6 +72,28 @@ export async function rememberRefusal(sessions: UploadSessionStore, session: Upl
   }
 }
 
+/**
+ * Removes the session of an upload whose row is written. One that stays, until
+ * its time to live, cannot open the upload again, because its reservation is
+ * used up. A session from before reservations still counts as open, so late
+ * files of an extractor stay when its asset has expired.
+ */
+export async function dropCompletedSession(
+  { sessions, afterAnswer }: { sessions: UploadSessionStore; afterAnswer?: (work: Promise<void>) => void }, id: string,
+): Promise<void> {
+  const removal = remove();
+  if (afterAnswer) afterAnswer(removal);
+  else await removal;
+
+  async function remove(): Promise<void> {
+    try {
+      await sessions.delete(id);
+    } catch (e) {
+      console.warn(`Could not remove the session of the completed upload ${id}, left to expire:`, e);
+    }
+  }
+}
+
 /** The declared size of an upload labelled gzip is that of the file before compression. */
 function exceedsDeclaredSize(session: UploadSession, head: { size: number; contentEncoding?: string }): boolean {
   return head.size > largestStoredSize(session.size, head.contentEncoding === "gzip");
