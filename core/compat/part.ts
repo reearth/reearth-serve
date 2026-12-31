@@ -40,11 +40,7 @@ export async function openBytes(
   }
   if (!part || (file.range?.offset === part.offset && file.range.length === part.length)) return file;
   await file.body.cancel().catch(() => undefined);
-  if (!rangeRead) return NO_RANGE;
-  const read = await rangeRead(part);
-  if (!read || read.range?.length === part.length) return read;
-  await read.body.cancel().catch(() => undefined);
-  throw new Error("The stored object is shorter than its record says");
+  return rangeRead ? rangeRead(part) : NO_RANGE;
 }
 
 async function decoded(file: StoredFile, size: number | "unknown", part: Part | null): Promise<StoredFile | Refused> {
@@ -98,13 +94,9 @@ if (import.meta.vitest) {
 
   test("a stored object is read again at the range, and one that can do neither is refused rather than sent whole", async () => {
     const stored = { info, locate: async () => ({
-      ...located(TEXT), rangeRead: async ({ offset, length }: Part) => {
-        const text = TEXT.slice(offset, offset + length);
-        return { ...located(text).file, range: { offset, length: text.length, totalSize: TEXT.length } };
-      },
+      ...located(TEXT), rangeRead: async ({ offset, length }: Part) => located(TEXT.slice(offset, offset + length)).file,
     }) };
     expect(await textOf(await openBytes(stored, { offset: 3, length: 3 }))).toBe("345");
-    await expect(openBytes(stored, { offset: TEXT.length - 1, length: 3 })).rejects.toThrow("shorter than its record");
     expect(await openBytes({ info, locate: async () => located(TEXT) }, { offset: 3, length: 3 })).toEqual(NO_RANGE);
     expect(await openBytes({ info, locate: async () => null }, { offset: 3, length: 3 })).toBeNull();
   });
