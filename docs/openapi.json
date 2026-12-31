@@ -732,9 +732,6 @@
           "activeVersionId": {
             "type": "string"
           },
-          "description": {
-            "type": "string"
-          },
           "userMeta": {
             "type": "object",
             "propertyNames": {
