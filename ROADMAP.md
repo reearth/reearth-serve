@@ -48,7 +48,7 @@ Serve is the **storage, versioning, and delivery** layer. It manages assets, the
 - Storage usage per project and workspace, recounted at most once a day, with optional quotas ([ADR-004](./docs/adr/004-storage-usage-tracking.md))
 - File serving (`/files/:id/:filename`) with version resolution
 
-Whether Serve also owns a dependency graph between assets is undecided: [ADR-006](./docs/adr/006-derived-asset-and-asset-edge.md) proposes one and [ADR-015](./docs/adr/015-engine-boundary-and-built-in-derivations.md) proposes leaving it to applications. Neither is built.
+Serve does not own a dependency graph between assets. It is designed to record where a result came from, as a slot of the source version or as a `derivedFrom` link, and to leave the rest to applications ([ADR-015](./docs/adr/015-engine-boundary-and-built-in-derivations.md)). Neither is built yet.
 
 **Serve also runs a small built-in derivation set at upload time**: archive extraction and image thumbnails. Header metadata extraction, GeoTIFF → COG and GeoJSON → FGB are candidates and are not built. A derivation is admitted only if its output is determined by the input format alone, is deterministic and bounded, is one generation deep, and is structural rather than interpretive. See [ADR-015](./docs/adr/015-engine-boundary-and-built-in-derivations.md).
 
@@ -73,15 +73,13 @@ untiled is the **transformation and tile serving** engine. It is meant to subscr
 - External tile service proxy & cache
 - Terrain tile composition (geoid–ellipsoid height)
 
-**Integration pattern (planned, as ADR-006 describes it).** Serve does step 1 today: it records `asset.created` for a new asset and `asset.version.created` for a new version, and sends them to the project's webhooks when webhooks are on. It does not accept the status changes of steps 2 to 6, and `asset.version.ready` in step 8 is not an event type. ADR-015 would replace steps 2 to 6 with a slot registration and change the event in step 8.
-1. User uploads source data to serve → serve emits `asset.version.created` webhook
-2. untiled receives webhook → picks up transformation job via serve's status API
-3. untiled transitions status: `dirty → pending` (optimistic lock)
-4. untiled processes data (GDAL, tippecanoe, etc.)
-5. untiled uploads result to serve as a new DerivedAsset version
-6. untiled transitions status: `pending → ready`
-7. untiled purges its tile cache if needed
-8. serve emits `asset.version.ready` webhook → downstream consumers notified
+**Integration pattern (planned, [ADR-015](./docs/adr/015-engine-boundary-and-built-in-derivations.md)).** Step 1 works today, and step 2 does where webhooks are on and an admin of the workspace has added one. For step 3 untiled needs a sign-in (ADR-016 decision 11), and a first upload needs a version ID (`ORIGINAL_VERSIONS=on`). Steps 4 and 5 are not built.
+1. User uploads source data to serve → serve records `asset.created` for a new asset, or `asset.version.created` for a new version
+2. untiled gets the event as a webhook, and decides whether to convert
+3. untiled signs in and looks up the asset's versions, reads the one it wants by its version ID from `/files/`, and processes it (GDAL, tippecanoe, etc.)
+4. untiled uploads the result into a slot of that version, or as a new asset with `derivedFrom` when it has several sources
+5. serve emits `asset.derivation.ready` for a slot → downstream consumers are notified
+6. untiled purges its tile cache if needed
 
 ```
 ┌─────────────────────────────────────────────────┐
@@ -89,8 +87,7 @@ untiled is the **transformation and tile serving** engine. It is meant to subscr
 │                                                  │
 │  Assets ─→ Versions ─→ Files (R2)               │
 │    │                                             │
-│    ├── Asset Edges (DAG)          (undecided)    │
-│    ├── Status State Machine       (undecided)    │
+│    ├── Derived slots, derivedFrom (planned)      │
 │    ├── Webhooks & Event Log                      │
 │    ├── Access Control                            │
 │    └── File Serving (/files/:id/:filename)       │
@@ -276,24 +273,19 @@ Full version management — upload new content as a new Version, rollback to pre
 
 ---
 
-### Phase 4 — Derived Assets & Dependency Graph
+### Phase 4: Derived Results
 
-Introduce asset subtypes (uploaded, derived, composite, external) and a dependency DAG for tracking transformation lineage and cascading invalidation.
+Record where a converted or combined result came from. Serve builds no dependency graph and marks nothing as out of date. A slot shares the fate of its version. A result that is its own asset is not touched by later changes to its sources. An application such as untiled or Re:Earth Flow reads events and decides what to convert again.
 
-> **Undecided.** Nothing in this phase is built, and the list below is ADR-006's design. ADR-015 (Proposed) would replace it, and ADR-006 has the comparison.
->
-> **What ADR-015 proposes ([ADR-015](./docs/adr/015-engine-boundary-and-built-in-derivations.md)):** the engine records lineage but never acts on it. A single-source result is registered as a **slot** on its source version (filled by the engine's built-in set or by an application such as untiled or Re:Earth Flow); a multi-source result is a new asset carrying a loose `derivedFrom` link. Edges, dirty propagation and the status state machine are application scope until a later ADR re-admits them; the internal write-back API stays, narrowed to slot registration and `derivedFrom`.
+Nothing in this phase is built.
 
-- [ ] **Asset subtypes**: `type` field distinguishes uploaded / derived / composite / external
-- [ ] **Asset Edges**: directed dependency graph (DAG) between assets
-- [ ] **Dirty propagation**: parent update cascades `dirty` status to all descendants
-- [ ] **Status state machine**: `dirty → pending → ready/failed` with optimistic locking
-- [ ] **Source version tracking**: derived/composite versions record which parent versions they were built from
-- [ ] **Edge CRUD API**: register, query, update, delete dependencies
-- [ ] **DAG traversal API**: query dependents (downstream) and dependencies (upstream)
-- [ ] **Cyclic dependency detection**: enforced at edge creation time
+- [ ] **ADR for slots and `derivedFrom`**: API, storage and clean-up, limits, role names
+- [ ] **Slots**: a result made from one version belongs to that version, is deleted with it, and has the asset's access mode
+- [ ] **`derivedFrom`**: a result made from several sources is an asset that names them, and starts as `restricted` when a source is not public
 
-**ADR**: [006 — Derived Asset and Asset Edge](./docs/adr/006-derived-asset-and-asset-edge.md)
+Both need version IDs for first uploads (Phase 3), which are off until `ORIGINAL_VERSIONS=on`.
+
+**ADR**: [015: Serve as an Engine](./docs/adr/015-engine-boundary-and-built-in-derivations.md). It replaces [006: Derived Asset and Asset Edge](./docs/adr/006-derived-asset-and-asset-edge.md).
 
 ---
 
@@ -333,7 +325,7 @@ Web-based management interface for non-engineer users.
 
 - [ ] **React Router (SSR)** application
 - [ ] **Asset management**: upload, browse, version history, active version switching
-- [ ] **Dependency graph visualization**: visual DAG of derived/composite asset relationships
+- [ ] **Derived results**: the slots and the `derivedFrom` sources of a version
 - [ ] **Webhook management**: create, edit, test, delivery log viewer
 - [ ] **Event log viewer**: searchable, filterable event history
 - [ ] **Project/workspace settings**: storage usage dashboard, member management
@@ -365,12 +357,11 @@ Terrain tile delivery with geoid–ellipsoid height composition:
 
 ### untiled Phase 3 — Format Conversion
 
-Automated format conversion triggered by serve's webhook events. How results are stored and invalidated depends on the choice between ADR-006 and ADR-015; the last two items follow ADR-006:
+Automated format conversion triggered by serve's webhook events. Results go into slots of the source version (ADR-015):
 
 - GeoPackage / Shapefile → FlatGeobuf (FGB)
 - GeoJSON → FGB and GeoTIFF → COG are candidates for Serve's built-in set ([ADR-015](./docs/adr/015-engine-boundary-and-built-in-derivations.md)); they stay here until admitted
-- Results uploaded back to serve as DerivedAsset versions
-- Dirty propagation drives re-conversion on source updates
+- A new version of a source starts without results, and its event starts the conversion again
 
 ### untiled Phase 4 — Vector Tile Generation
 
@@ -378,7 +369,7 @@ Upload raw vector data; untiled converts it into MVT tiles:
 
 - Input formats: GeoJSON, GeoPackage, Shapefile, CSV with coordinates
 - Conversion via tippecanoe
-- Results uploaded back to serve as DerivedAsset versions
+- Results uploaded back to serve as slots of the source version
 
 ### untiled Phase 5 — Vector Tile Partial Updates (Lightning-style)
 
@@ -405,7 +396,7 @@ Upload 3D model and city model data; untiled converts them into streamable 3D Ti
 1. **Two-layer security model**: file-layer (URL/storage permissions) and service-layer (token-based authorization) are architecturally separated — never conflated.
 2. **Cloudflare first, portable core**: the main deployment uses R2, KV, D1, Queues, Workers, Containers and Cron Triggers. The core reaches each of them through a port, so another platform can supply its own (ADR-012).
 3. **Versioned assets**: uploading new content creates a new Version; the asset ID and URL remain stable. Active version is configurable.
-4. **Lineage**: a derived result should name its sources. How far Serve goes beyond recording that is undecided (ADR-006 or ADR-015).
+4. **Lineage**: a derived result names its sources. Serve records that, and never marks a result as out of date or makes it again (ADR-015).
 5. **Separation of concerns**: serve manages storage, versioning, and delivery. untiled manages transformation and tile rendering. They are meant to communicate via REST APIs and webhooks.
 6. **Re:Earth ecosystem integration**: designed as the delivery layer between Flow (processing) and Visualizer (display).
 
@@ -421,7 +412,7 @@ Upload 3D model and city model data; untiled converts them into streamable 3D Ti
 
 ## Domain Model
 
-The target model. `AssetEdge` and the asset `type` are not built.
+The target model. `DerivedSlot` and `derivedFrom` are not built.
 
 ```mermaid
 classDiagram
@@ -437,7 +428,8 @@ classDiagram
 
     Asset "1" -- "*" Version
     Version "1" -- "1..*" File
-    Asset "0..*" -- "0..*" AssetEdge
+    Version "1" -- "*" DerivedSlot
+    Version "*" ..> "*" Version : derivedFrom
 
     Job "*" -- "0..1" Asset
     Job "*" -- "0..1" Version
@@ -457,7 +449,8 @@ classDiagram
 | **Asset** | A container for versioned content. Has a `description` for UI display, `user_meta` for caller-defined KV data, and system-managed `meta`. An Asset holds one or more Versions. |
 | **Version** | A point-in-time snapshot of an Asset's content. Each Version is immutable — uploading new content creates a new Version rather than overwriting. The Asset has a configurable "active" Version that is served by default (latest if unset). |
 | **File** | An individual file belonging to a Version. A single-file upload produces one File. A zip upload produces many Files (the extracted contents). Files are addressable by path within their Version. |
-| **Asset Edge** | Planned (ADR-006), undecided. A directed dependency between two Assets, forming a DAG. Used to track transformation lineage (DerivedAsset → source) and composition (CompositeAsset → multiple sources). Carries `user_meta` for caller-defined semantics. |
+| **Derived slot** | Planned (ADR-015). A named result made from one Version, such as its 3D Tiles form. It has the access mode of the Asset, is deleted with the Version, and has no versions of its own. |
+| **derivedFrom** | Planned (ADR-015). The list of Versions that a Version was made from. Later changes to them do not touch it. |
 | **Event** | A durable record of a state change (asset created, version uploaded, status changed, etc.). Kept for 30 days plus 5 years by default: in the live database, or, where the exporter runs, in an analytics warehouse after the first 30 days. Includes actor attribution for auditability (ADR-007). |
 | **Webhook Endpoint** | A registered HTTP URL that receives event notifications. Scoped to a Project, filtered by event types, signed with HMAC-SHA256 (ADR-007). |
 | **Webhook Delivery** | A record of the delivery of an Event to a Webhook Endpoint, over all its attempts. Tracks the number of attempts, and the HTTP status, error and duration of the last one, never the response body (ADR-007). |
@@ -467,7 +460,7 @@ classDiagram
 
 ## CLI Design
 
-This is a design sketch, not a reference. The commands that exist are in `--help`, with examples in the [README](./README.md#cli). Not built: `asset create` from a URL or with `--type`, `asset list --type`, `job wait`, `file cat`, `login --token`, `--quiet`, and the edge commands. There are no `serve://` paths: `file cp` takes `<asset-id>:<path>`.
+This is a design sketch, not a reference. The commands that exist are in `--help`, with examples in the [README](./README.md#cli). Not built: `asset create` from a URL, `job wait`, `file cat`, `login --token` and `--quiet`. There are no `serve://` paths: `file cp` takes `<asset-id>:<path>`.
 
 > **CLI binary name is TBD.** `reearth-serve` is too long for frequent use; `serve` conflicts with an existing npm package. Needs a short, memorable name. Candidates welcome.
 
@@ -512,10 +505,9 @@ This is a design sketch, not a reference. The commands that exist are in `--help
 
 | Command | Description |
 |---------|-------------|
-| `<cli> asset list` | List assets in current project (filterable by `--type`) |
+| `<cli> asset list` | List assets in current project |
 | `<cli> asset show <id>` | Show asset metadata, current version, and file list |
 | `<cli> asset create <file\|url>` | Upload a file or zip archive (creates first version) |
-| `<cli> asset create --type derived` | Create a non-uploaded asset (derived, composite, external) |
 | `<cli> asset upload <id> <file>` | Upload a new version to an existing asset |
 | `<cli> asset update <id>` | Update asset fields (`--description`, `--user-meta`) |
 | `<cli> asset delete <id>` | Delete an asset and all versions |
@@ -524,18 +516,6 @@ This is a design sketch, not a reference. The commands that exist are in `--help
 | `<cli> asset version update <id> <vid>` | Update version `--user-meta` |
 | `<cli> asset version delete <id> <vid>` | Delete a specific version |
 | `<cli> asset set-version <id>` | Set active version (`--vid <vid>` or `--latest`) |
-
-#### Edge Commands
-
-| Command | Description |
-|---------|-------------|
-| `<cli> asset link <id> --from <parent>` | Add dependency edges |
-| `<cli> asset unlink <id> --from <parent>` | Remove a dependency edge |
-| `<cli> asset edges <id>` | List edges (parents) of an asset |
-| `<cli> asset dependents <id>` | Show downstream descendants |
-| `<cli> asset dependencies <id>` | Show upstream ancestors |
-| `<cli> asset dirty <id>` | Mark dirty and propagate |
-| `<cli> asset status <id> <vid>` | Transition version status (`--from`, `--to`) |
 
 #### Webhook Commands
 

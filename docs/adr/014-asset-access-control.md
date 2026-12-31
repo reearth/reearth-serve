@@ -86,9 +86,11 @@ archives; `password` stays limited to archives (ADR-013 B7). Demo-mode
 assets are always `public` (no owner, no project, one-hour TTL). Changing
 the mode is an `asset.access_changed` event (ADR-007).
 
-**Derived assets** (ADR-006) default to the most restrictive mode among
-their sources at creation and record that they inherited it; an explicit
-override is allowed and logged. This waits for derived assets (ADR-006).
+**Derived results** (ADR-015, not built yet). A slot always has the access mode
+of its asset. An asset that names its sources in `derivedFrom` starts as
+`restricted` when one of them is not public at that time. Serve cannot tell this
+for sources that are not named. An editor can change the mode later like that of
+any asset (ADR-015 §3a).
 Thumbnails always follow their asset.
 
 ### 2. Grants (deferred)

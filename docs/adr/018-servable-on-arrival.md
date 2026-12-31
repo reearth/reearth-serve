@@ -707,9 +707,8 @@ repacked objects and would keep the index out of finalisation.
 - The listing API and static site hosting (ADR-013) must work from the
   original when no index exists: the central directory for a zip, and a
   bounded sequential scan for a tar or tar.gz.
-- ADR-015 §4 describes extraction as the way an archive becomes servable.
-  That is no longer true for zip, and for the other formats it depends on
-  limit 1. ADR-001 and ADR-011 say so.
+- Extraction is no longer what makes a zip servable. For the other formats it
+  depends on limit 1. ADR-001 and ADR-011 say so.
 - An archive that is not extracted has no per-entry MD5 (§3). `file sync`
   compares the CRC-32 and size of a zip entry read in place. Without a
   comparable hash it downloads the entry.

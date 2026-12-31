@@ -98,7 +98,7 @@ The repository already has a precedent for "files derived from a parent version,
 
 The tradeoff is that thumbnails are not independently versioned, but they don't need to be: a thumbnail is always derived from exactly one parent version, and never edited independently.
 
-ADR-006 (DerivedAsset) remains the long-term model for genuinely independent derived data (FGB, COG, tile sets). Thumbnails are explicitly *not* that case — they're a fixed-cardinality presentation artifact, more like archive entries than like a converted dataset.
+ADR-015 is the model for converted data (FGB, COG, tile sets). Thumbnails are explicitly *not* that case: they are a fixed-cardinality presentation artifact, more like archive entries than like a converted dataset. They keep the rules of this ADR.
 
 ### Generation runtime
 
@@ -353,7 +353,7 @@ JPEG source to keep dev verification reliable. PNG decoding is covered by
 - [ADR-001](./001-archive-extraction.md) — Archive extraction (`_archive/` prefix, Container precedent)
 - [ADR-004](./004-storage-usage-tracking.md) — Storage usage accounting
 - [ADR-005](./005-asset-versioning.md) — Asset versioning
-- [ADR-006](./006-derived-asset-and-asset-edge.md) — Derived assets (consciously not used here; see §1)
+- [ADR-015](./015-engine-boundary-and-built-in-derivations.md): slots for converted data (not used here; see §1). It replaces ADR-006
 - [ADR-007](./007-webhooks-and-event-log.md) — Event log (not the trigger, see [Event trigger](#event-trigger))
 - [ADR-017](./017-content-addressed-blobs-and-integrity.md): where an original is stored, and upload verification
 - [ADR-008](./008-extractor-capacity.md) — Container capacity sizing
