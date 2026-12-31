@@ -3,13 +3,19 @@ import type { FileStorage, PutResult } from "../../core/asset/repository";
 import { bytesToHex, ChecksumMismatchError } from "../../core/asset/integrity";
 import { ORIGINAL_SIZE, readOriginalSize } from "../../core/asset/original-size";
 
+/** Each piece costs processor time whatever its size, and a body read as it arrives comes 4 KiB at a time. */
+const PIECE_BYTES = 256 * 1024;
+
+/** Workers-only: `value` holds `minimum` bytes, or fewer at the end of the stream. The project's stream types are the DOM ones. */
+type PieceReader = ReadableStreamBYOBReader & { readAtLeast(minimum: number, view: Uint8Array): Promise<ReadableStreamReadResult<Uint8Array>> };
+
 export class R2FileStorage implements FileStorage {
   constructor(private bucket: R2Bucket) {}
 
   /**
    * Integrity (ADR-017 §2). A declared SHA-256 is handed to R2, which hashes
    * what it receives and refuses the write on a mismatch — nothing is stored.
-   * Without one, each chunk is written to a `DigestStream` on its way to R2
+   * Without one, each piece is written to a `DigestStream` on its way to R2
    * and the digest is returned once the put has committed.
    */
   async put(key: string, body: ReadableStream<Uint8Array>, contentType: string, size: number, options?: { contentEncoding?: string; sha256?: string; originalSize?: number }): Promise<PutResult> {
@@ -34,23 +40,40 @@ export class R2FileStorage implements FileStorage {
 
     // Hash in line rather than with `tee()`: a tee lets the fast branch (the
     // digest) run ahead and the slow one (R2) buffer the difference, which for
-    // a 100 MB body is most of the Worker's memory. A transform keeps R2's
-    // backpressure on the whole pipe.
+    // a 100 MB body is most of the Worker's memory. One pipe keeps R2's
+    // backpressure on all of it.
     // `crypto.DigestStream` is Workers-only; the project's `crypto` type is the
     // DOM one, which does not know it.
     const { DigestStream: Digest } = crypto as unknown as { DigestStream: typeof DigestStream };
     const digest = new Digest("SHA-256");
     const digestWriter = digest.getWriter();
-    const hashing = new TransformStream<Uint8Array, Uint8Array>({
-      async transform(chunk, controller) {
-        await digestWriter.write(chunk);
-        controller.enqueue(chunk);
+    // Only a byte stream can be read in pieces of a chosen size, and not every
+    // body is one.
+    const reader = body.pipeThrough(new IdentityTransformStream()).getReader({ mode: "byob" }) as PieceReader;
+    let left = size;
+    const hashing = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        // R2 may store the object once it has the declared bytes, so the last
+        // piece asks for one more and is held back when it comes. Each piece has
+        // its own buffer, which nothing fills again while R2 reads it.
+        const length = left > PIECE_BYTES ? PIECE_BYTES : left + 1;
+        const { done, value } = await reader.readAtLeast(length, new Uint8Array(length));
+        if (done) {
+          await digestWriter.close();
+          controller.close();
+          return;
+        }
+        if (value.byteLength > left) {
+          await reader.cancel().catch(() => {});
+          throw new Error(`body exceeds declared Content-Length ${size}`);
+        }
+        left -= value.byteLength;
+        await digestWriter.write(value);
+        controller.enqueue(value);
       },
-      async flush() {
-        await digestWriter.close();
-      },
-    });
-    body.pipeThrough(hashing).pipeTo(writable).catch(() => {}); // errors propagate through readable
+      cancel: (reason) => reader.cancel(reason),
+    }, { highWaterMark: 0 });
+    hashing.pipeTo(writable).catch(() => {}); // errors propagate through readable
     await this.bucket.put(key, readable, { httpMetadata, customMetadata });
     return { sha256: bytesToHex(await digest.digest) };
   }
