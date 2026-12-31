@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { BearerCredential } from "../../core/auth/types";
 import type { ProjectAction, WorkspaceAction } from "../../core/auth/permissions";
 import { TenancyUnavailableError, UnknownAccountError } from "../../core/tenancy/port";
+import { waiting } from "../../core/request-log/times";
 import { MAX_ID_LENGTH } from "../../shared/api";
 import { DIRECTORY_SERVICE } from "./roles";
 
@@ -62,13 +63,13 @@ export class DirectoryClient {
   }
 
   async me(credential: BearerCredential): Promise<string> {
-    const { id } = await this.request(credential, "GET", "/api/users/me", undefined, meWire);
+    const { id } = await waiting("directory.me", () => this.request(credential, "GET", "/api/users/me", undefined, meWire));
     return id;
   }
 
   async workspacesOf(credential: BearerCredential, userId: string): Promise<DirectoryWorkspace[]> {
     const path = `/api/workspaces?user_id=${encodeURIComponent(userId)}`;
-    const wire = await this.request(credential, "GET", path, undefined, workspacesWire);
+    const wire = await waiting("directory.list", () => this.request(credential, "GET", path, undefined, workspacesWire));
     return wire.map((ws) => ({
       id: ws.id,
       name: ws.name,
@@ -87,7 +88,7 @@ export class DirectoryClient {
       workspace_alias: check.workspaceAlias,
       ...(check.kind === "project" ? { [RESOURCE_ID_FIELD]: check.projectId } : {}),
     };
-    const { allowed } = await this.request(credential, "POST", "/api/permissions/check", body, checkWire);
+    const { allowed } = await waiting("directory.check", () => this.request(credential, "POST", "/api/permissions/check", body, checkWire));
     return allowed;
   }
 
@@ -147,6 +148,7 @@ if (import.meta.vitest) {
   const { test, expect, vi, describe, afterEach } = import.meta.vitest;
   const { inspect } = await import("node:util");
   const { BearerCredential } = await import("../../core/auth/types");
+  const { RequestTimes, within } = await import("../../core/request-log/times");
 
   const TOKEN = "secret-token";
   const credential = new BearerCredential(TOKEN);
@@ -172,6 +174,31 @@ if (import.meta.vitest) {
       const [url, init] = fetchMock.mock.calls[0];
       expect(url).toBe("http://directory.test/api/users/me");
       expect(new Headers(init.headers).get("Authorization")).toBe(`Bearer ${TOKEN}`);
+    });
+
+    test("each call counts under its own name, with its time, in the request that made it", async () => {
+      let now = 0;
+      vi.spyOn(performance, "now").mockImplementation(() => now);
+      const { client } = clientAnswering(async (url) => {
+        const [ms, body] = url.endsWith("/me") ? [30, { id: "u1" }] : url.endsWith("/check") ? [20, { allowed: true }] : [50, [workspace]];
+        await Promise.resolve();
+        now += ms as number;
+        return Response.json(body);
+      });
+      const times = new RequestTimes();
+      await within(times, async () => {
+        await client.me(credential);
+        await client.workspacesOf(credential, "u1");
+        for (const action of ["read", "delete"] as const) await client.checkPermission(credential, { kind: "workspace", action, workspaceAlias: "team" as WorkspaceAlias });
+      });
+      expect(times.soFar().directory).toEqual({ me: { calls: 1, ms: 30 }, list: { calls: 1, ms: 50 }, check: { calls: 2, ms: 40 } });
+    });
+
+    test("a refused call counts too", async () => {
+      const { client } = clientAnswering(async () => new Response(null, { status: 401 }));
+      const times = new RequestTimes();
+      await expect(within(times, () => client.me(credential))).rejects.toBeInstanceOf(UnknownAccountError);
+      expect(times.soFar().directory).toMatchObject({ me: { calls: 1 } });
     });
 
     test("an empty user id makes the directory unavailable", async () => {

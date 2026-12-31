@@ -2,6 +2,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 export const WAITS = ["db", "store", "kv", "queue"] as const;
 export type WaitKind = (typeof WAITS)[number];
+/** The calls to an external directory: who the caller is, the caller's workspaces, and one decision. */
+export const DIRECTORY_CALLS = ["me", "list", "check"] as const;
+export type DirectoryCall = (typeof DIRECTORY_CALLS)[number];
+type Call = WaitKind | `directory.${DirectoryCall}`;
 
 /** `ms` is the time in which at least one of the calls was open, so calls that overlap do not add up. */
 export interface Wait {
@@ -44,11 +48,13 @@ const clock = () => performance.now();
 /** What one request waited for, and which route answered it. */
 export class RequestTimes {
   readonly #started = clock();
-  readonly #waits: Record<WaitKind, Tally> = { db: new Tally(), store: new Tally(), kv: new Tally(), queue: new Tally() };
+  readonly #tallies = new Map<Call, Tally>();
   #route: Route | null = null;
+  #dbRegion: string | undefined;
 
-  async during<T>(kind: WaitKind, call: () => Promise<T>): Promise<T> {
-    const tally = this.#waits[kind];
+  async during<T>(kind: Call, call: () => Promise<T>): Promise<T> {
+    const tally = this.#tallies.get(kind) ?? new Tally();
+    this.#tallies.set(kind, tally);
     tally.begin(clock());
     try {
       return await call();
@@ -62,10 +68,23 @@ export class RequestTimes {
     this.#route ??= route;
   }
 
-  soFar(): { ms: number; route: Route | null } & Record<WaitKind, Wait> {
+  /** The place of the database, as the database itself names it. The first one stays. */
+  databaseIn(region: string | undefined): void {
+    this.#dbRegion ??= region;
+  }
+
+  soFar(): { ms: number; route: Route | null; dbRegion: string | undefined; directory: Partial<Record<DirectoryCall, Wait>> } & Record<WaitKind, Wait> {
     const now = clock();
-    const { db, store, kv, queue } = this.#waits;
-    return { ms: Math.round(now - this.#started), route: this.#route, db: db.at(now), store: store.at(now), kv: kv.at(now), queue: queue.at(now) };
+    const of = (kind: WaitKind) => this.#tallies.get(kind)?.at(now) ?? { calls: 0, ms: 0 };
+    const directory: Partial<Record<DirectoryCall, Wait>> = {};
+    for (const call of DIRECTORY_CALLS) {
+      const tally = this.#tallies.get(`directory.${call}`);
+      if (tally) directory[call] = tally.at(now);
+    }
+    return {
+      ms: Math.round(now - this.#started), route: this.#route, dbRegion: this.#dbRegion,
+      db: of("db"), store: of("store"), kv: of("kv"), queue: of("queue"), directory,
+    };
   }
 }
 
@@ -80,7 +99,7 @@ export const within = <T>(times: RequestTimes, work: () => T): T => current.run(
 export const outside = <T>(work: () => T): T => current.exit(work);
 
 /** Runs `call`, and counts it when it belongs to a request that is being logged. */
-export function waiting<T>(kind: WaitKind, call: () => Promise<T>): Promise<T> {
+export function waiting<T>(kind: Call, call: () => Promise<T>): Promise<T> {
   const times = currentTimes();
   return times ? times.during(kind, call) : call();
 }

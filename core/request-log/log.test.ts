@@ -76,6 +76,15 @@ describe("the times of a request", () => {
     expect(JSON.stringify(lines)).not.toContain("zqmark");
   });
 
+  test("the time of a call that fails ends when it fails", async () => {
+    await logged({ method: "GET" }, async () => {
+      await waiting("directory.me", async () => { now += 30; throw new Error("refused"); }).catch(() => {});
+      now += 100;
+      return new Response();
+    });
+    expect(lines[0]).toMatchObject({ ms: 130, directory: { me: { calls: 1, ms: 30 } } });
+  });
+
   test("two requests at once keep their calls apart", async () => {
     const [one, two] = [gate(), gate()];
     const first = logged({ method: "GET" }, async () => { await waiting("db", () => one.opened); return new Response(); });
@@ -104,6 +113,32 @@ describe("the times of a request", () => {
 });
 
 describe("the words of a line", () => {
+  test("the calls to a directory are there when there were any, each under its name", async () => {
+    await logged({ method: "GET" }, async () => {
+      await waiting("directory.list", taking(200));
+      await waiting("directory.check", taking(150));
+      return new Response();
+    });
+    expect(lines[0].directory).toEqual({ list: { calls: 1, ms: 200 }, check: { calls: 1, ms: 150 } });
+    await logged({ method: "GET" }, () => new Response());
+    expect(lines[1]).not.toHaveProperty("directory");
+  });
+
+  test.each<[string | undefined, string | undefined]>([
+    ...["WNAM", "ENAM", "WEUR", "EEUR", "APAC", "OC"].map((code): [string, string] => [code, code]), ["apac", undefined], ["zqmark", undefined], [undefined, undefined],
+  ])("the region %s of the database becomes %s", async (region, word) => {
+    await logged({ method: "GET" }, () => { currentTimes()!.databaseIn(region); return new Response(); });
+    expect(lines[0].dbRegion).toBe(word);
+  });
+
+  test("the first region stays", async () => {
+    await logged({ method: "GET" }, () => {
+      for (const region of ["APAC", undefined, "WEUR"]) currentTimes()!.databaseIn(region);
+      return new Response();
+    });
+    expect(lines[0].dbRegion).toBe("APAC");
+  });
+
   test("the route is its pattern, and an app that hands a request on does not replace it", async () => {
     const inner = new Hono();
     inner.use("*", noteRoute("site"));

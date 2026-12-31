@@ -26,6 +26,8 @@ With `REQUEST_LOG` set to `"true"`, Serve writes one line of JSON for each reque
 | `status` | The class of the status, `1xx` to `5xx` |
 | `ms` | The time until the response headers were ready |
 | `db`, `store`, `kv`, `queue` | How many calls the request made to the database, the object store, the key-value store and the queues, and for how long at least one of them was open |
+| `directory` | With an external directory (ADR-016), the same two numbers for `me` (who the caller is), `list` (the caller's workspaces) and `check` (one decision). Only the calls that the request made are there |
+| `dbRegion` | On Cloudflare, the region of the D1 database that answered: `WNAM`, `ENAM`, `WEUR`, `EEUR`, `APAC` or `OC` |
 | `at` | On Cloudflare, the three-letter code of the location that took the request |
 
 ### 1. The line is closed
@@ -50,6 +52,10 @@ Node shares its stores between requests, so a store cannot tell which request ca
 
 They would tell a caller why a request was refused, such as whether an asset exists.
 
+### 5. The directory is counted in its client
+
+The directory is not a port of ADR-012. All its calls pass through one client, which counts them. The client names them itself, so no address of the directory gets into a line.
+
 ## Consequences
 
 - A middleware that answers gives its own pattern. A bad token on the API has the route `/*`, and an unknown API path has `/api/v1/*`.
@@ -59,9 +65,10 @@ They would tell a caller why a request was refused, such as whether an asset exi
 - The S3-compatible API has one route, `/*`. Its operations differ only by `method`.
 - A Worker's clock moves only when it waits for I/O. `ms` there does not hold processor time.
 - A `put` of an upload lasts as long as its body takes to arrive, so `store.ms` of an upload is mostly the client's connection.
-- Not in the line: the time to send the body, the calls that a body makes while it is sent (a long file list reads its index then), work that goes on after the answer (a delete clears the stored files then; a call that began before the line was written still counts), requests to other services such as an external directory, the web pages, which these apps do not serve, and on Node the object store calls that a container makes through Serve.
+- Not in the line: the time to send the body, the calls that a body makes while it is sent (a long file list reads its index then), work that goes on after the answer (a delete clears the stored files then; a call that began before the line was written still counts), requests to other services such as an identity provider or an upstream store, the web pages, which these apps do not serve, and on Node the object store calls that a container makes through Serve.
 - An object that comes from an upstream store has the route of the lookup in Serve that came first. The time of the upstream is in `ms` only.
-- A request that waits for the archive index that another request is reading shows that wait in `ms` only.
+- A request that waits for something that another request is already reading, such as an archive index or the ID of the same caller in the directory, shows that wait in `ms` only.
+- `me`, `list` and `check` follow one another in a request, so their times add up to the time that the directory took. In a request without a body, `list` starts before anything needs it. It can then overlap with `db`, `store` and `kv`, so do not add it to them. If the answer is ready first, `list.ms` ends there, and the request did not wait for the list. To see how fast the directory is, use the lines that also have `check`.
 - On Node, a request to the public port from a container has no line. It is refused before Serve handles it.
 - On Node, the scheduled run at `/internal/cron` has a line without the calls that empty the queues and sweep the key-value table.
 - The line does not replace the logs of the platform. On Cloudflare the platform's own entry for a request, with its address, stays until an operator turns it off.

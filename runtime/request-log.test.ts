@@ -67,6 +67,8 @@ const lineSchema = z.strictObject({
   ms: z.int().nonnegative(),
   ...Object.fromEntries(WAITS.map((kind) => [kind, wait])) as Record<(typeof WAITS)[number], typeof wait>,
   at: z.literal("SIN").optional(),
+  directory: z.strictObject({ me: wait.optional(), list: wait.optional(), check: wait.optional() }).optional(),
+  dbRegion: z.enum(["WNAM", "ENAM", "WEUR", "EEUR", "APAC", "OC"]).optional(),
 });
 type Line = z.infer<typeof lineSchema>;
 
@@ -159,12 +161,21 @@ type Reply = Awaited<ReturnType<World["ask"]>>;
 
 let keys: object;
 let lost: string | null = null;
+/** What the directory says, with the mark in every name and ID. */
+const DIRECTORY: Record<string, unknown> = {
+  "/api/users/me": { id: `${MARK}-user` },
+  "/api/workspaces": [{ id: `${MARK}-workspace`, name: MARK, alias: MARK, members: [{ user_id: `${MARK}-user`, role: "owner" }] }],
+  "/api/permissions/check": { allowed: true },
+};
 beforeAll(async () => {
   keys = { keys: [{ ...(await exportJWK(publicKey)), kid: "k1", alg: "RS256" }] };
   vi.stubGlobal("fetch", async (input: string | URL | Request) => {
     const url = String(input instanceof Request ? input.url : input);
     if (url === `${ISSUER}.well-known/openid-configuration`) return Response.json({ issuer: ISSUER, jwks_uri: `${ISSUER}keys` });
     if (url === `${ISSUER}keys`) return Response.json(keys);
+    // Slow enough for the second request to join the first.
+    if (url.startsWith("https://directory-shared-")) await new Promise((resolve) => setTimeout(resolve, 20));
+    if (url.startsWith("https://directory-")) return Response.json(DIRECTORY[new URL(url).pathname]);
     lost = url;
     throw new Error(`${MARK} did not answer`);
   });
@@ -324,13 +335,31 @@ describe.each(RUNTIMES)("one line for each request on %s", (runtime) => {
   });
 
   test("a directory that does not answer", async () => {
-    const down = await world(runtime, { EXTERNAL_DIRECTORY_URL: "https://directory.example.test" });
+    const down = await world(runtime, { EXTERNAL_DIRECTORY_URL: `https://no-directory-${runtime}.example.test` });
     lost = null;
     const { status, lines } = await down.ask({ host: HOSTS.api, path: `/api/v1/assets/${down.ids.open}`, headers: down.user });
-    expect([status, lost]).toEqual([503, expect.stringContaining("https://directory.example.test/")]);
+    expect([status, lost]).toEqual([503, expect.stringContaining(`https://no-directory-${runtime}.example.test/`)]);
     const requests = lines.filter((line) => line.includes('"event":"request"'));
     expect(requests.map(faultsOf)).toEqual([[]]);
-    expect(JSON.parse(requests[0])).toMatchObject({ surface: "api", route: "/*", status: "5xx" });
+    expect(JSON.parse(requests[0])).toMatchObject({ surface: "api", route: "/*", status: "5xx", directory: { me: { calls: 1 } } });
+  });
+
+  test("a directory that answers", async () => {
+    // A user is remembered for each directory, so each runtime has its own.
+    const up = await world(runtime, { EXTERNAL_DIRECTORY_URL: `https://directory-${runtime}.example.test` });
+    const { status, lines } = await up.ask({ host: HOSTS.api, path: `/api/v1/projects?workspaceId=${MARK}-workspace`, headers: up.user });
+    expect(status).toBe(200);
+    expect(lines.map(faultsOf)).toEqual([[]]);
+    expect(JSON.parse(lines[0])).toMatchObject({ route: "/api/v1/projects", directory: { me: { calls: 1 }, list: { calls: 1 } } });
+  });
+
+  test("two requests that share one look-up of their caller count it once", async () => {
+    const up = await world(runtime, { EXTERNAL_DIRECTORY_URL: `https://directory-shared-${runtime}.example.test` });
+    const from = written.length;
+    await Promise.all([1, 2].map(() => up.ask({ host: HOSTS.api, path: `/api/v1/projects?workspaceId=${MARK}-workspace`, headers: up.user })));
+    const asked = written.slice(from).map((line) => (JSON.parse(line) as Line).directory);
+    expect(asked.map((directory) => directory?.list?.calls)).toEqual([1, 1]);
+    expect(asked.map((directory) => directory?.me?.calls ?? 0).sort()).toEqual([0, 1]);
   });
 
   test("the marks were there to be found", async () => {
@@ -434,6 +463,8 @@ describe("the check finds a line that says too much", () => {
     ["the method as it was sent", { method: "PROPFIND" }],
     ["the text of an error", { error: "no such table" }],
     ["the host as the surface", { surface: "serve.example.test" }],
+    ["a region that is not a code", { dbRegion: "Tokyo" }],
+    ["a call to the directory that has no name in the list", { directory: { find: { calls: 1, ms: 1 } } }],
     ["a place that is not a code", { at: "Singapore" }],
     ["a time that is text", { ms: "3" }],
     ["the mark in capitals", { route: "/ZQMARK" }],

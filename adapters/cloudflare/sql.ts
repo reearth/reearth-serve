@@ -3,6 +3,7 @@
  * (`core/sql/port.ts`, ADR-012 §3).
  */
 
+import { currentTimes } from "../../core/request-log/times";
 import type { Row, SqlClient, SqlResult, SqlStatement, SqlValue } from "../../core/sql/port";
 
 /** `SqlClient` over a Cloudflare D1 binding. */
@@ -29,6 +30,7 @@ export class D1SqlClient implements SqlClient {
 }
 
 function toResult(result: D1Result): SqlResult {
+  currentTimes()?.databaseIn(result.meta?.served_by_region);
   return {
     rows: (result.results ?? []) as Row[],
     rowsAffected: result.meta?.changes ?? 0,
