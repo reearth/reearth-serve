@@ -344,9 +344,10 @@ test("expired assets that cannot be deleted use up the budget of a run", async (
   later(2 * HOUR);
   const { deps } = runtime;
   const remove = vi.spyOn(deps.writes, "deleteAsset").mockRejectedValue(new Error("database is down"));
+  vi.spyOn(deps.writes, "deleteExpiredAssets").mockRejectedValue(new Error("database is down"));
   await cleanupExpiredAssets(deps.metadata, deps.storage, deps.jobs, deps, { budget: new SubrequestBudget(40) });
-  // 1 for the page, then 3 for each. The last starts with at least 7 left.
-  expect(remove).toHaveBeenCalledTimes(11);
+  // 2 for each group and 3 for each asset. The last asset starts with at least 7 left.
+  expect(remove).toHaveBeenCalledTimes(10);
 });
 
 test("a job that cannot be closed does not hold up the ones behind it", async () => {

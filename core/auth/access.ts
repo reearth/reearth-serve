@@ -173,6 +173,7 @@ if (import.meta.vitest) {
     const projects: ProjectStore = {
       save: vi.fn(), list: vi.fn(async () => []), delete: vi.fn(),
       find: vi.fn(async (id: string) => [wsProject, ownerless].find((p) => p.id === id) ?? null),
+      findMany: vi.fn(async () => []),
     };
     const members: MemberStore = {
       list: vi.fn(async () => ({ members: [] })), listForCaller: vi.fn(async () => []),

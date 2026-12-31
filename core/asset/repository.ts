@@ -243,6 +243,8 @@ export class AssetStillNeeded extends Error {
  */
 export type Publishing<Row> = { of(row: Row): CompatPublish; applied(): Promise<boolean> };
 
+export type ExpiredAsset = { asset: AssetMetadata; usageScopes: string[]; cleanupPrefix: string };
+
 /**
  * Writes that must land together or not at all (ADR-012 §3).
  *
@@ -364,6 +366,12 @@ export interface AtomicWrites {
     /** Like createVersion.replaces, throw NotCurrent unless this version is still served. */
     ifCurrent?: string;
   }): Promise<{ releasedSiteHosts: SiteHost[] }>;
+  /**
+   * What `deleteAsset` does for each asset with `ifExpiredAt` and `queuedAt`
+   * set to `at`, in one write, for all of them or for none. A throw says only
+   * that some asset could not go, or that the answer was lost.
+   */
+  deleteExpiredAssets(input: { assets: ExpiredAsset[]; at: number }): Promise<void>;
   /**
    * Change the user metadata of an asset, or of its later version `versionId`,
    * and record the archive notice the object then owes (ADR-019 section 7).

@@ -166,37 +166,21 @@ export class SqlAtomicWrites implements AtomicWrites {
     return { results, generation: Number(issued) };
   }
 
-  async deleteAsset({ asset, usageScopes, cleanupPrefix, queuedAt, releasedAt, ifExpiredAt, ifCurrent }: Parameters<AtomicWrites["deleteAsset"]>[0]) {
-    const now = Date.now();
-    const statements: SqlStatement[] = ifExpiredAt === undefined ? [] : [{ sql: REQUIRE_EXPIRED_SQL, args: [asset.id, ifExpiredAt] }];
-    const current = ifCurrent === undefined ? null : replacing(asset.id, ifCurrent, null)(1);
-    // A NULL filename aborts the batch even when the asset itself has gone.
-    if (current) statements.push({ sql: `INSERT INTO assets (id, filename) SELECT ?1, NULL WHERE NOT ${current.sql}`, args: current.args });
-    statements.push(...(usageScopes ?? []).map((scope) => ({
-      sql: USAGE_DECREMENT_FOR_ASSET_SQL,
-      args: [scope, asset.id, now],
-    })));
-    // Released while the rows that hold the bytes still exist.
-    statements.push(
-      ...blobReleaseForAssetStatements(asset.id, now),
-      classicRetireStatement("assets", asset.id, classicRetirement(asset, now), now),
-      classicRetireForVersionsStatement(asset.id, SINGLE_UPLOAD_EXPIRY_SECONDS * 1000, now),
-    );
-    const releaseIndex = statements.length;
-    statements.push(
-      { sql: SITE_HOSTS_RELEASE_BY_ASSET_SQL, args: [asset.id, releasedAt ?? now] },
-      ...compatDeleteByAsset(asset, now),
-      { sql: "DELETE FROM asset_versions WHERE asset_id = ?1", args: [asset.id] },
-      { sql: "DELETE FROM assets WHERE id = ?1", args: [asset.id] },
-    );
-    if (cleanupPrefix) statements.push({ sql: CLEANUP_PENDING_ADD_SQL, args: [cleanupPrefix, queuedAt ?? now] });
-    const results = await this.events.batch([siteHostsReleasedWithAsset(asset.id), assetDeleted(asset.id), ...statements]).catch(async (e: unknown) => {
-      if (current && String(e).includes("NOT NULL constraint failed: assets.filename")) throw new NotCurrent();
+  async deleteAsset(input: Parameters<AtomicWrites["deleteAsset"]>[0]) {
+    const { asset, ifExpiredAt, ifCurrent } = input;
+    const { steps, releaseIndex } = deleteAssetSteps(input, Date.now());
+    const results = await this.events.batch(steps).catch(async (e: unknown) => {
+      if (ifCurrent !== undefined && String(e).includes("NOT NULL constraint failed: assets.filename")) throw new NotCurrent();
       const needed = ifExpiredAt !== undefined
         && await queryFirst(this.db, `SELECT 1 FROM assets WHERE ${STILL_NEEDED}`, [asset.id, ifExpiredAt]).catch(() => null);
       throw needed ? new AssetStillNeeded() : e;
     });
     return { releasedSiteHosts: results[releaseIndex].rows.map(parseSiteHost) };
+  }
+
+  async deleteExpiredAssets({ assets, at }: Parameters<AtomicWrites["deleteExpiredAssets"]>[0]): Promise<void> {
+    const now = Date.now();
+    await this.events.batch(assets.flatMap((asset) => deleteAssetSteps({ ...asset, queuedAt: at, ifExpiredAt: at }, now).steps));
   }
 
   async deleteVersion({ version, usageScopes = [], cleanupPrefixes = [], queuedAt, rejected }: Parameters<AtomicWrites["deleteVersion"]>[0]): Promise<boolean> {
@@ -256,6 +240,35 @@ export class SqlAtomicWrites implements AtomicWrites {
       ...(adopt ? blobAdoptStatements(assetId, adopt, Date.now()) : []),
     ]);
   }
+}
+
+/** Delete an asset with all it has. Of the results, the one at `releaseIndex` holds the site hosts it released. */
+function deleteAssetSteps(
+  { asset, usageScopes, cleanupPrefix, queuedAt, releasedAt, ifExpiredAt, ifCurrent }: Parameters<AtomicWrites["deleteAsset"]>[0], now: number,
+): { steps: (SqlStatement | EventDraft)[]; releaseIndex: number } {
+  const statements: SqlStatement[] = ifExpiredAt === undefined ? [] : [{ sql: REQUIRE_EXPIRED_SQL, args: [asset.id, ifExpiredAt] }];
+  const current = ifCurrent === undefined ? null : replacing(asset.id, ifCurrent, null)(1);
+  // A NULL filename aborts the batch even when the asset itself has gone.
+  if (current) statements.push({ sql: `INSERT INTO assets (id, filename) SELECT ?1, NULL WHERE NOT ${current.sql}`, args: current.args });
+  statements.push(...(usageScopes ?? []).map((scope) => ({
+    sql: USAGE_DECREMENT_FOR_ASSET_SQL,
+    args: [scope, asset.id, now],
+  })));
+  // Released while the rows that hold the bytes still exist.
+  statements.push(
+    ...blobReleaseForAssetStatements(asset.id, now),
+    classicRetireStatement("assets", asset.id, classicRetirement(asset, now), now),
+    classicRetireForVersionsStatement(asset.id, SINGLE_UPLOAD_EXPIRY_SECONDS * 1000, now),
+  );
+  const releaseIndex = statements.length;
+  statements.push(
+    { sql: SITE_HOSTS_RELEASE_BY_ASSET_SQL, args: [asset.id, releasedAt ?? now] },
+    ...compatDeleteByAsset(asset, now),
+    { sql: "DELETE FROM asset_versions WHERE asset_id = ?1", args: [asset.id] },
+    { sql: "DELETE FROM assets WHERE id = ?1", args: [asset.id] },
+  );
+  if (cleanupPrefix) statements.push({ sql: CLEANUP_PENDING_ADD_SQL, args: [cleanupPrefix, queuedAt ?? now] });
+  return { steps: [siteHostsReleasedWithAsset(asset.id), assetDeleted(asset.id), ...statements], releaseIndex };
 }
 
 /** Delete a version from 1. The last statement is the one that removes its row. */

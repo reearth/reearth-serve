@@ -264,6 +264,7 @@ if (import.meta.vitest) {
       saveVerified: vi.fn(async () => { throw new Error("not used"); }),
       editUserMeta: vi.fn(async () => { throw new Error("not used"); }),
       deleteAsset: vi.fn(async () => { throw new Error("not used"); }),
+      deleteExpiredAssets: vi.fn(async () => { throw new Error("not used"); }),
     };
     return { writes, calls };
   }

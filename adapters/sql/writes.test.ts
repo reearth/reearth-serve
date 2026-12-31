@@ -207,7 +207,7 @@ describe("SqlAtomicWrites with a compat publish", () => {
     await f.pending.add("assets/earlier/");
     const [{ createdAt }] = await f.pending.list(1);
     await write(publish(3, "lease-1", ["assets/earlier/"]));
-    await f.pending.remove("assets/earlier/", createdAt);
+    await f.pending.remove(["assets/earlier/"], createdAt);
     expect(await f.pending.list(10)).toMatchObject([{ prefix: "assets/earlier/" }]);
   });
 

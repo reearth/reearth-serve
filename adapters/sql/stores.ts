@@ -161,6 +161,11 @@ export class SqlProjectStore implements ProjectStore {
     return row ? rowToProject(row) : null;
   }
 
+  async findMany(ids: string[]): Promise<Project[]> {
+    const rows = await queryAll(this.db, "SELECT * FROM projects WHERE id IN (SELECT value FROM json_each(?1))", [JSON.stringify(ids)]);
+    return rows.map(rowToProject);
+  }
+
   async list(scope: ProjectListScope, { limit, cursor }: Page): Promise<Project[]> {
     const { clause, binds } = scope.kind === "workspace"
       ? { clause: "workspace_id = ?", binds: [scope.workspaceId] }
@@ -249,6 +254,10 @@ export class SqlJobStore implements JobStore {
 
   async delete(id: string): Promise<void> {
     await this.db.execute("DELETE FROM jobs WHERE id = ?1", [id]);
+  }
+
+  async deleteMany(ids: string[]): Promise<void> {
+    await this.db.execute("DELETE FROM jobs WHERE id IN (SELECT value FROM json_each(?1))", [JSON.stringify(ids)]);
   }
 
   async list(options: ListOptions): Promise<ListResult<Job>> {
@@ -944,8 +953,10 @@ export class SqlCleanupPendingStore implements CleanupPendingStore {
     return rows.map((row) => ({ prefix: row.prefix as string, createdAt: row.created_at as number }));
   }
 
-  async remove(prefix: string, queuedBy: number): Promise<void> {
-    await this.db.execute("DELETE FROM cleanup_pending WHERE prefix = ?1 AND created_at <= ?2", [prefix, queuedBy]);
+  async remove(prefixes: string[], queuedBy: number): Promise<void> {
+    await this.db.execute(
+      "DELETE FROM cleanup_pending WHERE prefix IN (SELECT value FROM json_each(?1)) AND created_at <= ?2", [JSON.stringify(prefixes), queuedBy],
+    );
   }
 
   async backlog(now: number): Promise<{ expired: Waiting; queued: Waiting }> {

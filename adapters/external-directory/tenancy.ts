@@ -60,6 +60,7 @@ if (import.meta.vitest) {
   const projects: ProjectStore = {
     save: async () => {}, list: async () => [], delete: async () => "deleted",
     find: async (id) => (id === teamProject.id ? teamProject : null),
+    findMany: async (ids) => (ids.includes(teamProject.id) ? [teamProject] : []),
   };
 
   function fakeDirectory() {

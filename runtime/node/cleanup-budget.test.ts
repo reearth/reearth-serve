@@ -116,6 +116,8 @@ test.each([45, 900])("with more work than a run can do in every step and %i queu
   deps.compatUpstreams = { maxImportBytes: 1 } as Deps["compatUpstreams"];
   deps.compatNotice = {} as Deps["compatNotice"];
   const imports = vi.spyOn(deps.compat.imports, "claim").mockResolvedValue(null);
+  // Expiry at its dearest: every group is refused, and its assets go one by one.
+  vi.spyOn(deps.writes, "deleteExpiredAssets").mockRejectedValue(new Error("refused"));
   const notices = vi.spyOn(deps.compat.notices, "claim").mockResolvedValue({ messageId: "m", attempts: 0 } as never);
   vi.spyOn(deps.compat.notices, "settle").mockResolvedValue(undefined as never);
   vi.setSystemTime(NOW + 48 * HOUR);
@@ -280,7 +282,7 @@ test("a run logs how much still waits and for how long, and nothing when nothing
   const lines = () => vi.mocked(console.warn).mock.calls.map(([line]) => String(line)).filter((line) => line.includes("still wait"));
   neverEmpty("assets/large");
   await deps.pendingCleanup.add("assets/large/");
-  await expire(0, 100);
+  await expire(0, 150);
   vi.setSystemTime(Date.now() + 30 * 60_000);
   await handleScheduled(deps);
   const { length: left } = await expired();
@@ -291,7 +293,7 @@ test("a run logs how much still waits and for how long, and nothing when nothing
   ]);
 
   vi.mocked(console.warn).mockClear();
-  await deps.pendingCleanup.remove("assets/large/", Date.now());
+  await deps.pendingCleanup.remove(["assets/large/"], Date.now());
   await handleScheduled(deps);
   await handleScheduled(deps);
   vi.mocked(console.warn).mockClear();

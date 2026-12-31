@@ -12,7 +12,7 @@ import { createApp } from "../../core/app";
 import type { Deps } from "../../core/types";
 import type { AssetMetadata, AssetVersion } from "../../core/asset/model";
 import type { SiteHosting } from "../../shared/api";
-import { AssetGone, HoldLost, NotCurrent, ProjectGone, type AccessChange, type AssetPatch, type AssetProtection, type ListResult, type MetadataStore, type OpenAccess, type ServedAsset, type VersionPatch, type VersionStore } from "../../core/asset/repository";
+import { AssetGone, AssetStillNeeded, HoldLost, NotCurrent, ProjectGone, type AccessChange, type AssetPatch, type AssetProtection, type ListResult, type MetadataStore, type OpenAccess, type ServedAsset, type VersionPatch, type VersionStore } from "../../core/asset/repository";
 import { hashPassword } from "../../core/access/password";
 import type { Session, SessionStore } from "../../core/session/repository";
 import { CERTIFICATE_RELEASED, claimTime, RELEASED_SUBDOMAIN_QUOTA, SITE_HOST_QUOTA, type SiteHost, type SiteHostClaim, type SiteHostInsertResult, type SiteHostPatch, type SiteHostStore } from "../../core/site/repository";
@@ -572,6 +572,14 @@ export async function fixture(overrides?: Partial<Deps>) {
         for (const [id, v] of versions.versions) if (v.assetId === asset.id) versions.versions.delete(id);
         compat.dropAsset(asset);
         return { releasedSiteHosts: siteHosts.releaseByAsset(asset.id, releasedAt ?? Date.now()) };
+      },
+      async deleteExpiredAssets({ assets, at }) {
+        const needed = assets.some(({ asset: { id } }) => {
+          const row = metadata.assets.get(id);
+          return row && !(row.expiresAt > 0 && row.expiresAt < at);
+        });
+        if (needed) throw new AssetStillNeeded();
+        for (const asset of assets) await deps.writes.deleteAsset(asset);
       },
       async editUserMeta({ target: { assetId, versionId }, edit, notice, now }) {
         const rows: Map<string, { userMeta?: Record<string, unknown>; originalDeleted?: boolean }> = versionId === null ? metadata.assets : versions.versions;

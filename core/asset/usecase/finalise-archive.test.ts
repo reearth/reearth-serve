@@ -147,6 +147,7 @@ describe("upload paths", { timeout: 60_000 }, () => {
     editUserMeta: async () => null,
     deleteVersion: async () => false,
     deleteAsset: async () => ({ deleted: false }) as never,
+    deleteExpiredAssets: async () => {},
   };
   const zipBody = () => {
     const bytes = writeZip(manyEntries());
