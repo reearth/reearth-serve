@@ -1,7 +1,7 @@
 import type { Command } from "commander";
 import { PATHS } from "../shared/paths";
 import type { StorageUsage, Workspace, Member, Role } from "../shared/api";
-import { apiGet, apiList, apiPost, apiDelete, apiPatch, formatStorageUsage, output } from "./helpers";
+import { apiGet, apiList, apiPost, apiDelete, apiPatch, formatStorageUsage, formatTimestamp, output } from "./helpers";
 import { loadConfig, saveConfig } from "./config";
 
 interface MeResponse {
@@ -9,16 +9,12 @@ interface MeResponse {
   workspaces: (Workspace & { role: string })[];
 }
 
-function timestamp(ms: number | undefined): string {
-  return ms === undefined ? "unknown" : new Date(ms).toISOString();
-}
-
 function formatWorkspace(ws: Workspace & { role?: string; storageUsage?: StorageUsage | null }): string {
   const lines = [
     `ID:      ${ws.id}`,
     `Name:    ${ws.name}`,
-    `Created: ${timestamp(ws.createdAt)}`,
-    `Updated: ${timestamp(ws.updatedAt)}`,
+    `Created: ${formatTimestamp(ws.createdAt)}`,
+    `Updated: ${formatTimestamp(ws.updatedAt)}`,
   ];
   if (ws.storageUsage !== undefined) lines.push(`Storage: ${formatStorageUsage(ws.storageUsage)}`);
   if (ws.role) lines.push(`Role:    ${ws.role}`);
@@ -32,7 +28,7 @@ function requireWorkspace(): string {
 }
 
 function formatMember(m: Member): string {
-  return `${m.userId}  ${m.role}  (joined ${timestamp(m.createdAt)})`;
+  return `${m.userId}  ${m.role}  (joined ${formatTimestamp(m.createdAt)})`;
 }
 
 export function registerWorkspaceCommands(
