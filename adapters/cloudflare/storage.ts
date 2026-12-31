@@ -165,7 +165,7 @@ export class R2FileStorage implements FileStorage {
       const offset = Math.min(range.offset, obj.size);
       result.range = {
         offset,
-        length: "body" in obj ? Math.min(range.length, obj.size - offset) : 0,
+        length: Math.min(range.length, obj.size - offset),
         totalSize: obj.size,
       };
     }
