@@ -9,6 +9,40 @@ const PIECE_BYTES = 256 * 1024;
 /** Workers-only: `value` holds `minimum` bytes, or fewer at the end of the stream. The project's stream types are the DOM ones. */
 type PieceReader = ReadableStreamBYOBReader & { readAtLeast(minimum: number, view: Uint8Array): Promise<ReadableStreamReadResult<Uint8Array>> };
 
+/**
+ * Reads `body` in pieces of `length` bytes, fewer only at its end and none
+ * after it. Each has a buffer of its own. Without a pipe in between, a cancel
+ * of `reader` reaches a source that is waiting for its next bytes: a pipe into
+ * a native stream notices only when it writes.
+ */
+function piecesOf(body: ReadableStream<Uint8Array>) {
+  try {
+    const reader = body.getReader({ mode: "byob" }) as PieceReader;
+    return { reader, next: async (length: number) => (await reader.readAtLeast(length, new Uint8Array(length))).value ?? new Uint8Array(0) };
+  } catch {
+    // Not a byte stream, or locked: then the next line throws.
+  }
+  const reader = body.getReader();
+  let rest: Uint8Array = new Uint8Array(0);
+  const next = async (length: number) => {
+    const piece = new Uint8Array(length);
+    let filled = 0;
+    while (filled < length) {
+      if (rest.length === 0) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        rest = value;
+      }
+      const part = rest.subarray(0, length - filled);
+      piece.set(part, filled);
+      filled += part.length;
+      rest = rest.subarray(part.length);
+    }
+    return piece.subarray(0, filled);
+  };
+  return { reader, next };
+}
+
 export class R2FileStorage implements FileStorage {
   constructor(private bucket: R2Bucket) {}
 
@@ -40,41 +74,42 @@ export class R2FileStorage implements FileStorage {
 
     // Hash in line rather than with `tee()`: a tee lets the fast branch (the
     // digest) run ahead and the slow one (R2) buffer the difference, which for
-    // a 100 MB body is most of the Worker's memory. One pipe keeps R2's
+    // a 100 MB body is most of the Worker's memory. One loop keeps R2's
     // backpressure on all of it.
     // `crypto.DigestStream` is Workers-only; the project's `crypto` type is the
     // DOM one, which does not know it.
     const { DigestStream: Digest } = crypto as unknown as { DigestStream: typeof DigestStream };
     const digest = new Digest("SHA-256");
-    const digestWriter = digest.getWriter();
-    // Only a byte stream can be read in pieces of a chosen size, and not every
-    // body is one.
-    const reader = body.pipeThrough(new IdentityTransformStream()).getReader({ mode: "byob" }) as PieceReader;
-    let left = size;
-    const hashing = new ReadableStream<Uint8Array>({
-      async pull(controller) {
+    const { reader, next } = piecesOf(body);
+    const hashing = digest.getWriter();
+    const storing = writable.getWriter();
+    const copy = async () => {
+      let left = size;
+      for (;;) {
         // R2 may store the object once it has the declared bytes, so the last
-        // piece asks for one more and is held back when it comes. Each piece has
-        // its own buffer, which nothing fills again while R2 reads it.
-        const length = left > PIECE_BYTES ? PIECE_BYTES : left + 1;
-        const { done, value } = await reader.readAtLeast(length, new Uint8Array(length));
-        if (done) {
-          await digestWriter.close();
-          controller.close();
-          return;
-        }
-        if (value.byteLength > left) {
-          await reader.cancel().catch(() => {});
-          throw new Error(`body exceeds declared Content-Length ${size}`);
-        }
-        left -= value.byteLength;
-        await digestWriter.write(value);
-        controller.enqueue(value);
-      },
-      cancel: (reason) => reader.cancel(reason),
-    }, { highWaterMark: 0 });
-    hashing.pipeTo(writable).catch(() => {}); // errors propagate through readable
-    await this.bucket.put(key, readable, { httpMetadata, customMetadata });
+        // piece asks for one more and is held back when it comes: `writable`
+        // would hand on the declared bytes before it refuses the rest.
+        const piece = await next(left > PIECE_BYTES ? PIECE_BYTES : left + 1);
+        if (piece.byteLength === 0) break;
+        if (piece.byteLength > left) throw new Error(`body exceeds declared Content-Length ${size}`);
+        await hashing.write(piece);
+        await storing.write(piece);
+        left -= piece.byteLength;
+      }
+      await hashing.close();
+      await storing.close();
+    };
+    const stop = (reason: unknown) => {
+      reader.cancel(reason).catch(() => {});
+      storing.abort(reason).catch(() => {});
+    };
+    copy().catch(stop).finally(() => reader.releaseLock()); // errors propagate through readable
+    try {
+      await this.bucket.put(key, readable, { httpMetadata, customMetadata });
+    } catch (e) {
+      stop(e);
+      throw e;
+    }
     return { sha256: bytesToHex(await digest.digest) };
   }
 
