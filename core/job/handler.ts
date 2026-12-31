@@ -196,7 +196,8 @@ async function jobGone(c: Context<AppEnv>, id: string): Promise<Response> {
 /**
  * Whether the upload `id` can still become an asset. Its session cannot tell,
  * since it may outlive the completion. The write that uses up its reservation
- * adds the asset, so whoever gets false here finds that asset, unless it is deleted.
+ * adds the asset, so read the asset only after this: a completion in between
+ * then shows in one of the two.
  */
 async function isOpenUpload(c: Context<AppEnv>, id: string): Promise<boolean> {
   const session = await c.get("uploadSessions").find(id);

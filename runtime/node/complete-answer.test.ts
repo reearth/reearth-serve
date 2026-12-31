@@ -21,9 +21,7 @@ const PARTS = JSON.stringify({ parts: [{ partNumber: 1, etag: "a" }, { partNumbe
 let runtime: NodeRuntime;
 let app: ReturnType<typeof createApp>;
 let owner: Record<string, string>;
-/** The work that requests left for after their answers. */
 let left: Promise<void>[];
-/** The jobs that went to the queues, by the asset or version they are for. */
 let sent: string[];
 /** The parts that the store has not joined, by key. */
 let open: Set<string>;
@@ -357,6 +355,16 @@ describe.each(["one part", "parts"] as const)("a report of an extraction without
     expect((await report(upload.id)).status).toBe(404);
     expect(await runtime.deps.pendingCleanup.list(10)).toEqual([]);
     await handleScheduled(runtime.deps);
+    expect((await complete(upload)).status).toBe(201);
+    expect(await file(upload)).toBe(BODY);
+  });
+
+  test("leaves the bytes of an open upload alone when the ledger cannot be read", async () => {
+    const upload = await arrived();
+    const reading = vi.spyOn(runtime.deps.blobRefs, "find").mockRejectedValueOnce(new Error("the database is out"));
+    expect((await report(upload.id)).status).toBe(500);
+    expect(reading).toHaveBeenCalledOnce();
+    expect(await runtime.deps.pendingCleanup.list(10)).toEqual([]);
     expect((await complete(upload)).status).toBe(201);
     expect(await file(upload)).toBe(BODY);
   });
