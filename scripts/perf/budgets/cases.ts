@@ -20,7 +20,7 @@ export interface Case {
   /** Runs before each request and is not measured. */
   prepare?: () => Promise<Ask>;
   ask?: Ask;
-  /** Moves too many bytes to run except when memory is measured. */
+  /** Moves too many bytes to run with the others. Runs with `--memory`, or when `cpu.ts` or `profile.ts` names it. */
   heavy?: true;
   /** Start without the archives held in memory, or without anything a new process or isolate lacks. */
   cold?: "archives" | "process";
@@ -139,6 +139,7 @@ export function casesOf(server: Server, w: World): Case[] {
   cases.push(
     { name: "upload 1 KiB, project", type: "upload", prepare: async () => send("u.bin", fresh(1024), project), status: 201, check: holds('"id":"') },
     { name: "upload 1 MiB, project", type: "upload", prepare: async () => send("u.bin", fresh(MIB), project), status: 201, check: holds('"id":"') },
+    { name: "upload 8 MiB, project", type: "upload", heavy: true, prepare: async () => send("u.bin", fresh(8 * MIB), project), status: 201, check: holds('"id":"') },
     { name: "upload 64 MiB, project", type: "upload", heavy: true, prepare: async () => send("u.bin", fresh(64 * MIB), project), status: 201, check: holds('"id":"') },
     { name: "upload 1 KiB, declared hash", type: "upload", prepare: async () => { const b = fresh(1024); return send("u.bin", b, { ...project, "X-Content-SHA256": sha256(b) }); }, status: 201, check: holds('"id":"') },
     { name: "upload 1 KiB, new session", type: "upload-new-session", prepare: async () => send("u.bin", fresh(1024), {}), status: 201, check: holds('"id":"') },

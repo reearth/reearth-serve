@@ -341,6 +341,18 @@ Web-based management interface for non-engineer users.
 
 ---
 
+### Performance
+
+Work on speed that belongs to no single phase.
+
+- [x] **Request budgets**: CI fails when a type of request makes more calls or reads more rows than its budget, when the processor time of a zip's file list or of an upload goes over its limit, or when the Worker grows past its size ([details](./scripts/perf/budgets/README.md))
+- [x] **Request log**: one log line for each request, off by default ([ADR-022](./docs/adr/022-request-log.md))
+- [ ] **Budgets from production**: response times for each type of request, set from what production measures
+- [ ] **Processor time of the other requests in CI**: the file list of an extracted archive and the lists of assets vary too much between runs to check today
+- [ ] **Assets of a session**: the first page reads every asset of the session, and should read about as many rows as it shows
+
+---
+
 ## untiled Phases (out of scope for this repo)
 
 The following phases are the responsibility of [reearth-untiled](https://github.com/eukarya-inc/untiled). They are listed here for reference to show how serve and untiled work together across the full product roadmap.

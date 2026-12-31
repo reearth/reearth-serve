@@ -25,7 +25,7 @@ try {
   const world = await buildWorld(server, { large: !values.small, entries: values.entries ? Number(values.entries) : undefined });
   const profiler = await (server.runtime === "node" ? overHttp(server) : overInspector(server));
   const wanted = values.only.split("|");
-  for (const c of casesOf(server, world).filter((c) => !c.heavy && wanted.some((w) => c.name.includes(w)))) await profileCase(c, profiler);
+  for (const c of casesOf(server, world).filter((c) => (!c.heavy || c.name === values.only) && wanted.some((w) => c.name.includes(w)))) await profileCase(c, profiler);
 } finally {
   await server.stop();
 }
