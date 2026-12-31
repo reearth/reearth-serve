@@ -256,8 +256,10 @@ export class SqlJobStore implements JobStore {
     await this.db.execute("DELETE FROM jobs WHERE id = ?1", [id]);
   }
 
-  async deleteMany(ids: string[]): Promise<void> {
-    await this.db.execute("DELETE FROM jobs WHERE id IN (SELECT value FROM json_each(?1))", [JSON.stringify(ids)]);
+  async deleteEnded(ids: string[]): Promise<void> {
+    await this.db.execute(
+      "DELETE FROM jobs WHERE id IN (SELECT value FROM json_each(?1)) AND status NOT IN ('pending', 'running')", [JSON.stringify(ids)],
+    );
   }
 
   async list(options: ListOptions): Promise<ListResult<Job>> {

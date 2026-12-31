@@ -579,7 +579,9 @@ export async function fixture(overrides?: Partial<Deps>) {
           return row && !(row.expiresAt > 0 && row.expiresAt < at);
         });
         if (needed) throw new AssetStillNeeded();
+        const present = assets.filter(({ asset }) => metadata.assets.has(asset.id));
         for (const asset of assets) await deps.writes.deleteAsset(asset);
+        return present.map(({ asset }) => asset.id);
       },
       async editUserMeta({ target: { assetId, versionId }, edit, notice, now }) {
         const rows: Map<string, { userMeta?: Record<string, unknown>; originalDeleted?: boolean }> = versionId === null ? metadata.assets : versions.versions;

@@ -12,7 +12,11 @@ export interface JobStore {
   /** The newest job of `type` for an asset. */
   findForAsset(assetId: string, type: JobType): Promise<Job | null>;
   delete(id: string): Promise<void>;
-  deleteMany(ids: string[]): Promise<void>;
+  /**
+   * Deletes those of the jobs that neither wait nor run. The others are what
+   * finds the files that their run may still leave behind.
+   */
+  deleteEnded(ids: string[]): Promise<void>;
   list(options: ListOptions): Promise<ListResult<Job>>;
   /** Jobs to send again or to close, the least recently changed or tried first. */
   listRetriable?(stuckThresholdMs: number, maxRetries: number, limit?: number): Promise<Job[]>;

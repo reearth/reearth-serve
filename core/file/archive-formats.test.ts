@@ -74,7 +74,7 @@ class OneJob implements JobStore {
   async listStuck(): Promise<Job[]> { return []; }
   async listPending(): Promise<Job[]> { return []; }
   async delete(): Promise<void> {}
-  async deleteMany(): Promise<void> {}
+  async deleteEnded(): Promise<void> {}
 }
 
 async function arrive({ name, format, container }: Fixture, { settings = ARRIVAL, withIndex = true, status = "pending" }: Arrival = {}, original: Uint8Array = bytesOf(name)) {

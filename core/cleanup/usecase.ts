@@ -136,23 +136,27 @@ export async function cleanupExpiredAssets(
       }
       budget.charge();
       queuedAt = Date.now();
-      await writes.deleteExpiredAssets({
+      deletedAssets.push(...await writes.deleteExpiredAssets({
         assets: assets.map((asset) => ({
           asset, cleanupPrefix: assetPrefix(asset.id),
           usageScopes: usageScopes(asset.projectId ? found.get(asset.projectId) ?? { id: asset.projectId } : null),
         })),
         at: queuedAt,
-      });
+      }));
     } catch (e) {
       console.warn(`Cleanup: ${assets.length} expired assets could not be deleted in one write, so each gets its own:`, e);
       return false;
     }
     const ids = assets.map(({ id }) => id);
-    deletedAssets.push(...ids);
 
     try {
       budget.charge();
-      await jobs.deleteMany(ids);
+      await jobs.deleteEnded(ids);
+    } catch (e) {
+      console.error(`Cleanup: the jobs of ${ids.length} expired assets could not be deleted, and stay:`, e);
+      failures.push(e);
+    }
+    try {
       const { emptied, done } = await emptyTogether(storage, ids.map(assetPrefix), budget, failures);
       if (!done) budgetExhausted = true;
       if (emptied.length === 0) return true;
@@ -171,7 +175,13 @@ export async function cleanupExpiredAssets(
       // listed: earlier assets in this run can take a while to empty.
       const asset = await metadata.find(id);
       budget.charge();
-      if (!asset || !isExpired(asset, Date.now())) return;
+      if (!asset) {
+        // A group whose answer was lost did not get to its jobs.
+        await jobs.deleteEnded([id]);
+        budget.charge();
+        return;
+      }
+      if (!isExpired(asset, Date.now())) return;
 
       const prefix = assetPrefix(asset.id);
       const usageScopes = await usageScopesFor(projects, asset.projectId);
@@ -420,7 +430,7 @@ if (import.meta.vitest) {
 
   function mockRows() {
     return {
-      writes: { deleteAsset: vi.fn(async () => ({ releasedSiteHosts: [], queuedAt: 0 })), deleteExpiredAssets: vi.fn(async () => {}) },
+      writes: { deleteAsset: vi.fn(async () => ({ releasedSiteHosts: [], queuedAt: 0 })), deleteExpiredAssets: vi.fn(async () => []) },
       projects: { find: vi.fn(async () => null), findMany: vi.fn(async () => []) },
       pendingCleanup: { remove: vi.fn(async () => {}) },
     };
@@ -433,7 +443,7 @@ if (import.meta.vitest) {
       find: vi.fn(async (id: string) => existing.has(id) ? { id } as any : null),
       findForAsset: vi.fn(async () => null),
       delete: vi.fn(async (id: string) => { existing.delete(id); }),
-      deleteMany: vi.fn(async () => {}),
+      deleteEnded: vi.fn(async () => {}),
       list: vi.fn(async () => ({ items: [], cursor: undefined })),
     };
   }

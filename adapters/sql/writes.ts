@@ -178,9 +178,15 @@ export class SqlAtomicWrites implements AtomicWrites {
     return { releasedSiteHosts: results[releaseIndex].rows.map(parseSiteHost) };
   }
 
-  async deleteExpiredAssets({ assets, at }: Parameters<AtomicWrites["deleteExpiredAssets"]>[0]): Promise<void> {
+  async deleteExpiredAssets({ assets, at }: Parameters<AtomicWrites["deleteExpiredAssets"]>[0]): Promise<string[]> {
     const now = Date.now();
-    await this.events.batch(assets.flatMap((asset) => deleteAssetSteps({ ...asset, queuedAt: at, ifExpiredAt: at }, now).steps));
+    const deletes = assets.map((asset) => deleteAssetSteps({ ...asset, queuedAt: at, ifExpiredAt: at }, now));
+    const results = await this.events.batch(deletes.flatMap(({ steps }) => steps));
+    let end = 0;
+    return assets.flatMap(({ asset: { id } }, i) => {
+      end += deletes[i].resultCount;
+      return results[end - 1].rowsAffected > 0 ? [id] : [];
+    });
   }
 
   async deleteVersion({ version, usageScopes = [], cleanupPrefixes = [], queuedAt, rejected }: Parameters<AtomicWrites["deleteVersion"]>[0]): Promise<boolean> {
@@ -242,10 +248,14 @@ export class SqlAtomicWrites implements AtomicWrites {
   }
 }
 
-/** Delete an asset with all it has. Of the results, the one at `releaseIndex` holds the site hosts it released. */
+/**
+ * Delete an asset with all it has. Of the `resultCount` results, the one at
+ * `releaseIndex` holds the site hosts it released, and the last one is of the
+ * statement that removes its row.
+ */
 function deleteAssetSteps(
   { asset, usageScopes, cleanupPrefix, queuedAt, releasedAt, ifExpiredAt, ifCurrent }: Parameters<AtomicWrites["deleteAsset"]>[0], now: number,
-): { steps: (SqlStatement | EventDraft)[]; releaseIndex: number } {
+): { steps: (SqlStatement | EventDraft)[]; releaseIndex: number; resultCount: number } {
   const statements: SqlStatement[] = ifExpiredAt === undefined ? [] : [{ sql: REQUIRE_EXPIRED_SQL, args: [asset.id, ifExpiredAt] }];
   const current = ifCurrent === undefined ? null : replacing(asset.id, ifCurrent, null)(1);
   // A NULL filename aborts the batch even when the asset itself has gone.
@@ -260,6 +270,7 @@ function deleteAssetSteps(
     classicRetireStatement("assets", asset.id, classicRetirement(asset, now), now),
     classicRetireForVersionsStatement(asset.id, SINGLE_UPLOAD_EXPIRY_SECONDS * 1000, now),
   );
+  if (cleanupPrefix) statements.push({ sql: CLEANUP_PENDING_ADD_SQL, args: [cleanupPrefix, queuedAt ?? now] });
   const releaseIndex = statements.length;
   statements.push(
     { sql: SITE_HOSTS_RELEASE_BY_ASSET_SQL, args: [asset.id, releasedAt ?? now] },
@@ -267,8 +278,7 @@ function deleteAssetSteps(
     { sql: "DELETE FROM asset_versions WHERE asset_id = ?1", args: [asset.id] },
     { sql: "DELETE FROM assets WHERE id = ?1", args: [asset.id] },
   );
-  if (cleanupPrefix) statements.push({ sql: CLEANUP_PENDING_ADD_SQL, args: [cleanupPrefix, queuedAt ?? now] });
-  return { steps: [siteHostsReleasedWithAsset(asset.id), assetDeleted(asset.id), ...statements], releaseIndex };
+  return { steps: [siteHostsReleasedWithAsset(asset.id), assetDeleted(asset.id), ...statements], releaseIndex, resultCount: statements.length };
 }
 
 /** Delete a version from 1. The last statement is the one that removes its row. */

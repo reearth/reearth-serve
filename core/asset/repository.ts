@@ -369,9 +369,10 @@ export interface AtomicWrites {
   /**
    * What `deleteAsset` does for each asset with `ifExpiredAt` and `queuedAt`
    * set to `at`, in one write, for all of them or for none. A throw says only
-   * that some asset could not go, or that the answer was lost.
+   * that some asset could not go, or that the answer was lost. Returns the IDs
+   * of those that this write deleted, without those that had gone before.
    */
-  deleteExpiredAssets(input: { assets: ExpiredAsset[]; at: number }): Promise<void>;
+  deleteExpiredAssets(input: { assets: ExpiredAsset[]; at: number }): Promise<string[]>;
   /**
    * Change the user metadata of an asset, or of its later version `versionId`,
    * and record the archive notice the object then owes (ADR-019 section 7).

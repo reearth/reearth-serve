@@ -102,10 +102,10 @@ async function world(open: () => Promise<SqlClient>) {
     await put(blob ? `assets/${id}/files/x` : originalKey(asset));
     return asset;
   }
-  async function addVersion(id: string, assetId: string, { blob = false, extracting = false } = {}) {
+  async function addVersion(id: string, assetId: string, { blob = false, extracting = false, createdAt = 1 } = {}) {
     await stores.writes.createVersion({
       version: {
-        id, assetId, version: 0, filename: "f.txt", contentType: "text/plain", size: 7, createdAt: 1,
+        id, assetId, version: 0, filename: "f.txt", contentType: "text/plain", size: 7, createdAt,
         ...(blob && { sha256: SHA, integrity: "verified", blobKey: BLOB.key }),
       },
       usageScopes: scopesOf("p1"), original: await original(blob),
@@ -118,6 +118,7 @@ async function world(open: () => Promise<SqlClient>) {
     ...deps, db, blobRefs, add, addVersion, put,
     expire: (budget = new SubrequestBudget(700)) => cleanupExpiredAssets(deps.metadata, storage, jobs, deps, { budget }),
     drain: () => drainPendingCleanups(storage, pendingCleanup, new SubrequestBudget(700)),
+    jobIds: async () => (await db.execute("SELECT id FROM jobs ORDER BY id")).rows.map(({ id }) => id),
     ids: async () => (await db.execute("SELECT id FROM assets ORDER BY id")).rows.map(({ id }) => id),
     keys: async () => (await storage.list("")).keys.sort(),
     queued: async () => (await db.execute("SELECT prefix FROM cleanup_pending ORDER BY prefix")).rows.map(({ prefix }) => prefix),
@@ -149,6 +150,7 @@ async function furnish(w: World): Promise<void> {
   await w.add("a3", { blob: true });
   await w.addVersion("v1", "a3", { blob: true });
   await w.addVersion("v2", "a3");
+  await w.addVersion("v3", "a3", { createdAt: Date.now() });
   await w.add("a4", { projectId: "p2", createdAt: Date.now() });
   await w.add("a5", { projectId: undefined, sessionId: "s" });
   await w.add("live", { blob: true, expiresAt: 0 });
@@ -197,6 +199,13 @@ describe.each(Object.entries(engines))("expired assets on %s", (_, open) => {
     expect(await w.references()).toBe(1);
     expect(await w.usage()).toEqual({ anonymous: [0, 0], "project:p1": [10, 1], "project:p2": [0, 0], "workspace:ws1": [10, 1] });
     expect(await w.queued()).toEqual([]);
+    expect(await w.jobIds()).toEqual(["live"]);
+    // Where an upload URL may still write. The one of v2 ended long ago.
+    const retired = (await w.db.execute("SELECT key, zero_since FROM blob_refs WHERE state = 'retired' AND key LIKE 'assets/%' ORDER BY key")).rows;
+    expect(retired.map(({ key }) => key)).toEqual(["assets/a1/f.txt", "assets/a3/v/v3/f.txt", "assets/a4/f.txt", "assets/a5/f.txt"]);
+    for (const { key, zero_since } of retired) {
+      if (/v3|a4/.test(String(key))) expect(Number(zero_since), String(key)).toBeGreaterThan(Date.now() + HOUR / 2);
+    }
     expect((await w.db.execute("SELECT hostname FROM site_hosts WHERE released_at IS NULL")).rows).toEqual([{ hostname: "live.example.com" }]);
     expect((await w.db.execute("SELECT event_type, COUNT(*) AS n FROM webhook_deliveries WHERE event_type IN ('asset.deleted', 'site_host.released') GROUP BY 1 ORDER BY 1")).rows)
       .toEqual([{ event_type: "asset.deleted", n: 3 }, { event_type: "site_host.released", n: 2 }]);
@@ -231,14 +240,25 @@ describe.each(Object.entries(engines))("expired assets on %s", (_, open) => {
     expect(await w.deleted()).toEqual(["a1", "a3"]);
   });
 
+  test("an asset of the group without a project or an owner that is extended after it was read stays", async () => {
+    const w = await world(open);
+    for (const id of ["a1", "a2"]) await w.add(id, { projectId: undefined });
+    beforeWrite(w, () => w.metadata.update("a2", { expiresAt: Date.now() + HOUR }));
+    expect(await w.expire()).toMatchObject({ deletedAssets: ["a1"], failures: [] });
+    expect(await w.ids()).toEqual(["a2"]);
+    expect(await w.keys()).toEqual(["assets/a2/f.txt"]);
+    expect(await w.usage()).toEqual({ anonymous: [10, 1] });
+  });
+
   test("an asset of the group that its owner deletes after it was read is counted once", async () => {
     const w = await world(open);
     for (const id of ["a1", "a2", "live"]) await w.add(id, { blob: true, expiresAt: id === "live" ? 0 : 2 });
     beforeWrite(w, async () => w.writes.deleteAsset({
       asset: (await w.metadata.find("a2"))!, usageScopes: ["project:p1", "workspace:ws1"], cleanupPrefix: "assets/a2/", queuedAt: Date.now(),
     }));
-    await w.expire();
+    expect((await w.expire()).deletedAssets).toEqual(["a1"]);
     await w.drain();
+    expect(await w.jobIds()).toEqual(["live"]);
     expect(await w.ids()).toEqual(["live"]);
     expect(await w.usage()).toEqual({ "project:p1": [10, 1], "workspace:ws1": [10, 1] });
     expect(await w.references()).toBe(1);
@@ -262,7 +282,8 @@ describe.each(Object.entries(engines))("expired assets on %s", (_, open) => {
     const w = await world(open);
     for (let i = 0; i < 45; i++) await w.add(`a${i}`, { blob: i % 2 === 0 });
     await w.add("live", { blob: true, expiresAt: 0 });
-    await Promise.all([w.expire(), w.expire()]);
+    const runs = await Promise.all([w.expire(), w.expire()]);
+    expect(runs.flatMap(({ deletedAssets }) => deletedAssets).sort()).toEqual(Array.from({ length: 45 }, (_, i) => `a${i}`).sort());
     await w.drain();
     expect(await w.ids()).toEqual(["live"]);
     expect(await w.usage()).toEqual({ "project:p1": [10, 1], "workspace:ws1": [10, 1] });
@@ -273,7 +294,7 @@ describe.each(Object.entries(engines))("expired assets on %s", (_, open) => {
   });
 
   test.each<[string, (w: World) => [object, string]]>([
-    ["after the rows", (w) => [w.jobs, "deleteMany"]],
+    ["after the rows", (w) => [w.jobs, "deleteEnded"]],
     ["after some listings", (w) => [w.storage, "list"]],
     ["before the files", (w) => [w.storage, "deleteMany"]],
     ["before the prefixes leave the queue", (w) => [w.pendingCleanup, "remove"]],
@@ -303,9 +324,9 @@ describe.each(Object.entries(engines))("expired assets on %s", (_, open) => {
 
 const sqlite = () => world(engines.SQLite);
 
-test("an asset extended just before its rows would go keeps its bytes", async () => {
+test.each(["p1", undefined])("an asset of project %s extended just before its rows would go keeps its bytes", async (projectId) => {
   const w = await sqlite();
-  await w.add("a1");
+  await w.add("a1", { projectId });
   const remove = w.writes.deleteAsset.bind(w.writes);
   vi.spyOn(w.writes, "deleteAsset").mockImplementationOnce(async (input) => {
     await w.metadata.update("a1", { expiresAt: Date.now() + HOUR });
@@ -328,7 +349,7 @@ test("an asset whose rows cannot be written holds up no other, in its group or b
   expect(await w.queued()).toEqual([]);
 });
 
-test("a group whose write was applied, but whose answer was lost, leaves no file without a record", async () => {
+test("a group whose write was applied, but whose answer was lost, leaves no file without a record and no job", async () => {
   const w = await sqlite();
   for (const id of ["a1", "a2", "a3"]) await w.add(id);
   const write = w.writes.deleteExpiredAssets.bind(w.writes);
@@ -336,11 +357,38 @@ test("a group whose write was applied, but whose answer was lost, leaves no file
     await write(input);
     throw new Error("connection lost");
   });
-  await w.expire();
+  const calls = [vi.spyOn(w.db, "execute"), vi.spyOn(w.db, "batch")];
+  const budget = new SubrequestBudget(700);
+  await w.expire(budget);
+  expect(budget.spent).toBe(calls.reduce((sum, { mock }) => sum + mock.calls.length, 0));
+  expect(await w.jobIds()).toEqual([]);
   expect(await w.usage()).toEqual({ "project:p1": [0, 0], "workspace:ws1": [0, 0] });
   expect(await w.queued()).toEqual(["assets/a1/", "assets/a2/", "assets/a3/"]);
   await w.drain();
   expect(await w.keys()).toEqual([]);
+});
+
+test.each(["in the write of its group", "on its own"])("an extraction that still runs when its asset is found gone %s keeps its job", async (how) => {
+  const w = await sqlite();
+  for (const id of ["a1", "a2"]) await w.add(id);
+  beforeWrite(w, async () => {
+    await w.jobs.save({ ...(await w.jobs.find("a2"))!, status: "running" });
+    await w.writes.deleteAsset({ asset: (await w.metadata.find("a2"))!, usageScopes: ["project:p1", "workspace:ws1"] });
+    if (how === "on its own") throw new Error("refused");
+  });
+  expect(await w.expire()).toMatchObject({ deletedAssets: ["a1"], failures: [] });
+  // The scheduled run settles it, and queues the files that it left.
+  expect(await w.jobIds()).toEqual(["a2"]);
+});
+
+test("a group whose jobs cannot be deleted is emptied all the same, and the run says so", async () => {
+  const w = await sqlite();
+  for (const id of ["a1", "a2"]) await w.add(id);
+  const refused = new Error("refused");
+  vi.spyOn(w.jobs, "deleteEnded").mockRejectedValueOnce(refused);
+  expect((await w.expire()).failures).toEqual([refused]);
+  expect(await w.keys()).toEqual([]);
+  expect(await w.queued()).toEqual([]);
 });
 
 test.each(["list", "deleteMany"] as const)("a prefix whose %s the store refuses stays queued, and no file is left without one", async (call) => {

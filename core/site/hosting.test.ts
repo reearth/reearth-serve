@@ -41,7 +41,7 @@ class MemoryJobStore implements JobStore {
   async listStuck(): Promise<Job[]> { return []; }
   async listPending(): Promise<Job[]> { return []; }
   async delete(id: string): Promise<void> { this.jobs.delete(id); }
-  async deleteMany(ids: string[]): Promise<void> { for (const id of ids) this.jobs.delete(id); }
+  async deleteEnded(ids: string[]): Promise<void> { for (const id of ids) this.jobs.delete(id); }
 }
 
 /** Job + asset in one write, as the SQL adapter does it with a D1 batch. */
@@ -56,7 +56,7 @@ function memoryWrites(assets: Map<string, AssetMetadata>, versions: Map<string, 
       return true;
     },
     async deleteAsset() { return { releasedSiteHosts: [] }; },
-    async deleteExpiredAssets() {},
+    async deleteExpiredAssets() { return []; },
     async deleteVersion() { return true; },
     async saveVerified() { throw new Error("not used"); },
     async editUserMeta() { throw new Error("not used"); },
