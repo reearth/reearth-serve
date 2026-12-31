@@ -87,7 +87,7 @@ export async function cleanupExpiredAssets(
   if (metadata.listExpired) {
     const tried = new Set<string>();
     while (tried.size < maxAssets) {
-      // No more than one by one, so that the queue does not fill with files that this run has no calls for.
+      // Only as many as this run could delete one by one, or the queue fills with files that it has no calls for.
       const size = Math.min(ASSETS_PER_WRITE, maxAssets - tried.size, Math.floor((budget.remaining - 1) / CALLS_PER_ASSET));
       if (size < 1) {
         budgetExhausted = true;
@@ -115,7 +115,7 @@ export async function cleanupExpiredAssets(
 
   return { deletedAssets, budgetExhausted, failures };
 
-  // In both, the rows go first, with the prefix queued in the same write: an
+  // The rows go first, with the prefix queued in the same write: an
   // asset is never left without its files, and one whose files the store
   // refuses does not come back among the expired assets. The site hosts this
   // releases need no settling here: `releaseOutstandingCertificates` runs later

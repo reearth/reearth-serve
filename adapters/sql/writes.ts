@@ -249,9 +249,8 @@ export class SqlAtomicWrites implements AtomicWrites {
 }
 
 /**
- * Delete an asset with all it has. Of the `resultCount` results, the one at
- * `releaseIndex` holds the site hosts it released, and the last one is of the
- * statement that removes its row.
+ * Delete an asset with all it has. The result at `releaseIndex` holds the site
+ * hosts it released. The last of its `resultCount` results is for its row.
  */
 function deleteAssetSteps(
   { asset, usageScopes, cleanupPrefix, queuedAt, releasedAt, ifExpiredAt, ifCurrent }: Parameters<AtomicWrites["deleteAsset"]>[0], now: number,
