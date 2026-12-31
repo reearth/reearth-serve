@@ -145,10 +145,12 @@
       "ContentEncoding": {
         "type": "string",
         "enum": [
-          "gzip"
+          "gzip",
+          "identity"
         ],
         "x-enum-varnames": [
-          "ContentEncodingGzip"
+          "ContentEncodingGzip",
+          "ContentEncodingIdentity"
         ]
       },
       "XSkipExtraction": {
@@ -3385,7 +3387,7 @@
         "schema": {
           "$ref": "#/components/schemas/ContentEncoding"
         },
-        "description": "Only `gzip` is supported. Omit this header for uncompressed bytes. Clients must not send other values."
+        "description": "Encoding of the bytes sent, in upper or lower case. `gzip` requires gzip data. `identity`, an empty value or no header means that the bytes have no content encoding. Any other value, including a list, answers 415."
       },
       "OriginalSizeHeader": {
         "name": "X-Original-Size",
@@ -3394,9 +3396,10 @@
         "schema": {
           "type": "integer",
           "format": "int64",
+          "minimum": 0,
           "maximum": 9007199254740991
         },
-        "description": "Original uncompressed size (when Content-Encoding: gzip). Without it, or when gzip cannot hold that much in the uploaded bytes, a Range request for the file is answered with the whole file"
+        "description": "Original uncompressed size, written only with digits. It is used only with Content-Encoding: gzip but always checked. An empty value counts as no header. Any other value answers 400. Without it, or when gzip cannot hold that much in the uploaded bytes, a Range request for the file is answered with the whole file"
       },
       "SkipExtractionHeader": {
         "name": "X-Skip-Extraction",
@@ -3431,6 +3434,16 @@
       },
       "UnsupportedMediaType": {
         "description": "The request body must be JSON (`unsupported_media_type`)",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "UnsupportedContentEncoding": {
+        "description": "Content-Encoding is neither `gzip` nor `identity` (`unsupported_media_type`)",
         "content": {
           "application/problem+json": {
             "schema": {
@@ -4396,6 +4409,9 @@
           },
           "413": {
             "$ref": "#/components/responses/StorageCapacityExceeded"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedContentEncoding"
           },
           "422": {
             "$ref": "#/components/responses/ChecksumMismatch"
@@ -5714,6 +5730,9 @@
           },
           "413": {
             "$ref": "#/components/responses/StorageCapacityExceeded"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedContentEncoding"
           },
           "422": {
             "$ref": "#/components/responses/ChecksumMismatch"

@@ -1,7 +1,7 @@
 import type { StoredFile } from "../../core/asset/model";
 import type { FileStorage, PutResult } from "../../core/asset/repository";
 import { bytesToHex, ChecksumMismatchError } from "../../core/asset/integrity";
-import { ORIGINAL_SIZE, readOriginalSize } from "../original-size";
+import { ORIGINAL_SIZE, readOriginalSize } from "../../core/asset/original-size";
 
 export class R2FileStorage implements FileStorage {
   constructor(private bucket: R2Bucket) {}
