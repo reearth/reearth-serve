@@ -43,7 +43,7 @@ export const WORKER_KIB = 5_520;
  * cheaper, lower its limit.
  */
 export const CPU: Record<string, { limit: number; repeats: number }> = {
-  // Building the list twice gives 2.65 or more.
+  // Building the list twice gives 2.56 to 2.82.
   "file list, zip of many, cold": { limit: 2.4, repeats: 10 },
   // Hashing the bytes twice adds only 5 percent, so that passes.
   "upload 8 MiB, project": { limit: 9, repeats: 3 },

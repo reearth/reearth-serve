@@ -16,6 +16,8 @@ import { buildWorld } from "./world";
 
 const { values } = parseArgs({ options: { runs: { type: "string" } } });
 const MOST_RUNS = 3;
+const runs = Number(values.runs ?? MOST_RUNS);
+if (!(runs >= 1)) throw new Error(`--runs ${values.runs} is not a number of runs`);
 const ROUNDS = 5;
 /** The clock of a process counts in steps of 10 ms, so each measurement repeats its work to some 200 ms. */
 const WORK_REPEATS = 15;
@@ -25,7 +27,7 @@ const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[xs.length >> 1];
 const ratios = new Map<string, number[]>();
 const smallest = (name: string) => Math.min(...ratios.get(name)!);
 let names = Object.keys(CPU);
-for (let run = 0; run < Number(values.runs ?? MOST_RUNS) && names.length > 0; run++) {
+for (let run = 0; run < runs && names.length > 0; run++) {
   const server = await startServer("workers");
   try {
     const cpuMs = clockOf(workerdOf(process.pid));
