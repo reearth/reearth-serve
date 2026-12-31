@@ -48,7 +48,7 @@ export async function logged(
 }
 
 function write(times: RequestTimes, { method, status, location }: { method: string; status: number; location: unknown }): void {
-  const { ms, route, db, store, kv, queue, directory, dbRegion } = times.soFar();
+  const { ms, route, db, store, kv, queue, directory, dbRegion, about } = times.soFar();
   console.log(JSON.stringify({
     event: "request",
     surface: route?.surface ?? "none",
@@ -56,6 +56,7 @@ function write(times: RequestTimes, { method, status, location }: { method: stri
     method: METHODS.has(method) ? method : "other",
     status: `${Math.floor(status / 100)}xx`,
     ms, db, store, kv, queue,
+    file: about.file, access: about.access,
     ...(Object.keys(directory).length > 0 && { directory }),
     ...(dbRegion !== undefined && REGIONS.has(dbRegion) && { dbRegion }),
     ...(typeof location === "string" && /^[A-Z]{3}$/.test(location) && { at: location }),

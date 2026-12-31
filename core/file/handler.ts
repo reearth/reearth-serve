@@ -32,6 +32,7 @@ import {
 import { errorResponseSchema } from "../../shared";
 import { parseRange, resolveRange, sliceStream, withLength, withLengthOnceEnded, type RangeRequest } from "./stream";
 import { archiveFallback, fileSource, hasIndex, isRefused, locate, type Located, type Lookup } from "./locate";
+import { currentTimes } from "../request-log/times";
 import { CONTENT_SHA256_HEADER } from "../asset/integrity";
 import {
   isThumbnailSize,
@@ -178,6 +179,7 @@ fileRoutes.post(`/:id/${AUTH_PATH_SEGMENT}`, async (c) => {
   const id = c.req.param("id");
   const served = await c.get("versions").findServed(id);
   if (!served) return c.json({ error: "File not found" }, 404);
+  currentTimes()?.isAbout({ access: accessModeOf(served.asset) });
   const res = await handleAuthSubmit(served.asset, c.req.raw, accessDeps(c, served.asset, id));
   // Null means the asset is not protected: there is no auth endpoint on a
   // public asset, and saying so would confirm the ID.
@@ -244,6 +246,8 @@ async function serveRoute(c: Context<AppEnv, typeof FILE_PATH>): Promise<Respons
   }
 
   const { asset, version } = resolved;
+  // On the objects host, a key that names no object can resolve to the asset beside it.
+  if (c.get("deliveryHost") !== "objects") currentTimes()?.isAbout({ access: accessModeOf(asset) });
   const src = fileSource({ storage, archives: c.get("archives"), archiveSettings: c.get("archiveSettings") }, asset, version);
   const [own] = src.layouts;
   const filename = own.filename as AssetPath;
@@ -631,6 +635,7 @@ async function serveThumbnail(
     });
   }
 
+  currentTimes()?.isAbout({ file: "thumbnail" });
   const headers = new Headers({ "Content-Type": THUMBNAIL_CONTENT_TYPE, "Cache-Control": cacheControl });
   const etag = representationEtag(file.etag, { transformed: false });
   if (etag) headers.set("ETag", etag);
@@ -785,6 +790,7 @@ function changedWhileReadResponse(): Response {
 
 async function sendLocated(located: Located, opts: ServeOptions): Promise<Response> {
   const { file, rangeRead, mediaType, contentEncoding, displayName, originalSize } = located;
+  currentTimes()?.isAbout({ file: located.from });
   const { clientAcceptsGzip } = opts;
   const isGzipStored = contentEncoding === "gzip";
   // A part of a gzip-stored file is cut from its decoded bytes, whose ETag is weak.

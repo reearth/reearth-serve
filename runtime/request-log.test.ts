@@ -12,6 +12,9 @@ import { testKeyRing } from "../adapters/memory/key-ring";
 import { S3_HOST, S3_REGION, signS3, type S3Request } from "../adapters/memory/s3-fixture";
 import { createSqliteClient, DOMAIN_MIGRATIONS, NODE_MIGRATIONS } from "../adapters/memory/sqlite-node";
 import { MemoryFileStorage } from "../adapters/memory/storage";
+import { writeZip } from "../adapters/memory/zip";
+import type { AssetMetadata } from "../core/asset/model";
+import { legacyThumbKey } from "../core/asset/usecase/shared";
 import { resetJWKSCache } from "../core/auth/jwks";
 import { MAX_BODY_BYTES } from "../core/body-limit";
 import { issueAccessKey } from "../core/compat/access-key";
@@ -22,7 +25,7 @@ import { createArchiveCache } from "../core/archive";
 import { SYSTEM_ACTOR } from "../core/event/model";
 import type { SealedSecret } from "../core/webhook/secret";
 import { logged } from "../core/request-log/log";
-import { SURFACES, WAITS, waiting, type Surface } from "../core/request-log/times";
+import { ACCESS_MODES, FILES, SURFACES, WAITS, waiting, type Surface } from "../core/request-log/times";
 import worker from "./cloudflare/index";
 import { buildNodeRuntime } from "./node/deps";
 import { createNodeHandler } from "./node/index";
@@ -68,6 +71,8 @@ const lineSchema = z.strictObject({
   ...Object.fromEntries(WAITS.map((kind) => [kind, wait])) as Record<(typeof WAITS)[number], typeof wait>,
   at: z.literal("SIN").optional(),
   directory: z.strictObject({ me: wait.optional(), list: wait.optional(), check: wait.optional() }).optional(),
+  file: z.enum(FILES).optional(),
+  access: z.enum(ACCESS_MODES).optional(),
   dbRegion: z.enum(["WNAM", "ENAM", "WEUR", "EEUR", "APAC", "OC"]).optional(),
 });
 type Line = z.infer<typeof lineSchema>;
@@ -129,15 +134,25 @@ async function world(runtime: Runtime, settings: Record<string, string> = {}, re
   const user = `${MARK}-user`;
   await deps.projects.save({ id: `${MARK}-project`, name: MARK, ownerId: user, ...at });
   await deps.projects.save({ id: `${MARK}-buckets`, name: MARK, ownerId: user, workspaceId: `${MARK}-workspace`, ...at });
-  const asset = async (id: string, access: "public" | "restricted" = "public") => {
+  const asset = async (id: string, access: "public" | "restricted" = "public", row: Partial<AssetMetadata> = {}) => {
     await deps.metadata.save({
-      id, projectId: `${MARK}-project`, filename: `${MARK}.txt`, contentType: "text/plain", size: 5, createdAt: 1, expiresAt: 0, type: "file", status: "ready",
+      id, projectId: `${MARK}-project`, filename: `${MARK}.txt`, contentType: "text/plain", size: 5, createdAt: 1, expiresAt: 0, type: "file", status: "ready", ...row,
     }, 3600);
     if (access === "restricted") await deps.metadata.setProtection(id, { access });
     await deps.storage.put(`assets/${id}/${MARK}.txt`, new Response("hello").body!, "text/plain", 5);
     return id;
   };
   const ids = { open: await asset(`${MARK}-open`), closed: await asset(`${MARK}-closed`, "restricted"), renewed: await asset(`${MARK}-renewed`), doomed: await asset(`${MARK}-doomed`) };
+  const zipped = { type: "archive", archiveFormat: "zip", filename: `${MARK}.zip`, contentType: "application/zip" } as const;
+  const zip = new Uint8Array(writeZip([{ name: `${MARK}-folder/a.txt`, data: new TextEncoder().encode(MARK) }]));
+  const archives = {
+    unread: await asset(`${MARK}-unread`, "public", { ...zipped, status: "pending", size: zip.byteLength }),
+    extracted: await asset(`${MARK}-extracted`, "restricted", { ...zipped, fileCount: 1 }),
+  };
+  const put = (key: string, content: Uint8Array<ArrayBuffer>, type: string) => deps.storage.put(key, new Response(content).body!, type, content.byteLength);
+  await put(`assets/${archives.unread}/${MARK}.zip`, zip, "application/zip");
+  await put(`assets/${archives.extracted}/files/${MARK}/a.txt`, new TextEncoder().encode(MARK), "text/plain");
+  await put(legacyThumbKey(ids.open, "sm.webp"), new TextEncoder().encode(MARK), "image/webp");
   await deps.siteHosts.insert({
     hostname: HOSTS.site, assetId: ids.open, projectId: `${MARK}-project`, kind: "subdomain", verifiedAt: null, verificationToken: null,
     certificateStatus: null, disabledAt: null, previews: false, releasedAt: null, createdAt: 1, createdBy: null,
@@ -154,7 +169,7 @@ async function world(runtime: Runtime, settings: Record<string, string> = {}, re
     projectId: `${MARK}-buckets`, bucket: BUCKET, role: "editor", label: MARK, createdBy: user, apiOrigin: `https://${HOSTS.gcs}`, now: Date.now(),
   });
   await deps.compat.insertCredential(credential);
-  return { sql, ids, ask, s3, keyFile, user: { Authorization: `Bearer ${await tokenOf(user)}` } };
+  return { sql, ids, archives, ask, s3, keyFile, user: { Authorization: `Bearer ${await tokenOf(user)}` } };
 }
 type World = Awaited<ReturnType<typeof world>>;
 type Reply = Awaited<ReturnType<World["ask"]>>;
@@ -362,6 +377,40 @@ describe.each(RUNTIMES)("one line for each request on %s", (runtime) => {
     expect(asked.map((directory) => directory?.me?.calls ?? 0).sort()).toEqual([0, 1]);
   });
 
+  test("a line names the kind of the file that was sent and the access to its asset", async () => {
+    const { ids, archives, user } = w;
+    const token = { headers: user };
+    const reads: [string, Partial<Ask>, number, Partial<Line>][] = [
+      [`/files/${ids.open}/${MARK}.txt`, {}, 200, { file: "file", access: "public" }],
+      [`/files/${ids.open}/${MARK}.txt?thumb=sm`, {}, 200, { file: "thumbnail", access: "public" }],
+      [`/files/${ids.open}/${MARK}.txt?thumb=lg`, {}, 404, { access: "public" }],
+      [`/files/${archives.unread}/${MARK}-folder/a.txt`, {}, 200, { file: "archive-entry", access: "public" }],
+      [`/files/${archives.unread}/${MARK}-folder/none.txt`, {}, 404, { access: "public" }],
+      [`/files/${archives.extracted}/${MARK}/a.txt`, token, 200, { file: "extracted-entry", access: "restricted" }],
+      [`/files/${archives.extracted}/${MARK}/a.txt`, {}, 401, { access: "restricted" }],
+      [`/files/${MARK}/a.txt`, {}, 404, {}],
+      [`/files/${ids.closed}/_serve/auth`, { method: "POST" }, 404, { access: "restricted" }],
+      [`/${MARK}/${MARK}-a.txt`, { host: HOSTS.objects }, 200, { file: "file" }],
+      ["/api/v1/health", {}, 200, {}],
+    ];
+    for (const [path, more, status, facts] of reads) {
+      const reply = await w.ask({ host: HOSTS.api, path, ...more });
+      expect.soft(reply.status, path).toBe(status);
+      expect.soft(reply.lines.map(faultsOf), path).toEqual([[]]);
+      const { file, access } = JSON.parse(reply.lines[0]) as Line;
+      expect.soft({ file, access }, path).toEqual({ file: undefined, access: undefined, ...facts });
+    }
+  });
+
+  test("a word that is stored as the access mode does not get into the line", async () => {
+    const { rowsAffected } = await w.sql.execute(`UPDATE assets SET access = '${MARK}' WHERE id = '${w.ids.open}'`);
+    expect(rowsAffected).toBe(1);
+    const { lines } = await w.ask({ host: HOSTS.api, path: `/files/${w.ids.open}/${MARK}.txt` });
+    await w.sql.execute(`UPDATE assets SET access = NULL WHERE id = '${w.ids.open}'`);
+    expect(lines.map(faultsOf)).toEqual([[]]);
+    expect(JSON.parse(lines[0])).toMatchObject({ access: "password" });
+  });
+
   test("the marks were there to be found", async () => {
     const rows = await w.sql.execute("SELECT id, filename, project_id FROM assets");
     expect(rows.rows.every((row) => holdsMark(String(row.project_id)) && holdsMark(String(row.filename)))).toBe(true);
@@ -463,6 +512,8 @@ describe("the check finds a line that says too much", () => {
     ["the method as it was sent", { method: "PROPFIND" }],
     ["the text of an error", { error: "no such table" }],
     ["the host as the surface", { surface: "serve.example.test" }],
+    ["the type of the file as its kind", { file: "text/plain" }],
+    ["a mode that is not in the list", { access: "secret" }],
     ["a region that is not a code", { dbRegion: "Tokyo" }],
     ["a call to the directory that has no name in the list", { directory: { find: { calls: 1, ms: 1 } } }],
     ["a place that is not a code", { at: "Singapore" }],

@@ -45,12 +45,24 @@ export interface Route {
 /** A clock that cannot go back. */
 const clock = () => performance.now();
 
+export const FILES = ["file", "archive-entry", "extracted-entry", "upstream", "thumbnail"] as const;
+export const ACCESS_MODES = ["public", "password", "restricted"] as const;
+
+/** What a request for a file was about. */
+export interface FileFacts {
+  /** Where the file that was found is. */
+  file?: (typeof FILES)[number];
+  /** Who may read the asset, also when the request was refused. */
+  access?: (typeof ACCESS_MODES)[number];
+}
+
 /** What one request waited for, and which route answered it. */
 export class RequestTimes {
   readonly #started = clock();
   readonly #tallies = new Map<Call, Tally>();
   #route: Route | null = null;
   #dbRegion: string | undefined;
+  #about: FileFacts = {};
 
   async during<T>(kind: Call, call: () => Promise<T>): Promise<T> {
     const tally = this.#tallies.get(kind) ?? new Tally();
@@ -73,7 +85,11 @@ export class RequestTimes {
     this.#dbRegion ??= region;
   }
 
-  soFar(): { ms: number; route: Route | null; dbRegion: string | undefined; directory: Partial<Record<DirectoryCall, Wait>> } & Record<WaitKind, Wait> {
+  isAbout(facts: FileFacts): void {
+    this.#about = { ...this.#about, ...facts };
+  }
+
+  soFar(): { ms: number; route: Route | null; dbRegion: string | undefined; about: FileFacts; directory: Partial<Record<DirectoryCall, Wait>> } & Record<WaitKind, Wait> {
     const now = clock();
     const of = (kind: WaitKind) => this.#tallies.get(kind)?.at(now) ?? { calls: 0, ms: 0 };
     const directory: Partial<Record<DirectoryCall, Wait>> = {};
@@ -82,7 +98,7 @@ export class RequestTimes {
       if (tally) directory[call] = tally.at(now);
     }
     return {
-      ms: Math.round(now - this.#started), route: this.#route, dbRegion: this.#dbRegion,
+      ms: Math.round(now - this.#started), route: this.#route, dbRegion: this.#dbRegion, about: this.#about,
       db: of("db"), store: of("store"), kv: of("kv"), queue: of("queue"), directory,
     };
   }

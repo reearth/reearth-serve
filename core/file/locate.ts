@@ -17,6 +17,8 @@ export type Asked = { range: RangeRequest | null; ifRange: string | undefined };
 type OriginalSize = number | "unknown";
 
 export interface Located {
+  /** Where the bytes are: a stored upload, an archive read in place, an archive's extracted objects, or a bucket's upstream store. */
+  from: "file" | "archive-entry" | "extracted-entry" | "upstream";
   file: StoredFile;
   mediaType: StoredType;
   contentEncoding?: string;
@@ -99,6 +101,7 @@ export async function locateMain(storage: FileStorage, layout: Layout): Promise<
   if (!file) return null;
   const replaced = originalReplaced(layout, file.etag);
   return {
+    from: "file",
     file: tagged(file),
     mediaType: readStoredType(layout.contentType),
     contentEncoding: layout.contentEncoding,
@@ -125,6 +128,7 @@ async function locateExtracted(storage: FileStorage, layout: Layout, entryPath: 
   const file = await storage.get(key);
   if (!file) return null;
   return {
+    from: "extracted-entry",
     file,
     mediaType: readStoredType(file.contentType),
     contentEncoding: file.contentEncoding,
@@ -164,6 +168,7 @@ async function readOriginal(
     if (read.ok || read.reason === "unsatisfiable") {
       const length = read.file.range?.length ?? read.file.size;
       return {
+        from: "archive-entry",
         file: read.ok ? { ...read.file, body: withLength(read.file.body, length) } : read.file,
         mediaType: readStoredType(read.file.contentType),
         contentEncoding: read.file.contentEncoding,
