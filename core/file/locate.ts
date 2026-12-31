@@ -1,10 +1,12 @@
+import { isCompressiblePath } from "@reearth/compressible";
 import { openArchive, toArchivePath, type ArchiveCache, type ArchiveDeps, type ArchiveOpenFailure, type ArchivePath, type ArchiveSource } from "../archive";
 import type { ArchiveSettings } from "../asset/archive-settings";
 import { entryKey, originalReplaced, servedLayouts, type Layout, type ServedLayouts } from "../asset/layout";
 import type { AssetMetadata, AssetVersion, StoredFile } from "../asset/model";
 import type { FileStorage } from "../asset/repository";
+import { ifRangeHolds, representationEtag } from "./caching";
 import { readStoredType, type StoredType } from "./media-type";
-import { withLength, type RangeRequest } from "./stream";
+import { resolveRange, withLength, type RangeRequest } from "./stream";
 
 export const INDEX_FILE = "index.html";
 const NOT_FOUND_FILE = "404.html";
@@ -72,12 +74,12 @@ export async function locate(src: FileSource, filePath: string, asked: Asked): P
   let wantsEntry = false;
   for (const layout of src.layouts) {
     if (!layout.archive || (!wantsDirectory && filePath === layout.filename)) {
-      const found = await locateMain(src.storage, layout);
+      const found = await locateMain(src.storage, layout, asked);
       if (found) return found;
       continue;
     }
     wantsEntry = true;
-    const found = src.inPlace ? null : await locateExtracted(src.storage, layout, entryPath);
+    const found = src.inPlace ? null : await locateExtracted(src.storage, layout, entryPath, asked);
     if (found) return found;
   }
   const original = src.inPlace ?? src.missed;
@@ -85,7 +87,7 @@ export async function locate(src: FileSource, filePath: string, asked: Asked): P
   if (!wantsEntry || !original || !path) return null;
   const found = await readOriginal(src, original, path, asked);
   if (found !== "unreadable") return found;
-  return waitsForIndex(src) ? locateExtracted(src.storage, src.layouts[0], entryPath) : null;
+  return waitsForIndex(src) ? locateExtracted(src.storage, src.layouts[0], entryPath, asked) : null;
 }
 
 /** A zip needs no index, so one that cannot be read in place stays unread. Any other format may still get its index. */
@@ -93,11 +95,40 @@ function waitsForIndex({ inPlace }: FileSource): boolean {
   return inPlace?.format !== undefined;
 }
 
+/**
+ * The object at `key`, in part where `range` can be resolved before the read
+ * and `goesInPart` agrees on the object found, else whole. `size` is only what
+ * a row says, so compare the part with the size of the object before you send it.
+ */
+async function readObject(
+  storage: FileStorage, key: string, range: RangeRequest | null, size: number, goesInPart: (file: StoredFile) => boolean,
+): Promise<StoredFile | null> {
+  const part = resolveRange(range, size);
+  if (part.kind !== "part" || !Number.isSafeInteger(part.offset + part.length)) return storage.get(key);
+  // R2 throws for a range that starts at or past the end. The whole object then tells its size.
+  const file = await storage.get(key, { offset: part.offset, length: part.length }).catch(() => "failed" as const);
+  if (file === null) return null;
+  if (file === "failed") return storage.get(key);
+  if (file.range && goesInPart(file)) {
+    const { offset, length, totalSize } = file.range;
+    // `R2FileStorage` repeats the length it was asked for, even where the object ends sooner.
+    return { ...file, range: { offset, length: Math.min(length, totalSize - offset), totalSize } };
+  }
+  await file.body.cancel().catch(() => {});
+  return storage.get(key);
+}
+
+function allowsPart({ ifRange }: Asked, etag: string | undefined): boolean {
+  return ifRangeHolds(ifRange, representationEtag(etag, { transformed: false }));
+}
+
 /** The uploaded object itself, whatever the asset's type. */
-export async function locateMain(storage: FileStorage, layout: Layout): Promise<Located | null> {
+export async function locateMain(storage: FileStorage, layout: Layout, asked: Asked): Promise<Located | null> {
   const key = layout.originalKey;
   const tagged = (file: StoredFile) => (layout.etag ? { ...file, etag: layout.etag } : file);
-  const file = await storage.get(key);
+  const expectedEtag = layout.etag ?? layout.completedEtag;
+  const inPart = layout.contentEncoding !== "gzip" && (expectedEtag === undefined || allowsPart(asked, expectedEtag));
+  const file = await readObject(storage, key, inPart ? asked.range : null, layout.size, ({ etag }) => allowsPart(asked, layout.etag ?? etag));
   if (!file) return null;
   const replaced = originalReplaced(layout, file.etag);
   return {
@@ -123,9 +154,11 @@ function declaredSize(size: number | undefined, stored: number): OriginalSize {
   return size !== undefined && Number.isSafeInteger(size) && size > 0 && size <= stored * MAX_GZIP_RATIO ? size : "unknown";
 }
 
-async function locateExtracted(storage: FileStorage, layout: Layout, entryPath: string): Promise<Located | null> {
+async function locateExtracted(storage: FileStorage, layout: Layout, entryPath: string, asked: Asked): Promise<Located | null> {
   const key = entryKey(layout, entryPath);
-  const file = await storage.get(key);
+  // The extraction stores most files with such a name as gzip, which is read from its start.
+  const inPart = !isCompressiblePath(entryPath);
+  const file = await readObject(storage, key, inPart ? asked.range : null, Infinity, ({ contentEncoding, etag }) => contentEncoding !== "gzip" && allowsPart(asked, etag));
   if (!file) return null;
   return {
     from: "extracted-entry",

@@ -2,7 +2,7 @@
   "health": "db 0 in 0, store 0, kv 0 + 0, queue 0, directory 0, fetch 0",
   "file 1 KiB": "db 2 in 1, store 1, kv 0 + 0, queue 0, directory 0, fetch 0",
   "file 1 MiB": "db 2 in 1, store 1, kv 0 + 0, queue 0, directory 0, fetch 0",
-  "file, 1 MiB range of the largest": "db 2 in 1, store 2, kv 0 + 0, queue 0, directory 0, fetch 0; OVER store 2 > 1",
+  "file, 1 MiB range of the largest": "db 2 in 1, store 1, kv 0 + 0, queue 0, directory 0, fetch 0",
   "file, asset with versions": "db 2 in 1, store 1, kv 0 + 0, queue 0, directory 0, fetch 0",
   "file by version ID": "db 2 in 1, store 1, kv 0 + 0, queue 0, directory 0, fetch 0",
   "file stored gzip, sent as stored": "db 2 in 1, store 1, kv 0 + 0, queue 0, directory 0, fetch 0",

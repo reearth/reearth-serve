@@ -20,7 +20,7 @@ test.each([
   const storage = new MemoryFileStorage();
   const layout = { root: "assets/a", filename: "a.txt", contentType: "text/plain", contentEncoding: "gzip", originalSize: declared } as unknown as Layout;
   await storage.put(layout.originalKey, new Blob([BODY]).stream(), "text/plain", BODY.byteLength);
-  expect((await locateMain(storage, layout))?.originalSize).toBe(expected);
+  expect((await locateMain(storage, layout, { range: null, ifRange: undefined }))?.originalSize).toBe(expected);
 });
 
 const ZEROS = 1024 * 1024;

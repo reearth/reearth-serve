@@ -713,7 +713,8 @@ async function locateSentAs(object: OpenObject, quotedEtag: string, { range, ifR
 }
 
 export async function deliverObject(request: Request, { object, quotedEtag, farRange, notModified }: DeliveryTarget): Promise<Response | null> {
-  const conditions = conditionsOf(request);
+  // GCS answers an object stored as gzip whole whatever the Range (decompressive transcoding), and its clients expect that.
+  const conditions = { ...conditionsOf(request), ...(object.info.contentEncoding === "gzip" && { range: null, rangeHeader: undefined }) };
   const located = await locateSentAs(object, quotedEtag, conditions);
   if (!located) return null;
   if (isRefused(located)) return Response.json({ error: located.error }, { status: located.refused, headers: { "Cache-Control": "no-store" } });
@@ -721,8 +722,6 @@ export async function deliverObject(request: Request, { object, quotedEtag, farR
   const res = await sendLocated(located, {
     ...conditions,
     ...(notModified && { ifMatch: undefined, ifNoneMatch: "*" }),
-    // GCS answers an object stored as gzip whole whatever the Range (decompressive transcoding), and its clients expect that.
-    ...(object.info.contentEncoding === "gzip" && { range: null, rangeHeader: undefined }),
     cacheControl: cacheControlFor({ pinned: false, contentType: sentMediaType(located.mediaType) }, policy),
     siteHost: false,
     quotedEtag,
@@ -842,10 +841,11 @@ async function sendLocated(located: Located, opts: ServeOptions): Promise<Respon
     const part = resolveRange(range, file.size);
     if (part.kind === "unsatisfiable") return unsatisfiable(file.size);
     if (part.kind === "part") {
-      let rangedFile = file;
-      if (!file.range && rangeRead) {
-        // The first read fetched the whole object to learn its metadata; the
-        // range itself is a second, bounded read.
+      let rangedFile = rangeRead && !file.range ? { ...file, range: { offset: 0, length: file.size, totalSize: file.size } } : file;
+      const held = rangedFile.range;
+      if (rangeRead && (held?.offset !== part.offset || held.length !== part.length)) {
+        // Which bytes these are was not known before the first read. The range
+        // itself is a second, bounded read.
         await file.body.cancel().catch(() => {});
         const reread = await rangeRead({ offset: part.offset, length: part.length });
         if (!reread) {

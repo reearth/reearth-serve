@@ -574,7 +574,7 @@ export function objectLayer(base: ObjectLayerDeps, service: ServicePrincipal, no
     const { r, info } = found.value;
     const locate = r.kind === "entry"
       ? (asked: Asked) => locateEntry(deps, r.archive, r.entry.path, asked)
-      : () => locateMain(deps.storage, assetLayouts(r.asset, r.version)[0]);
+      : (asked: Asked) => locateMain(deps.storage, assetLayouts(r.asset, r.version)[0], asked);
     return { ok: true, value: { info, locate } as Omit<OpenObject, typeof openedByTheLayer> as OpenObject };
   }
 
