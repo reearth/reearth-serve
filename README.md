@@ -273,11 +273,23 @@ Prepare the bucket as follows:
 
 ## API
 
+### Updating servers and clients
+
+Follow this list when a server or client is from before 31 December 2026. It is called old here. Regenerate clients from [the OpenAPI document](./docs/openapi.json). Test scripts and generated clients against both response formats. Upgrade servers first, then update the CLI and switch clients to the new request format.
+
+- Job details and retry used to return the job directly. Accept that form and `{"job": ...}`. Extraction already used the wrapper.
+- An old server gives `lastRun.startedAt` in seconds, a new one in milliseconds. Treat a value below 100000000000 as seconds. `lastRun.endedAt` was already in milliseconds.
+- Do not match the text of a job's `error`. An old server returned the stored text, a new one returns a short reason.
+- An old server stops at 200 projects or local workspace members without a cursor. An old CLI stops after one page even when the server returns a cursor. Upgrade both and [follow cursors](#public-api-apiv1) in scripts.
+- Allow missing fields on projects, assets, versions and jobs. A project without a workspace has no `workspaceId`; it used to be `null`. In a file list, `hash` is present only when it can be an MD5. Treat both a missing `expiresAt` and the old `0` as no expiry. When the server is up to date, [send `null` in PATCH](#public-api-apiv1) to clear a description, metadata or a project asset's expiry.
+- Read the anonymous session ID only from the `X-Session-Id` response header. For direct uploads, [percent-encode `X-Filename` once](#upload-a-file-api).
+- Before upgrading, check the [event migration instructions](./docs/adr/007-webhooks-and-event-log.md#renaming-asset-events). Replace the old access and active version filters with the [current event names](#cli).
+
 ### Public API (`/api/v1`)
 
 Assets, versions, jobs and webhook deliveries accept `limit` from 1 to 100 (default 20). Projects and local workspace members accept 1 to 200 and default to 200. Use decimal digits without leading zeros. Omit `cursor` on the first request. If the response includes a `cursor`, send it as a URL-encoded query parameter with the same filters. Stop when the response has no cursor. Empty or invalid values return `400 invalid_request`.
 
-A request body that is not a file holds at most 2 MiB (2,097,152 bytes); a larger one answers 413. The limit counts the bytes that arrive, whatever `Content-Length` says. It holds for the internal API and the event exporter too, and not for the two routes that take a file, `POST /api/v1/assets` and `POST /api/v1/assets/:id`. The largest bodies are metadata, of which D1 stores at most 2,000,000 bytes in one value, and the list of 10,000 upload parts, about 700 KB. JSON that escapes or indents its text counts with the escapes and spaces.
+For requests that take a body other than a file, the limit is 2 MiB (2,097,152 bytes). A larger body returns 413. GET and HEAD ignore the body. The limit counts the bytes that arrive, whatever `Content-Length` says. It holds for the internal API and the event exporter too, and not for the two routes that take a file, `POST /api/v1/assets` and `POST /api/v1/assets/:id`. The largest bodies are metadata, of which D1 stores at most 2,000,000 bytes in one value, and the list of 10,000 upload parts, about 700 KB. JSON that escapes or indents its text counts with the escapes and spaces.
 
 **Asset and version PATCH.** Omit a field to keep its value. Send `null` to clear an asset's `description` or the `userMeta` of an asset or version. An empty description and `{}` for metadata remain values. The response omits cleared fields on the object you changed. Setting `activeVersionId` to `null` selects the latest version.
 
