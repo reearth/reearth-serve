@@ -51,7 +51,7 @@ async function completeVersion(c: Context<AppEnv>, session: VersionUploadSession
     storage: c.get("storage"), presignedUrls: c.get("presignedUrls"), baseUrl: c.get("baseUrl"), siteHostSuffix: c.get("siteHostSuffix"),
     extractionQueue: c.get("extractionQueue"), thumbnailQueue: c.get("thumbnailQueue"), verificationQueue: c.get("verificationQueue"),
     archives: c.get("archives"), archiveSettings: c.get("archiveSettings"), blobRefs: c.get("blobRefs"), blobStorage: c.get("blobStorageEnabled"),
-    storageUsage: c.get("storageUsage"),
+    storageUsage: c.get("storageUsage"), afterAnswer: c.get("afterAnswer"),
   };
 
   const body = await completionParts(c);
@@ -147,7 +147,7 @@ export function registerCompleteUploadSessionRoute(app: Hono<AppEnv>) {
     const thumbnailQueue = c.get("thumbnailQueue");
     let result;
     try {
-      result = await completeUploadSession(sessions, writes, c.get("metadata"), storage, presignedUrls, session, ttlSeconds, baseUrl, parts, { sessionId, extractionQueue, verificationQueue: c.get("verificationQueue"), thumbnailQueue, usageScopes: usageScopes(project), siteHostSuffix: c.get("siteHostSuffix"), archives: c.get("archives"), archiveSettings: c.get("archiveSettings"), blobRefs: c.get("blobRefs"), blobStorage: c.get("blobStorageEnabled"), storageUsage: c.get("storageUsage") });
+      result = await completeUploadSession(sessions, writes, c.get("metadata"), storage, presignedUrls, session, ttlSeconds, baseUrl, parts, { sessionId, extractionQueue, verificationQueue: c.get("verificationQueue"), thumbnailQueue, usageScopes: usageScopes(project), siteHostSuffix: c.get("siteHostSuffix"), archives: c.get("archives"), archiveSettings: c.get("archiveSettings"), blobRefs: c.get("blobRefs"), blobStorage: c.get("blobStorageEnabled"), storageUsage: c.get("storageUsage"), afterAnswer: c.get("afterAnswer") });
     } catch (e) {
       const known = uploadErrorResponse(e);
       if (known) return problem(c, known.code, known.detail);

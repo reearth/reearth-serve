@@ -19,7 +19,7 @@ import { newVerificationJob, verificationMessage, type VerificationMessage } fro
 import type { BlobRefStore } from "../../blob/repository";
 import { findAdoption, writeWithAdoption } from "../../blob/adoption";
 import { originalKey } from "../../blob/model";
-import { earlierRefusal, inspectUpload, rememberRefusal, uploadedObject } from "./session-object";
+import { dropCompletedSession, earlierRefusal, inspectUpload, rememberRefusal, uploadedObject } from "./session-object";
 
 export function assetUploadResult(asset: AssetMetadata, baseUrl: string, siteHostSuffix?: string) {
   const url = `${baseUrl}/files/${asset.id}/${encodeURIComponent(asset.filename)}`;
@@ -47,6 +47,8 @@ export async function completeUploadSession(
     /** `BLOB_STORAGE_ENABLED`. Off: no adoption, and no hash that a job would have to confirm. */
     blobStorage?: boolean;
     storageUsage?: Pick<StorageUsageStore, "admit">;
+    /** Takes the removal of the completed session. Without it, the answer waits. */
+    afterAnswer?: (work: Promise<void>) => void;
   },
 ) {
   const { id } = session;
@@ -59,13 +61,13 @@ export async function completeUploadSession(
   const key = storageKey(id, session.filename);
   const archiveFormat = detectArchiveFormat(session.filename, options.archiveSettings ?? NO_ARCHIVE_SETTINGS);
 
-  // The session outlives a completed call when its KV delete has not
+  // The session outlives a completed call when its KV delete failed or has not
   // propagated yet, or when the row write committed but reported an error.
   // Writing again would count usage twice and reset the asset and its job.
   const alreadyCompleted = async () => {
     const existing = await metadata.find(id);
     if (!existing) return null;
-    await sessions.delete(id);
+    await dropCompletedSession({ sessions, afterAnswer: options.afterAnswer }, id);
     return { created: false, ...assetUploadResult(existing, baseUrl, options.siteHostSuffix) };
   };
   const completed = await alreadyCompleted();
@@ -242,7 +244,7 @@ export async function completeUploadSession(
     contentType: asset.contentType,
     size: asset.size,
   });
-  await sessions.delete(id);
+  await dropCompletedSession({ sessions, afterAnswer: options.afterAnswer }, id);
 
   return { created: true, ...assetUploadResult(asset, baseUrl, options.siteHostSuffix) };
 }
