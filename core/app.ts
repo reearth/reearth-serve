@@ -36,6 +36,8 @@ import { objectReader } from "./compat/layer";
 import type { MountedEntry } from "./compat/mounts";
 import { objectsHost } from "./compat/objects-host";
 import { QuotaExceeded } from "./usage/quota";
+import { noteRoute } from "./request-log/log";
+import { currentTimes, type Surface } from "./request-log/times";
 import { healthExamples } from "./openapi-examples";
 import { healthResponseSchema } from "../shared/openapi";
 
@@ -70,11 +72,13 @@ export function createApp(deps: Deps) {
     return api ? problem(c, "internal_error", "Internal server error.") : c.text("Internal Server Error", 500);
   });
 
+  app.use("*", noteRoute("api"));
+
   const site = siteApp(deps);
   const objects = objectsApp(deps);
   app.use("*", compatHostMiddleware(
     { api: deps.compatApiHost, objects: deps.compatObjectsHost, s3: deps.compatS3?.host },
-    compatDispatch(deps, (req, mountedEntry) => objects.fetch(req, { mountedEntry })),
+    notingSurface(compatDispatch(deps, (req, mountedEntry) => objects.fetch(req, { mountedEntry }))),
   ));
 
   // Site hosts (ADR-013 B1). First of the remaining middlewares and ahead of every
@@ -238,6 +242,7 @@ function openApiSpec(app: Hono<AppEnv>): ReturnType<typeof buildSpec> {
  */
 export function siteApp(deps: Deps) {
   const app = new Hono<AppEnv>();
+  app.use("*", noteRoute("site"));
   // No auth and no session middleware: a hosted page is capability-URL file
   // delivery, and the handlers below read neither `user` nor `sessionId`. No
   // bearer verifier either: a restricted asset on a site host accepts only a
@@ -249,15 +254,34 @@ export function siteApp(deps: Deps) {
 
 function objectsApp(deps: Deps) {
   const app = new Hono<AppEnv>();
+  app.use("*", noteRoute("objects"));
   app.use("*", injectDeps(deps, { deliveryHost: "objects", bearerVerifier: null }));
   app.route("/files", fileRoutes);
   return app;
 }
 
+const COMPAT_SURFACES: Record<CompatHost["kind"], Surface> = {
+  "gcs-api": "gcs", "gcs-api-virtual-host": "gcs", "s3-api": "s3", "s3-virtual-host": "s3",
+  "objects-path-style": "objects", "objects-virtual-host": "objects", "objects-no-bucket": "objects",
+};
+
+type CompatServe = (host: CompatHost, req: Request) => Response | Promise<Response>;
+
+/** A host that refuses a request, or fails, before its app sees it still answers as that host, not as the API. */
+function notingSurface(serve: CompatServe): CompatServe {
+  return async (host, req) => {
+    try {
+      return await serve(host, req);
+    } finally {
+      currentTimes()?.answeredBy({ surface: COMPAT_SURFACES[host.kind], pattern: "/*" });
+    }
+  };
+}
+
 function compatDispatch(
   deps: Deps,
   objectsFetch: (req: Request, entry: MountedEntry | null) => Response | Promise<Response>,
-): (host: CompatHost, req: Request) => Response | Promise<Response> {
+): CompatServe {
   const apiOrigin = compatApiOrigin(deps.compatApiHost, deps.baseUrl);
   const gcs = apiOrigin ? gcsApp(deps, apiOrigin) : null;
   const s3 = deps.compatS3 ? s3App(deps, deps.compatS3, deps.baseUrl) : null;

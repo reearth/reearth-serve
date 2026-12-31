@@ -29,6 +29,7 @@ import { OpenBodies } from "./open-bodies";
 import { SmallBodies } from "./small-bodies";
 import type { NodeConfig, Side } from "./config";
 import { withBodyRead } from "./request-body";
+import { logged } from "../../core/request-log/log";
 
 /**
  * Writes the client's address to `X-Forwarded-For`, whose first entry the
@@ -91,7 +92,7 @@ export function createNodeHandler(
     return response;
   };
 
-  return async (request: Request, env?: HttpBindings): Promise<Response> => {
+  const handle = async (request: Request, env?: HttpBindings): Promise<Response> => {
     const throughProxy = side !== "internal";
     const trustProxy = throughProxy && runtime.config.trustProxy;
     if (trustProxy && !toldAboutCloudflare && request.headers.has("CF-Connecting-IP")) {
@@ -158,6 +159,7 @@ export function createNodeHandler(
       404,
     );
   };
+  return runtime.config.requestLog ? (request, env) => logged({ method: request.method }, () => handle(request, env)) : handle;
 }
 
 async function cron(request: Request, runtime: NodeRuntime): Promise<Response> {

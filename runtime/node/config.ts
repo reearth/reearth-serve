@@ -27,6 +27,7 @@ import { parseStorageQuotas, type StorageQuotas } from "../../core/usage/quota";
 import { anonymousUploadEnabled } from "../../core/auth/anonymous-upload";
 import { DEFAULT_BACKFILL_BATCH_SIZE } from "../../core/integrity/backfill";
 import { parseEventRetention, type EventRetention } from "../../core/event/settings";
+import { parseRequestLog } from "../../core/request-log/log";
 import { parseOriginalVersions, type OriginalVersionsMode } from "../../core/asset/original-versions";
 import { PLAIN_NODE, type Platform } from "./platform";
 
@@ -44,6 +45,8 @@ export type NodeConfig = {
   /** Parsed `DATABASE_*`. Null keeps the database in `sqlitePath`. */
   remoteDatabase: LibsqlConfig | null;
   internalApiSecret: string | undefined;
+  /** `REQUEST_LOG=true`: one log line per request (ADR-022). */
+  requestLog: boolean;
   /**
    * `SIGNING_SECRET` — HMAC key for the viewer-authentication cookie of
    * password-protected sites (ADR-013 B7), and the secret ADR-014 §4 reserves
@@ -190,6 +193,7 @@ export const settingParsers = (platform: Platform): ((env: Env) => unknown)[] =>
   (env) => parseEventRetention(env),
   (env) => parseOriginalVersions(env.ORIGINAL_VERSIONS),
   (env) => parseUpstreams(env.COMPAT_UPSTREAMS),
+  (env) => parseRequestLog(env.REQUEST_LOG),
   compatHostsOf,
   (env) => compatS3Of(env, compatHostsOf(env)),
   (env) => compatNoticeOf(env, compatHostsOf(env)),
@@ -238,6 +242,7 @@ export function loadConfig(env: Env, platform: Platform = PLAIN_NODE): NodeConfi
     sqlitePath: env.SQLITE_PATH || ":memory:",
     remoteDatabase: parseLibsqlConfig(env),
     internalApiSecret: env.INTERNAL_API_SECRET || undefined,
+    requestLog: parseRequestLog(env.REQUEST_LOG),
     signingSecret: env.SIGNING_SECRET || undefined,
     credentialedOrigins: parseCredentialedOrigins(env.CREDENTIALED_ORIGINS),
     anonymousUploadEnabled: anonymousUpload,

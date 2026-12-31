@@ -11,6 +11,7 @@ import { handleQueue } from "../../core/extraction/handler";
 import { handleThumbnailQueue } from "../../core/thumbnail/handler";
 import { toQueueMessages } from "../../adapters/cloudflare/queues";
 import { buildingBeyondRequest, createArchiveCache } from "../../core/archive";
+import { logged } from "../../core/request-log/log";
 
 export { ArchiveExtractorContainer, ThumbnailContainer } from "../../adapters/cloudflare/container";
 
@@ -68,7 +69,9 @@ export default {
         deps.afterAnswer = (work) => ctx.waitUntil(work);
         const app = createApp(deps);
         dispatching = true;
-        return await app.fetch(request, env, ctx);
+        const answer = () => app.fetch(request, env, ctx);
+        // `buildDeps` refuses any other value.
+        return await (env.REQUEST_LOG === "true" ? logged({ method: request.method, location: request.cf?.colo }, answer) : answer());
       }
     } catch (err) {
       console.error(err);
