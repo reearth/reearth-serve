@@ -194,7 +194,7 @@ describe("a client that reads the job", () => {
   test.each(["show", "list"])("%s keeps unknown job values and omits private fields", async (route) => {
     const original = await job();
     await runtime.deps.jobs.save({ ...original, id: "other" });
-    const meta = { error: "Max retries (5) exceeded", failureClass: "future-class", privateField: "private", lastRun: { startedAt: 5, extra: 1 } };
+    const meta = { error: "Max retries (5) exceeded", failureClass: "future-class", privateField: "private", lastRun: { startedAt: 5, endedAt: null, extra: 1 } };
     await sql.execute("UPDATE jobs SET type = 'future-job', status = 'failed', meta = ?1 WHERE id = ?2", [JSON.stringify(meta), assetId]);
     const expected = {
       id: assetId, assetId, type: "future-job", status: "failed", error: "Job failed", failureClass: "future-class",
@@ -202,6 +202,20 @@ describe("a client that reads the job", () => {
     };
     if (route === "show") expect(await read(`/${assetId}`)).toEqual({ job: expected });
     else expect(await read("")).toEqual({ jobs: expect.arrayContaining([expected, expect.objectContaining({ id: "other" })]) });
+  });
+
+  test.each(["failed", "completed"])("retry leaves an unsupported %s job, its start allowance and the queue unchanged", async (status) => {
+    await sql.execute("UPDATE jobs SET type = 'future-job', status = ?1, retry_count = 3 WHERE id = ?2", [status, assetId]);
+    const path = `/api/v1/jobs/${assetId}/retry`;
+    expect((await app.request(path, { method: "POST" })).status).toBe(404);
+    const before = await job();
+    const messages = await runtime.extractionQueue.depth();
+    const res = await app.request(path, { method: "POST", headers: { "X-Session-Id": sessionId } });
+    expect.soft(res.status).toBe(409);
+    expect.soft(await res.json()).toMatchObject({ code: "nothing_to_run", detail: "This server does not run jobs of this type." });
+    expect.soft(await job()).toEqual(before);
+    expect.soft(await runtime.extractionQueue.depth()).toBe(messages);
+    expect((await sql.execute("SELECT count FROM request_limits WHERE key = ?1", [`job-start:${assetId}`])).rows).toEqual([]);
   });
 
   test.each(["show", "list"])("%s omits a non-text error without losing the job", async (route) => {

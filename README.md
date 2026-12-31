@@ -316,7 +316,7 @@ For an asset's `expiresAt`, send `null` for never or a positive whole number of 
 | `DELETE` | `/api/v1/assets/:id/hosts/:hostname` | Release a host. The project keeps its subdomains (410). Verified custom domains are held for 30 days. Unverified domains are free at once (404) |
 | `GET` | `/api/v1/jobs` | List jobs (`?limit=20`) |
 | `GET` | `/api/v1/jobs/:id` | Get job status and progress |
-| `POST` | `/api/v1/jobs/:id/retry` | Retry a failed job, at most three times an hour together with `/extract`. `409` when it is completed, nothing is left to run or it changed meanwhile, `429` with `Retry-After` past the limit |
+| `POST` | `/api/v1/jobs/:id/retry` | Retry a failed job, at most three times an hour together with `/extract`. `409` when it is completed, nothing is left to run, it changed meanwhile or this server does not run its type, `429` with `Retry-After` past the limit |
 | `GET` | `/api/v1/me` | Get current user info + every workspace the user belongs to |
 | `GET` | `/api/v1/projects` | List projects you created that have no workspace or are in a workspace you still belong to. With `?workspaceId=`, list all projects in that workspace. Service clients must send `workspaceId` or they get an empty list. |
 | `POST` | `/api/v1/projects` | Create project |

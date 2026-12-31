@@ -6227,7 +6227,7 @@
             "$ref": "#/components/responses/BodyTimeout"
           },
           "409": {
-            "description": "Job already completed, nothing left to run, or the job changed meanwhile",
+            "description": "Unsupported job type, job already completed, nothing left to run, or the job changed meanwhile",
             "content": {
               "application/problem+json": {
                 "schema": {
