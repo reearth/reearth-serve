@@ -406,15 +406,26 @@ test("help and version still print text", { timeout: 60_000 }, async () => {
 
 test.each([
   [undefined, "never"], [null, "never"], [0, "never"], [-1, "never"], [1000, "1970-01-01T00:00:01.000Z"],
+  [8_640_000_000_000_000, "+275760-09-13T00:00:00.000Z"],
+  [Number.MAX_SAFE_INTEGER, "9007199254740991 milliseconds"],
 ] as const)("asset and signed URL expiry at %s", { timeout: 60_000 }, async (expiresAt, expected) => {
   reply = { status: 200, body: JSON.stringify({ asset: { id: "a", filename: "note.txt", contentType: "text/plain", createdAt: 0, size: 1, expiresAt } }) };
   const asset = await cli("asset", "show", "a");
-  expect(asset.code).toBe(0);
+  expect(asset.code, asset.stderr).toBe(0);
   expect(asset.stdout).toContain("Expires:      " + expected);
   reply.body = JSON.stringify({ expiresAt, token: "example", urlTemplate: "example" });
   const signed = await cli("asset", "sign", "a");
   expect(signed.code).toBe(0);
   expect(signed.stdout).toContain("Expires at: " + expected);
+});
+
+test("job list keeps the full timestamp outside the date range", { timeout: 60_000 }, async () => {
+  const job = { id: "j", type: "archive-extraction", status: "pending" };
+  reply = { status: 200, body: JSON.stringify({ jobs: [{ ...job, updatedAt: 0 }, { ...job, updatedAt: Number.MAX_SAFE_INTEGER }] }) };
+  const result = await cli("job", "list");
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.stdout).toContain("1970-01-01 00:00:00\n");
+  expect(result.stdout).toContain("9007199254740991 milliseconds\n");
 });
 
 test.each(["job show", "job retry", "asset extract"])("%s prints one job envelope for either response", { timeout: 60_000 }, async (command) => {

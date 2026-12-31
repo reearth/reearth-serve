@@ -1,7 +1,7 @@
 import type { Command } from "commander";
 import { PATHS } from "../shared/paths";
 import type { SiteHost, SiteHostVerification } from "../shared/api";
-import { apiGet, apiPost, apiPatch, apiDelete, output } from "./helpers";
+import { apiGet, apiPost, apiPatch, apiDelete, formatTimestamp, output } from "./helpers";
 
 /** What every host endpoint answers: the row, its URL, sometimes DNS to publish. */
 type HostResponse = { host: SiteHost; siteUrl: string } & Partial<SiteHostVerification>;
@@ -57,7 +57,7 @@ export function registerHostCommands(program: Command, asset: Command) {
       console.log(`${h.hostname}  ${hostState(h)}${h.previews ? " previews" : ""}`);
       console.log(`kind: ${h.kind}`);
       if (h.kind === "custom") {
-        console.log(`verified: ${h.verifiedAt ? new Date(h.verifiedAt).toISOString() : "no"}`);
+        console.log(`verified: ${h.verifiedAt ? formatTimestamp(h.verifiedAt) : "no"}`);
         console.log(`certificate: ${h.certificateStatus ?? "-"}`);
       }
       console.log(data.siteUrl);

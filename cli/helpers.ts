@@ -22,9 +22,15 @@ export function output(data: unknown, json: boolean) {
   }
 }
 
+export function formatTimestamp(at: number | undefined): string {
+  if (at === undefined || !Number.isFinite(at)) return "unknown";
+  const date = new Date(at);
+  return Number.isNaN(date.getTime()) ? `${at} milliseconds` : date.toISOString();
+}
+
 export function formatExpiry(at: number | null | undefined): string {
   if (at == null || at <= 0) return "never";
-  return new Date(at).toISOString();
+  return formatTimestamp(at);
 }
 
 export function formatAsset(asset: AssetMetadata): string {
@@ -33,7 +39,7 @@ export function formatAsset(asset: AssetMetadata): string {
     `Filename:     ${asset.filename}`,
     `Content-Type: ${asset.contentType}`,
     `Size:         ${formatBytes(asset.size)}`,
-    `Created:      ${new Date(asset.createdAt).toISOString()}`,
+    `Created:      ${formatTimestamp(asset.createdAt)}`,
     `Expires:      ${formatExpiry(asset.expiresAt)}`,
   ];
   if (asset.contentEncoding) lines.push(`Encoding:     ${asset.contentEncoding}`);
@@ -58,7 +64,7 @@ export function formatVersion(v: AssetVersion): string {
     `Filename:     ${v.filename}`,
     `Content-Type: ${v.contentType}`,
     `Size:         ${formatBytes(v.size)}`,
-    `Created:      ${new Date(v.createdAt).toISOString()}`,
+    `Created:      ${formatTimestamp(v.createdAt)}`,
   ];
   if (v.contentEncoding) lines.push(`Encoding:     ${v.contentEncoding}`);
   if (v.originalSize) lines.push(`Original:     ${formatBytes(v.originalSize)}`);
@@ -101,12 +107,12 @@ export function formatJob(job: Job): string {
     `Asset:     ${job.assetId}`,
     `Type:      ${job.type}`,
     `Status:    ${job.status}${lostFiles(job)}`,
-    `Updated:   ${new Date(job.updatedAt).toISOString()}`,
+    `Updated:   ${formatTimestamp(job.updatedAt)}`,
   ];
   if (job.failureClass) lines.push(`Failure class: ${job.failureClass}`);
   if (job.willRetry != null) lines.push(`Restart:   ${job.willRetry ? "the server will start it again by itself" : "the server does not promise to start it again by itself"}`);
-  if (job.startedAt != null) lines.push(`Started:   ${new Date(job.startedAt).toISOString()}`);
-  if (job.completedAt != null) lines.push(`Completed: ${new Date(job.completedAt).toISOString()}`);
+  if (job.startedAt != null) lines.push(`Started:   ${formatTimestamp(job.startedAt)}`);
+  if (job.completedAt != null) lines.push(`Completed: ${formatTimestamp(job.completedAt)}`);
   if (job.totalFiles) {
     const pct = job.fileCount ? Math.round((job.fileCount / job.totalFiles) * 100) : 0;
     lines.push(`Progress:  ${job.fileCount ?? 0}/${job.totalFiles} files (${pct}%)`);

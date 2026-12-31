@@ -8,7 +8,7 @@ import type {
   webhookEndpointSchema, webhookListResponseSchema, webhookReplayResponseSchema, webhookResponseSchema, webhookSecretResponseSchema,
 } from "../shared/webhooks";
 import { eventsPath } from "./event";
-import { apiDelete, apiGet, apiPatch, apiPost, CliError, output } from "./helpers";
+import { apiDelete, apiGet, apiPatch, apiPost, CliError, formatTimestamp as time, output } from "./helpers";
 import { requireProject } from "./project-option";
 import { forward, localReceiver, LOCAL_SECRET_ENV, type Receiver } from "./webhook-forward";
 import { listen } from "./webhook-listen";
@@ -34,8 +34,6 @@ export function parseFilters(list: string): EventFilter[] {
   if (filters.length === 0) throw new Error("--events needs at least one event type");
   return filters;
 }
-
-const time = (at: number) => new Date(at).toISOString();
 
 export function formatWebhook(w: Webhook): string {
   const lines = [
