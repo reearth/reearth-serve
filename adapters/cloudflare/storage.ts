@@ -6,21 +6,20 @@ import { ORIGINAL_SIZE, readOriginalSize } from "../../core/asset/original-size"
 /** Each piece costs processor time whatever its size, and a body read as it arrives comes 4 KiB at a time. */
 const PIECE_BYTES = 256 * 1024;
 
-/** Workers-only: `value` holds `minimum` bytes, or fewer at the end of the stream. The project's stream types are the DOM ones. */
+/** Workers-only, so the DOM types do not have it. `value` holds fewer than `minimum` bytes only at the end. */
 type PieceReader = ReadableStreamBYOBReader & { readAtLeast(minimum: number, view: Uint8Array): Promise<ReadableStreamReadResult<Uint8Array>> };
 
 /**
  * Reads `body` in pieces of `length` bytes, fewer only at its end and none
- * after it. Each has a buffer of its own. Without a pipe in between, a cancel
- * of `reader` reaches a source that is waiting for its next bytes: a pipe into
- * a native stream notices only when it writes.
+ * after it. Not with a pipe: one into a native stream notices a cancel only
+ * when it writes, so a source that waits for its next bytes would stay open.
  */
 function piecesOf(body: ReadableStream<Uint8Array>) {
   try {
     const reader = body.getReader({ mode: "byob" }) as PieceReader;
     return { reader, next: async (length: number) => (await reader.readAtLeast(length, new Uint8Array(length))).value ?? new Uint8Array(0) };
   } catch {
-    // Not a byte stream, or locked: then the next line throws.
+    // Not a byte stream, or locked. A locked body throws below.
   }
   const reader = body.getReader();
   let rest: Uint8Array = new Uint8Array(0);
@@ -86,9 +85,8 @@ export class R2FileStorage implements FileStorage {
     const copy = async () => {
       let left = size;
       for (;;) {
-        // R2 may store the object once it has the declared bytes, so the last
-        // piece asks for one more and is held back when it comes: `writable`
-        // would hand on the declared bytes before it refuses the rest.
+        // R2 may store the object once it has the declared bytes. So the last
+        // piece asks for one byte more, and is not written when that comes.
         const piece = await next(left > PIECE_BYTES ? PIECE_BYTES : left + 1);
         if (piece.byteLength === 0) break;
         if (piece.byteLength > left) throw new Error(`body exceeds declared Content-Length ${size}`);
