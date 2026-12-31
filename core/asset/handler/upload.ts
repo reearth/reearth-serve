@@ -11,7 +11,7 @@ import { assetUploadResultExamples } from "../../openapi-examples";
 import { uploadResultResponseSchema } from "../../../shared/openapi";
 import { BLOB_UNAVAILABLE_MESSAGE } from "../../blob/usecase";
 import { uploadErrorResponse } from "./errors";
-import { contentEncodingHeaderParam, contentLengthHeaderParam, contentSha256HeaderParam, filenameHeaderParam, jsonError, jsonResponse, originalSizeHeaderParam, projectIdHeaderParam, skipExtractionHeaderParam, startedSessionHeaders, uploadCapacityDescription } from "../../openapi";
+import { contentEncodingHeaderParam, contentLengthHeaderParam, contentSha256HeaderParam, filenameHeaderParam, jsonError, jsonResponse, originalSizeHeaderParam, projectIdHeaderParam, skipExtractionHeaderParam, startedSessionHeaders, unsupportedContentEncodingDescription, uploadCapacityDescription } from "../../openapi";
 
 export function registerUploadRoute(app: Hono<AppEnv>) {
   app.post("/",
@@ -40,6 +40,7 @@ export function registerUploadRoute(app: Hono<AppEnv>) {
         404: jsonError("Project not found"),
         409: jsonError(`${BLOB_UNAVAILABLE_MESSAGE} (\`code: blob_unavailable\`)`),
         413: jsonError(uploadCapacityDescription),
+        415: jsonError(unsupportedContentEncodingDescription),
         422: jsonError("Declared SHA-256 does not match the uploaded bytes; nothing was stored"),
       },
     }),
@@ -54,12 +55,9 @@ export function registerUploadRoute(app: Hono<AppEnv>) {
 
     const parsed = parseDirectUploadHeaders(c);
     if (parsed instanceof Response) return parsed;
-    const { filename, size, sha256, body } = parsed;
+    const { filename, size, sha256, body, contentEncoding, originalSize } = parsed;
 
     const contentType = c.req.header("Content-Type");
-    const contentEncoding = c.req.header("Content-Encoding") || undefined;
-    const originalSizeHeader = c.req.header("X-Original-Size");
-    const originalSize = originalSizeHeader ? parseInt(originalSizeHeader, 10) : undefined;
     const skipExtraction = c.req.header("X-Skip-Extraction") === "true";
 
     const extractionQueue = c.get("extractionQueue");

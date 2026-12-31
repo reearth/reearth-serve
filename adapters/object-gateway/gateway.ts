@@ -3,7 +3,7 @@ import { grantAllows, hasEnded, type RunGrant, type RunGrantCodec } from "../../
 import { requireObjectPath, type ObjectPath, type S3Client } from "../s3/client";
 import { S3Error } from "../s3/error";
 import { abortUpload, completeUpload, createUpload } from "../s3/multipart";
-import { readOriginalSize } from "../original-size";
+import { readOriginalSize } from "../../core/asset/original-size";
 import { contentHeaders } from "../s3/presigned";
 import { ORIGINAL_SIZE_HEADER } from "../s3/storage";
 import { SizedBody } from "../s3/sized-body";

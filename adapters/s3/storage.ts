@@ -2,7 +2,7 @@ import type { IncomingMessage } from "node:http";
 import type { StoredFile, UploadPart } from "../../core/asset/model";
 import { ChecksumMismatchError, EMPTY_SHA256 } from "../../core/asset/integrity";
 import type { FileStorage, PutResult } from "../../core/asset/repository";
-import { ORIGINAL_SIZE, readOriginalSize } from "../original-size";
+import { ORIGINAL_SIZE, readOriginalSize } from "../../core/asset/original-size";
 import { bodyStream } from "./body-stream";
 import { objectPath, requireObjectPath, type ObjectPath, type S3Client } from "./client";
 import { S3Error } from "./error";

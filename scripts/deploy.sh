@@ -47,20 +47,21 @@ resolve_account_id() {
     echo "Error: CLOUDFLARE_ACCOUNT_ID is not set and CLOUDFLARE_API_TOKEN is missing, so it cannot be auto-selected"
     exit 1
   fi
-  local response
-  response=$(curl -sS --fail-with-body \
-    -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
-    "https://api.cloudflare.com/client/v4/accounts?per_page=50") || {
-    echo "Error: could not list Cloudflare accounts: ${response}"
-    exit 1
-  }
-  # One "<id>\t<name>" line per account.
   local accounts
-  accounts=$(printf '%s' "${response}" | node -e '
-    const body = JSON.parse(require("fs").readFileSync(0, "utf8"));
-    if (!body.success) { console.error(JSON.stringify(body.errors)); process.exit(1); }
-    for (const a of body.result) console.log(`${a.id}\t${a.name}`);
-  ') || { echo "Error: Cloudflare API rejected the account listing"; exit 1; }
+  accounts=$(builtin printf 'Authorization: Bearer %s\n' "${CLOUDFLARE_API_TOKEN}" |
+    curl -sS --fail-with-body -H @- "https://api.cloudflare.com/client/v4/accounts?per_page=50" |
+    node -e '
+      let body;
+      try { body = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch { process.exit(1); }
+      if (!body?.success || !Array.isArray(body.result)) {
+        if (Array.isArray(body?.errors)) {
+          const errors = body.errors.filter(e => Number.isInteger(e?.code) && typeof e.message === "string");
+          if (errors.length) console.error(JSON.stringify(errors.map(({ code, message }) => ({ code, message }))));
+        }
+        process.exit(1);
+      }
+      for (const a of body.result) console.log(a.id + "\t" + a.name);
+    ') || { echo "Error: Cloudflare API rejected the account listing" >&2; exit 1; }
 
   local count
   count=$(printf '%s\n' "${accounts}" | grep -c . || true)
@@ -136,61 +137,32 @@ if ! is_built; then
 fi
 
 resolve_account_id
-export CLOUDFLARE_ACCOUNT_ID
-
-# Before the migrations: a commit older than the deployed one changes nothing.
-# A deploy by hand is the operator's own choice and is not checked.
-if [ "${CI:-}" = "true" ]; then
-  DECISION=$(npx tsx scripts/deploy-order.ts)
-  case "${DECISION}" in
-    deploy) ;;
-    skip) exit 0 ;;
-    *) echo "Error: unexpected answer from scripts/deploy-order.ts"; exit 1 ;;
-  esac
+export CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_API_TOKEN
+# Check the deploy order before migrations. Manual deploys bypass the check.
+DECISION=$(npx tsx scripts/deploy-containers.ts decide "${DEPLOYED_COMMIT}")
+if [ "${DECISION}" = skip ]; then exit 0; fi
+if [[ ! "${DECISION}" =~ ^(immediate|none)\ [^[:space:]]+$ ]]; then
+  detail=$(builtin printf '%s' "${DECISION:0:200}" | LC_ALL=C tr -c '[:print:]' ' ')
+  builtin printf 'Error: unexpected container decision: %s\n' "${detail}" >&2
+  exit 1
 fi
+read -r ROLLOUT RECORD <<< "${DECISION}"
 
 # Apply D1 migrations before deploying code
 echo "Applying D1 migrations..."
-CLOUDFLARE_ACCOUNT_ID="${CLOUDFLARE_ACCOUNT_ID}" \
-  CLOUDFLARE_API_TOKEN="${CLOUDFLARE_API_TOKEN:-}" \
-  npx wrangler d1 migrations apply reearth-serve --remote
+npx wrangler d1 migrations apply reearth-serve --remote
 
 echo "Deploying..."
-DEPLOY_OUTPUT=$(CLOUDFLARE_ACCOUNT_ID="${CLOUDFLARE_ACCOUNT_ID}" \
-  CLOUDFLARE_API_TOKEN="${CLOUDFLARE_API_TOKEN:-}" \
-  npx wrangler deploy --containers-rollout immediate \
-  --var "DEPLOYED_COMMIT:${DEPLOYED_COMMIT}" 2>&1) || {
+DEPLOY_OUTPUT=$(npx wrangler deploy --containers-rollout "${ROLLOUT}" \
+  --var "DEPLOYED_COMMIT:${DEPLOYED_COMMIT}" --var "CONTAINER_ROLLOUTS:${RECORD}" 2>&1) || {
   echo "$DEPLOY_OUTPUT"
   echo "❌ wrangler deploy failed"
   exit 1
 }
 echo "$DEPLOY_OUTPUT"
 
-# Wait for container rollout if image was changed
-if echo "$DEPLOY_OUTPUT" | grep -q "No changes to be made\|no changes"; then
-  echo "No container changes, skipping rollout wait."
-else
-  DEPLOYED_TAG=$(echo "$DEPLOY_OUTPUT" | grep -o 'reearth-serve-archiveextractorcontainer:[a-f0-9]*' | tail -1 | cut -d: -f2)
-
-  if [ -n "${DEPLOYED_TAG}" ]; then
-    echo "Waiting for container rollout (tag: ${DEPLOYED_TAG})..."
-
-    CONTAINER_ID=$(npx wrangler containers list 2>&1 | grep -o '"id": "[^"]*"' | head -1 | cut -d'"' -f4)
-
-    if [ -n "${CONTAINER_ID}" ]; then
-      for i in $(seq 1 30); do
-        CURRENT_IMAGE=$(npx wrangler containers info "${CONTAINER_ID}" 2>&1 | grep '"image"')
-        if echo "${CURRENT_IMAGE}" | grep -q "${DEPLOYED_TAG}"; then
-          echo "Container rollout complete!"
-          break
-        fi
-        if [ "$i" -eq 30 ]; then
-          echo "Warning: Container rollout timed out after 5 minutes"
-        fi
-        sleep 10
-      done
-    fi
-  fi
+if [ "${ROLLOUT}" = immediate ]; then
+  npx tsx scripts/deploy-containers.ts wait "${RECORD}"
 fi
 
 echo "Done!"
