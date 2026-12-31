@@ -16,10 +16,10 @@ export interface CleanupPendingStore {
   add(prefix: string): Promise<void>;
   list(limit: number): Promise<PendingCleanup[]>;
   /**
-   * Removes the prefix unless it was queued again after `queuedBy`: objects
+   * Removes each prefix unless it was queued again after `queuedBy`: objects
    * written since then may not have been in the listing that emptied it.
    */
-  remove(prefix: string, queuedBy: number): Promise<void>;
+  remove(prefixes: string[], queuedBy: number): Promise<void>;
   /**
    * What a run has left to do: the expired assets it may delete, and the queued
    * prefixes. A prefix waits since it was queued or last moved to the end.

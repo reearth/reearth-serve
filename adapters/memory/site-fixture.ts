@@ -39,6 +39,7 @@ export class MemoryProjectStore implements ProjectStore {
   ) {}
   async save(project: Project): Promise<void> { this.projects.set(project.id, project); }
   async find(id: string): Promise<Project | null> { return this.projects.get(id) ?? null; }
+  async findMany(ids: string[]): Promise<Project[]> { return ids.flatMap((id) => this.projects.get(id) ?? []); }
   async list(): Promise<Project[]> { return [...this.projects.values()]; }
   async delete(id: string): Promise<DeleteProjectResult> {
     if (this.hasAssets(id)) return "has_assets";

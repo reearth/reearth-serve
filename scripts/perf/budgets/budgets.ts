@@ -38,7 +38,7 @@ export const BUDGETS = {
   "upload-complete": { trips: 10, store: 3, kvReads: 1, kvWrites: 0, cpuMs: 20 },
   "change": { trips: 8, store: 0, kvReads: 1, kvWrites: 0, cpuMs: 15 },
   // A hundred expired assets.
-  "scheduled": { trips: 600, store: 110, kvReads: 1, kvWrites: 1, cpuMs: 10_000 },
+  "scheduled": { trips: 60, store: 110, kvReads: 1, kvWrites: 1, cpuMs: 10_000 },
 } satisfies Record<string, Budget>;
 
 export type RequestType = keyof typeof BUDGETS;

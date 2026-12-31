@@ -53,7 +53,7 @@ export async function deleteAsset(
     try {
       const budget = options?.budget ?? new SubrequestBudget(INLINE_DELETE_BUDGET);
       const r2Result = await deleteAllR2Objects(storage, prefix, budget);
-      if (r2Result.done) await options?.pendingCleanup?.remove(prefix, queuedAt);
+      if (r2Result.done) await options?.pendingCleanup?.remove([prefix], queuedAt);
     } catch (e) {
       console.warn(`deleteAsset: inline R2 cleanup of ${prefix} failed; left to cron:`, e);
     }
@@ -76,6 +76,7 @@ if (import.meta.vitest) {
       saveVerified: vi.fn(),
       editUserMeta: vi.fn(),
       deleteAsset: vi.fn(async () => ({ releasedSiteHosts: [] as SiteHost[] })),
+      deleteExpiredAssets: vi.fn(),
     } satisfies AtomicWrites;
   }
 
@@ -114,7 +115,7 @@ if (import.meta.vitest) {
       asset, usageScopes: ["project:p1"], cleanupPrefix: "assets/a1/", queuedAt: expect.any(Number), releasedAt: undefined,
     });
     expect(st.deleteMany).toHaveBeenCalledWith(["assets/a1/f.zip", "assets/a1/files/a.txt"]);
-    expect(pending.remove).toHaveBeenCalledWith("assets/a1/", expect.any(Number));
+    expect(pending.remove).toHaveBeenCalledWith(["assets/a1/"], expect.any(Number));
   });
 
   test("deleteAsset leaves the prefix queued when the R2 budget runs out", async () => {

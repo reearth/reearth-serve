@@ -725,7 +725,7 @@ describe("SqlCleanupPendingStore", () => {
     await store.add("assets/a1/");
     await store.add("assets/a2/");
     expect((await store.list(10)).map((p) => p.prefix).sort()).toEqual(["assets/a1/", "assets/a2/"]);
-    await store.remove("assets/a1/", Date.now());
+    await store.remove(["assets/a1/"], Date.now());
     expect((await store.list(10)).map((p) => p.prefix)).toEqual(["assets/a2/"]);
   });
 
@@ -737,7 +737,7 @@ describe("SqlCleanupPendingStore", () => {
       const [{ createdAt }] = await store.list(10);
       vi.setSystemTime(2_000);
       await store.add("assets/a1/");
-      await store.remove("assets/a1/", createdAt);
+      await store.remove(["assets/a1/"], createdAt);
       expect(await store.list(10)).toEqual([{ prefix: "assets/a1/", createdAt: 2_000 }]);
     } finally {
       vi.useRealTimers();

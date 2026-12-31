@@ -194,18 +194,20 @@ describe("anonymous storage usage", () => {
     ["extended", () => Date.now() + 10 * 86_400_000],
     ["made permanent", () => 0],
   ])("an asset %s while expiry works on an earlier one is kept whole", async (_change, newExpiry) => {
-    const ids = [await uploadAsset(40), await uploadAsset(40)];
-    for (const id of ids) {
-      await bindSiteName(`${id}.example.com`, id);
-      await runtime.deps.metadata.update(id, { expiresAt: Date.now() - 1 });
+    // One more than expiry deletes in one write. It starts with the oldest.
+    const ids: string[] = [];
+    for (let i = 0; i < 21; i++) {
+      ids.push(await uploadAsset(40));
+      await runtime.deps.metadata.update(ids[i], { expiresAt: Date.now() - 1000 + i });
     }
+    const [earlier, kept] = [ids[0], ids[20]];
+    for (const id of [earlier, kept]) await bindSiteName(`${id}.example.com`, id);
     const { storage, metadata, siteHosts } = runtime.deps;
     const list = storage.list.bind(storage);
-    let earlier = "";
-    let kept = "";
+    let changed = false;
     vi.spyOn(storage, "list").mockImplementation(async (prefix, options) => {
-      if (!kept) {
-        [earlier, kept] = prefix === `assets/${ids[0]}/` ? ids : [ids[1], ids[0]];
+      if (!changed) {
+        changed = true;
         await metadata.update(kept, { expiresAt: newExpiry() });
       }
       return list(prefix, options);
