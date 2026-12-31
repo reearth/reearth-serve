@@ -4,7 +4,6 @@ name: Extractor image
 # format with it, with the memory and processors of its instance type.
 on:
   pull_request:
-    branches: [main, "stack/**"]
     paths:
       - ".github/workflows/extractor-image.yml"
       - "adapters/cloudflare/cloudflare-deps.ts"
