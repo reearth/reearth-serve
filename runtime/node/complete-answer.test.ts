@@ -60,7 +60,8 @@ async function start() {
     createMultipartUpload: async (key) => { open.add(key); return "mpu"; },
     generateUploadPartUrl: async (key) => `https://store.example/${key}`,
     completeMultipartUpload: async (key) => { if (!open.delete(key)) throw new Error("NoSuchUpload"); await store(key); },
-    abortMultipartUpload: async (key) => { if (!open.delete(key)) throw new Error("NoSuchUpload"); },
+    // As the stores do for an upload that is over.
+    abortMultipartUpload: async (key) => { open.delete(key); },
   };
   for (const name of ["extractionQueue", "verificationQueue"] as const) {
     const send = deps[name]?.send.bind(deps[name]) as ((message: unknown) => Promise<void>) | undefined;
@@ -77,7 +78,7 @@ type Target = "asset" | "version";
 type Upload = { id: string; key: string; asset: string; address: string; parts?: string; headers: Record<string, string> };
 
 /** An upload that has arrived in the store and is not completed. */
-async function uploaded(target: Target, sentIn: "one part" | "parts", headers: Record<string, string> = { ...owner, "X-Project-Id": "p" }): Promise<Upload> {
+async function uploaded(target: Target, sentIn: "one part" | "parts", headers: Record<string, string> = { ...owner, "X-Project-Id": "p" }, declared = sentIn === "parts" ? undefined : SHA): Promise<Upload> {
   let asset = "";
   if (target === "version") {
     const first = await uploaded("asset", "one part", headers);
@@ -90,7 +91,7 @@ async function uploaded(target: Target, sentIn: "one part" | "parts", headers: R
   }
   const { status, body } = await call("POST", asset ? `/api/v1/assets/${asset}/uploads` : "/api/v1/assets/uploads", JSON.stringify({
     filename: NAME, contentType: "application/x-tar", size: BODY.length, contentEncoding: "identity",
-    ...(sentIn === "parts" ? { partCount: 2 } : { sha256: SHA }),
+    ...(sentIn === "parts" && { partCount: 2 }), sha256: declared,
   }), headers);
   expect(status).toBe(201);
   const id = body.uploadId as string;
@@ -167,7 +168,7 @@ describe.each(UPLOADS)("a new %s sent in %s", (target, sentIn) => {
       .mockImplementation(LOST.fails);
     expect((await complete(upload)).status).toBe(201);
     expect(await session(upload)).toBeNull();
-    expect((await complete(await uploaded("asset", sentIn))).status).toBe(201);
+    expect((await complete(await uploaded(target, sentIn))).status).toBe(201);
   });
 
   test("is answered with success only when its row was written", async () => {
@@ -279,6 +280,27 @@ describe.each(UPLOADS)("a new %s sent in %s", (target, sentIn) => {
     expect(body.version ?? body.asset).toMatchObject({ integrity: "verified", sha256: SHA });
     expect(await file(upload)).toBe(BODY);
   });
+
+  test("stays gone when it is completed again or cancelled after its hash was rejected", async () => {
+    const { upload } = await completed(target, sentIn, undefined, SHA);
+    const kept = (await session(upload))!;
+    const size = await used();
+    await runtime.deps.storage.put(upload.key, new Blob(["x".repeat(BODY.length)]).stream(), "application/x-tar", BODY.length);
+    await runCron(runtime);
+    expect((await call("GET", upload.address)).status).toBe(404);
+    expect(await used()).toBe(size - BODY.length);
+
+    for (const again of [false, true]) {
+      if (again) await store(upload.key);
+      await runtime.deps.uploadSessions.save(kept, 3600);
+      expect((await complete(upload)).status).toBe(404);
+      await runtime.deps.uploadSessions.save(kept, 3600);
+      expect((await cancel(upload)).status).toBe(204);
+    }
+    expect((await call("GET", upload.address)).status).toBe(404);
+    expect(await used()).toBe(size - BODY.length);
+    if (target === "version") expect((await call("GET", `/api/v1/assets/${upload.asset}`)).status).toBe(200);
+  });
 });
 
 test("an upload that shares stored bytes takes one reference to them, and keeps them when it is cancelled after it was completed", async () => {
@@ -297,6 +319,82 @@ test("an upload that shares stored bytes takes one reference to them, and keeps 
   for (let i = 0; i < 3; i++) { vi.setSystemTime(Date.now() + DAY); await handleScheduled(runtime.deps); }
   expect(await runtime.deps.storage.head(upload.key)).toBeNull();
   expect(await file(upload)).toBe(BODY);
+});
+
+describe.each(["one part", "parts"] as const)("a report of an extraction without a job, for an upload in %s", (sentIn) => {
+  const report = (id: string, body: object = { status: "failed", error: "stopped" }) =>
+    call("POST", `/api/internal/jobs/${id}/status`, JSON.stringify(body), { Authorization: `Bearer ${"s".repeat(32)}` });
+  const files = async ({ id }: Upload) => (await runtime.deps.storage.list(`assets/${id}/`)).keys;
+
+  /** The bytes are in the store, and the write of the row failed. */
+  async function arrived() {
+    const upload = await uploaded("asset", sentIn);
+    vi.spyOn(runtime.deps.writes, "createAsset").mockRejectedValueOnce(new Error("the database is out"));
+    vi.spyOn(runtime.deps, "recordAs").mockReturnValue(runtime.deps);
+    expect((await complete(upload)).status).toBe(500);
+    expect(await files(upload)).toEqual([upload.key]);
+    return upload;
+  }
+
+  test("has the files removed that came after the asset expired, although the session is still there", async () => {
+    const { sessionId } = await call("POST", "/api/v1/assets/uploads", JSON.stringify({ filename: "x", size: 1, partCount: 2 }), {});
+    const { upload } = await completed("asset", sentIn, { "X-Session-Id": sessionId! });
+    expect((await report(upload.id)).status).toBe(200);
+    vi.setSystemTime(Date.now() + 5 * HOUR);
+    await handleScheduled(runtime.deps);
+    expect((await call("GET", upload.address, undefined, upload.headers)).status).toBe(404);
+    expect(await files(upload)).toEqual([]);
+
+    await runtime.deps.storage.put(`assets/${upload.id}/files/late.txt`, new Blob(["x"]).stream(), "text/plain", 1);
+    expect(await session(upload)).not.toBeNull();
+    expect((await report(upload.id)).status).toBe(404);
+    await handleScheduled(runtime.deps);
+    expect(await files(upload)).toEqual([]);
+  });
+
+  test("leaves the bytes of an open upload alone", async () => {
+    const upload = await arrived();
+    expect((await report(upload.id)).status).toBe(404);
+    expect(await runtime.deps.pendingCleanup.list(10)).toEqual([]);
+    await handleScheduled(runtime.deps);
+    expect((await complete(upload)).status).toBe(201);
+    expect(await file(upload)).toBe(BODY);
+  });
+
+  test("leaves the bytes of an open upload from before reservations alone", async () => {
+    vi.spyOn(runtime.deps.blobRefs, "reserve").mockResolvedValueOnce();
+    const upload = await uploaded("asset", sentIn);
+    await store(upload.key);
+    const { reserved: _, ...kept } = (await session(upload))!;
+    await runtime.deps.uploadSessions.save(kept, 3600);
+    expect((await report(upload.id)).status).toBe(404);
+    expect(await runtime.deps.pendingCleanup.list(10)).toEqual([]);
+    await handleScheduled(runtime.deps);
+    expect((await complete(upload)).status).toBe(201);
+    expect(await file(upload)).toBe(BODY);
+  });
+
+  test.each(["uploadSessions", "blobRefs", "metadata"] as const)("leaves the file alone when the upload is completed just before or after the read of %s", async (name) => {
+    for (const when of ["before", "after"]) {
+      const upload = await arrived();
+      const reads = runtime.deps[name] as { find: (id: string) => Promise<unknown> };
+      const find = reads.find.bind(reads);
+      let landed = 0;
+      const reading = vi.spyOn(reads, "find").mockImplementation(async (id) => {
+        reading.mockRestore();
+        const before = await find(id);
+        landed = (await complete(upload)).status;
+        return when === "before" ? find(id) : before;
+      });
+      expect((await report(upload.id)).status).toBe(404);
+      reading.mockRestore();
+      if (!landed) landed = (await complete(upload)).status;
+      expect(landed).toBe(201);
+      expect(await runtime.deps.pendingCleanup.list(10)).toEqual([]);
+      await handleScheduled(runtime.deps);
+      expect(await file(upload)).toBe(BODY);
+    }
+  });
 });
 
 describe.each(["one part", "parts"] as const)("an upload in %s from before reservations", (sentIn) => {

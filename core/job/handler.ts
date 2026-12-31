@@ -17,6 +17,7 @@ import {
 import { applyBackfillResult, BACKFILL_JOB_TYPE, backfillMessageForJob } from "../integrity/backfill";
 import { applyVersionVerificationResult, versionVerificationMessageForJob } from "../asset/version-verification";
 import { isSha256Hex } from "../asset/integrity";
+import { openUpload } from "../asset/usecase/end-upload";
 import type { Context } from "hono";
 import { startOf } from "../container/grant";
 import { problem } from "../errors";
@@ -186,10 +187,23 @@ async function jobGone(c: Context<AppEnv>, id: string): Promise<Response> {
   // Expiry deletes an asset's own job, whose ID is the asset's, with the
   // asset. An extractor that was still running left files behind. An open
   // upload has no rows either, and its bytes are not leftovers.
-  if (/^[0-9a-f]{16}$/.test(id) && !(await c.get("uploadSessions").find(id))) {
+  if (/^[0-9a-f]{16}$/.test(id) && !(await isOpenUpload(c, id))) {
     await queueLeftovers(leftoverStores(c), { assetId: id });
   }
   return c.json({ error: "Job not found" }, 404);
+}
+
+/**
+ * Whether the upload `id` can still become an asset. Its session cannot tell,
+ * since it may outlive the completion. The write that uses up its reservation
+ * adds the asset, so whoever gets false here finds that asset, unless it is deleted.
+ */
+async function isOpenUpload(c: Context<AppEnv>, id: string): Promise<boolean> {
+  const session = await c.get("uploadSessions").find(id);
+  if (!session) return false;
+  // The ledger does not know the key of a session from before reservations.
+  if (!session.reserved) return true;
+  return (await c.get("blobRefs").find(openUpload(session).key))?.state === "uploading";
 }
 
 /** How often a report is judged again because the job changed meanwhile. */
