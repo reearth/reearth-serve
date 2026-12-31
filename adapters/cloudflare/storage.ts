@@ -3,13 +3,52 @@ import type { FileStorage, PutResult } from "../../core/asset/repository";
 import { bytesToHex, ChecksumMismatchError } from "../../core/asset/integrity";
 import { ORIGINAL_SIZE, readOriginalSize } from "../../core/asset/original-size";
 
+/** Each piece costs processor time whatever its size, and a body read as it arrives comes 4 KiB at a time. */
+const PIECE_BYTES = 256 * 1024;
+
+/** Workers-only, so the DOM types do not have it. `value` holds fewer than `minimum` bytes only at the end. */
+type PieceReader = ReadableStreamBYOBReader & { readAtLeast(minimum: number, view: Uint8Array): Promise<ReadableStreamReadResult<Uint8Array>> };
+
+/**
+ * Reads `body` in pieces of `length` bytes, fewer only at its end and none
+ * after it. Not with a pipe: one into a native stream notices a cancel only
+ * when it writes, so a source that waits for its next bytes would stay open.
+ */
+function piecesOf(body: ReadableStream<Uint8Array>) {
+  try {
+    const reader = body.getReader({ mode: "byob" }) as PieceReader;
+    return { reader, next: async (length: number) => (await reader.readAtLeast(length, new Uint8Array(length))).value ?? new Uint8Array(0) };
+  } catch {
+    // Not a byte stream, or locked. A locked body throws below.
+  }
+  const reader = body.getReader();
+  let rest: Uint8Array = new Uint8Array(0);
+  const next = async (length: number) => {
+    const piece = new Uint8Array(length);
+    let filled = 0;
+    while (filled < length) {
+      if (rest.length === 0) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        rest = value;
+      }
+      const part = rest.subarray(0, length - filled);
+      piece.set(part, filled);
+      filled += part.length;
+      rest = rest.subarray(part.length);
+    }
+    return piece.subarray(0, filled);
+  };
+  return { reader, next };
+}
+
 export class R2FileStorage implements FileStorage {
   constructor(private bucket: R2Bucket) {}
 
   /**
    * Integrity (ADR-017 §2). A declared SHA-256 is handed to R2, which hashes
    * what it receives and refuses the write on a mismatch — nothing is stored.
-   * Without one, each chunk is written to a `DigestStream` on its way to R2
+   * Without one, each piece is written to a `DigestStream` on its way to R2
    * and the digest is returned once the put has committed.
    */
   async put(key: string, body: ReadableStream<Uint8Array>, contentType: string, size: number, options?: { contentEncoding?: string; sha256?: string; originalSize?: number }): Promise<PutResult> {
@@ -34,24 +73,41 @@ export class R2FileStorage implements FileStorage {
 
     // Hash in line rather than with `tee()`: a tee lets the fast branch (the
     // digest) run ahead and the slow one (R2) buffer the difference, which for
-    // a 100 MB body is most of the Worker's memory. A transform keeps R2's
-    // backpressure on the whole pipe.
+    // a 100 MB body is most of the Worker's memory. One loop keeps R2's
+    // backpressure on all of it.
     // `crypto.DigestStream` is Workers-only; the project's `crypto` type is the
     // DOM one, which does not know it.
     const { DigestStream: Digest } = crypto as unknown as { DigestStream: typeof DigestStream };
     const digest = new Digest("SHA-256");
-    const digestWriter = digest.getWriter();
-    const hashing = new TransformStream<Uint8Array, Uint8Array>({
-      async transform(chunk, controller) {
-        await digestWriter.write(chunk);
-        controller.enqueue(chunk);
-      },
-      async flush() {
-        await digestWriter.close();
-      },
-    });
-    body.pipeThrough(hashing).pipeTo(writable).catch(() => {}); // errors propagate through readable
-    await this.bucket.put(key, readable, { httpMetadata, customMetadata });
+    const { reader, next } = piecesOf(body);
+    const hashing = digest.getWriter();
+    const storing = writable.getWriter();
+    const copy = async () => {
+      let left = size;
+      for (;;) {
+        // R2 may store the object once it has the declared bytes. So the last
+        // piece asks for one byte more, and is not written when that comes.
+        const piece = await next(left > PIECE_BYTES ? PIECE_BYTES : left + 1);
+        if (piece.byteLength === 0) break;
+        if (piece.byteLength > left) throw new Error(`body exceeds declared Content-Length ${size}`);
+        await hashing.write(piece);
+        await storing.write(piece);
+        left -= piece.byteLength;
+      }
+      await hashing.close();
+      await storing.close();
+    };
+    const stop = (reason: unknown) => {
+      reader.cancel(reason).catch(() => {});
+      storing.abort(reason).catch(() => {});
+    };
+    copy().catch(stop).finally(() => reader.releaseLock()); // errors propagate through readable
+    try {
+      await this.bucket.put(key, readable, { httpMetadata, customMetadata });
+    } catch (e) {
+      stop(e);
+      throw e;
+    }
     return { sha256: bytesToHex(await digest.digest) };
   }
 
