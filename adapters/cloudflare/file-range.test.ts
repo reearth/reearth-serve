@@ -15,14 +15,23 @@ const ENTRY = `/files/${ASSET_ID}/photo.png`;
 const BLOB = "blobs/w1/0/one";
 
 /** Reads as R2 does: it throws for a range that starts at or past the end, and shortens one that ends after it. */
-function readAsR2(storage: MemoryFileStorage) {
+function readAsR2(storage: MemoryFileStorage, bodies: ReadableStream[] = []) {
   const read = storage.get.bind(storage);
-  const reads = vi.fn(async (key: string, { range }: { range?: { offset: number; length: number } }) => {
+  const describe = (file: { size: number; etag?: string; contentType?: string; contentEncoding?: string }) =>
+    ({ size: file.size, httpEtag: file.etag, httpMetadata: { contentType: file.contentType, contentEncoding: file.contentEncoding } });
+  const reads = vi.fn(async (key: string, options?: { range?: { offset: number; length: number } }) => {
+    if (!options) {
+      const file = await storage.head(key);
+      return file && describe(file);
+    }
+    const { range } = options;
+    if (range && range.length < 0) throw new RangeError(`Invalid range. Length (${range.length}) must be greater than or equal to 0.`);
     const file = await read(key, range);
     if (file && range && range.offset >= file.size) throw new Error("get: The requested range is not satisfiable (10039)");
-    return file && { body: file.body, size: file.size, httpEtag: file.etag, httpMetadata: { contentType: file.contentType, contentEncoding: file.contentEncoding } };
+    if (file) bodies.push(file.body);
+    return file && { body: file.body, ...describe(file) };
   });
-  const r2 = new R2FileStorage({ get: reads } as unknown as R2Bucket);
+  const r2 = new R2FileStorage({ get: reads, head: (key: string) => reads(key) } as unknown as R2Bucket);
   storage.get = (key, range) => r2.get(key, range);
   return reads;
 }
@@ -32,13 +41,20 @@ async function stored({ row = {}, entry = TEXT, contentEncoding }: { row?: Parti
   for (const key of [`assets/${SINGLE_FILE_ID}/data.bin`, BLOB]) await storage.put(key, new Blob([TEXT]).stream(), "text/plain", SIZE);
   metadata.assets.set(SINGLE_FILE_ID, { id: SINGLE_FILE_ID, filename: "data.bin", contentType: "text/plain", size: SIZE, createdAt: 0, expiresAt: 0, ...row });
   await storage.put(`assets/${ASSET_ID}/v/${VERSION_ID}/files/photo.png`, new Blob([entry]).stream(), "image/png", entry.length, { contentEncoding });
-  const reads = readAsR2(storage);
+  const bodies: ReadableStream[] = [];
+  const reads = readAsR2(storage, bodies);
   const get = async (path: string, headers: Record<string, string>) => {
     reads.mockClear();
+    bodies.length = 0;
     const res = await app.request(path, { headers });
     return { status: res.status, contentRange: res.headers.get("Content-Range"), length: res.headers.get("Content-Length"), body: await res.text(), reads: reads.mock.calls.length, etag: res.headers.get("ETag") };
   };
-  return { get };
+  /** Whether each body the store gave for the last request was read to its end or cancelled. */
+  const allClosed = async () => {
+    for (const body of bodies) if (!body.locked && !(await body.getReader().read()).done) return false;
+    return true;
+  };
+  return { get, reads, allClosed };
 }
 
 const partOf = (first: number, last: number) => ({
@@ -94,7 +110,7 @@ describe("a range asks the store once", () => {
 
 describe("the object decides", () => {
   // Where the last bytes of what the row describes lie past the end, R2 has to tell the size before they can be found.
-  test.each([[8, 2], [32, 2], [SIZE + 1, 2], [5000, 3], [0, 2], [undefined, 2]])("when the row says that its size is %s, in %i reads at most", async (size, most) => {
+  test.each([[8, 2], [32, 2], [SIZE + 1, 2], [5000, 3], [0, 2], [-4, 2], [undefined, 2]])("when the row says that its size is %s, in %i reads at most", async (size, most) => {
     const { get } = await stored({ row: { size } as Partial<AssetMetadata> });
     for (const [range, answer] of [...PARTS, [`bytes=${SIZE}-`, PAST_THE_END], ["bytes=100-120", PAST_THE_END]] as const) {
       const { reads, ...got } = await get(FILE, { Range: range });
@@ -114,16 +130,31 @@ describe("the object decides", () => {
   });
 
   test("when If-Range names another one, of which the client gets all", async () => {
-    const { get } = await stored();
+    const { get, allClosed } = await stored();
     for (const path of [FILE, ENTRY]) {
       expect(await get(path, { Range: "bytes=3-9", "If-Range": '"old"' })).toMatchObject({ ...WHOLE, reads: 2 });
+      expect(await allClosed(), "the part that was not used").toBe(true);
     }
+  });
+
+  test("when If-Range names the upload that was there before", async () => {
+    const { get } = await stored({ row: { storeEtag: '"old"' } });
+    const { etag } = await get(FILE, {});
+    expect(await get(FILE, { Range: "bytes=3-9", "If-Range": '"old"' })).toMatchObject({ ...WHOLE, etag, reads: 2 });
   });
 
   test("when it is gzip under a name that is not compressed as a rule", async () => {
     const { get } = await stored({ entry: new Uint8Array(gzipSync(TEXT)), contentEncoding: "gzip" });
     expect(await get(ENTRY, { Range: "bytes=3-9" })).toMatchObject({ status: 200, contentRange: null, body: TEXT, reads: 2 });
   });
+});
+
+test("a store that fails is asked once", async () => {
+  const { get, reads } = await stored();
+  for (const path of [FILE, ENTRY]) {
+    reads.mockRejectedValueOnce(new Error("get: We encountered an internal error. Please try again. (10001)"));
+    expect(await get(path, { Range: "bytes=3-9" })).toMatchObject({ status: 500, reads: 1 });
+  }
 });
 
 test("a file with a name that is compressed as a rule is not asked for a part that would be of no use", async () => {

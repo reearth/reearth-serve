@@ -104,16 +104,9 @@ async function readObject(
   storage: FileStorage, key: string, range: RangeRequest | null, size: number, goesInPart: (file: StoredFile) => boolean,
 ): Promise<StoredFile | null> {
   const part = resolveRange(range, size);
-  if (part.kind !== "part" || !Number.isSafeInteger(part.offset + part.length)) return storage.get(key);
-  // R2 throws for a range that starts at or past the end. The whole object then tells its size.
-  const file = await storage.get(key, { offset: part.offset, length: part.length }).catch(() => "failed" as const);
-  if (file === null) return null;
-  if (file === "failed") return storage.get(key);
-  if (file.range && goesInPart(file)) {
-    const { offset, length, totalSize } = file.range;
-    // `R2FileStorage` repeats the length it was asked for, even where the object ends sooner.
-    return { ...file, range: { offset, length: Math.min(length, totalSize - offset), totalSize } };
-  }
+  if (part.kind !== "part" || part.length < 0 || !Number.isSafeInteger(part.offset + part.length)) return storage.get(key);
+  const file = await storage.get(key, { offset: part.offset, length: part.length });
+  if (!file || (file.range && goesInPart(file))) return file;
   await file.body.cancel().catch(() => {});
   return storage.get(key);
 }

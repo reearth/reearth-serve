@@ -109,11 +109,14 @@ export class R2FileStorage implements FileStorage {
       ? { range: { offset: range.offset, length: range.length } }
       : {};
 
-    const obj = await this.bucket.get(key, options);
+    const obj = await this.bucket.get(key, options).catch((e: unknown) => {
+      if (range && isRangeError(e)) return this.bucket.head(key);
+      throw e;
+    });
     if (!obj) return null;
 
     const result: StoredFile = {
-      body: obj.body,
+      body: "body" in obj ? obj.body : new Blob([]).stream(),
       size: obj.size,
       contentType: obj.httpMetadata?.contentType ?? "application/octet-stream",
       contentEncoding: obj.httpMetadata?.contentEncoding,
@@ -122,9 +125,10 @@ export class R2FileStorage implements FileStorage {
     };
 
     if (range) {
+      const offset = Math.min(range.offset, obj.size);
       result.range = {
-        offset: range.offset,
-        length: range.length,
+        offset,
+        length: "body" in obj ? Math.min(range.length, obj.size - offset) : 0,
         totalSize: obj.size,
       };
     }
@@ -182,4 +186,13 @@ export class R2FileStorage implements FileStorage {
 function isChecksumError(e: unknown): boolean {
   const msg = e instanceof Error ? e.message : String(e);
   return /sha-?256|checksum|digest|10037/i.test(msg);
+}
+
+/**
+ * R2 throws for a range that starts at or past the end of the object, and its
+ * binding ends the message with the code in parentheses:
+ * https://developers.cloudflare.com/r2/api/error-codes/
+ */
+function isRangeError(e: unknown): boolean {
+  return e instanceof Error && e.message.endsWith("(10039)");
 }
