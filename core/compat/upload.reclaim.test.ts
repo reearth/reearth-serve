@@ -37,7 +37,7 @@ async function memoryDeps(): Promise<Deps> {
   f.deps.pendingCleanup = {
     add: async (prefix) => { queued.add(prefix); },
     list: async (limit) => [...queued].slice(0, limit).map((prefix) => ({ prefix, createdAt: 0 })),
-    remove: async (prefix) => { queued.delete(prefix); },
+    remove: async (prefixes) => { for (const prefix of prefixes) queued.delete(prefix); },
   };
   return f.deps as Deps;
 }

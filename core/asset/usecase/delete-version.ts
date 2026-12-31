@@ -53,7 +53,7 @@ async function deletePrefixes(prefixes: string[], queuedAt: number, storage: Fil
   for (const prefix of prefixes) {
     try {
       const { done } = await deleteAllR2Objects(storage, prefix, budget);
-      if (done) await options.pendingCleanup?.remove(prefix, queuedAt);
+      if (done) await options.pendingCleanup?.remove([prefix], queuedAt);
     } catch (e) {
       console.warn(`deleteVersion: inline cleanup of ${prefix} failed; left to cron:`, e);
     }

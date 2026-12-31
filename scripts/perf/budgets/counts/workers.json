@@ -70,5 +70,5 @@
   "DELETE asset": "db 24 in 5, store 2, kv 0 + 0, queue 0, directory 0, fetch 0; OVER store 2 > 0",
   "DELETE archive with 40 files": "db 24 in 5, store 2, kv 0 + 0, queue 0, directory 0, fetch 0; OVER store 2 > 0",
   "scheduled run, nothing expired": "db 22 in 16, store 1, kv 1 + 0, queue 0, directory 0, fetch 0",
-  "scheduled run, 1,000 expired": "db 2122 in 416, store 101, kv 1 + 0, queue 0, directory 0, fetch 0"
+  "scheduled run, 1,000 expired": "db 1836 in 35, store 101, kv 1 + 0, queue 0, directory 0, fetch 0"
 }

@@ -26,6 +26,7 @@ if (import.meta.vitest) {
     return {
       save: vi.fn(async (p: Project) => { store.set(p.id, p); }),
       find: vi.fn(async (id: string) => store.get(id) ?? null),
+      findMany: vi.fn(async () => []),
       list: vi.fn(async () => [...store.values()]) as ProjectStore["list"],
       delete: vi.fn(),
     };
